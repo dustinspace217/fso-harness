@@ -358,6 +358,25 @@ def test_diverge_reads_both_sessions_and_warns_on_seeds(tmp_runtime):
     assert "different seeds" in observe.diverge(a.id, c.id)["warning"]
 
 
+def test_diverge_says_when_runs_without_a_fixed_step_cannot_be_compared_exactly(tmp_runtime,
+                                                                               monkeypatch):
+    # QA #2: two seed-4242 runs sampled 26 ms apart "differed" at second 2 from timing alone
+    a, b = _s(), _s()
+    _trace(a, [[{**_cp(2, "x", {"A": "1"}), "t": 2.036}]])
+    _trace(b, [[{**_cp(2, "y", {"A": "2"}), "t": 2.010}]])
+    r = observe.diverge(a.id, b.id)
+    assert r["comparable"] is False and "fixed_dt" in r["comparable_note"]
+    assert r["first"]["sample_skew_sec"] == 0.026
+    fixed = {"extra_args": ["-headless", "-fixed_dt", "0.016"]}
+    c, d = _s(**fixed), _s(**fixed)
+    _trace(c, [[_cp(2, "x", {"A": "1"})]])
+    _trace(d, [[_cp(2, "y", {"A": "2"})]])
+    monkeypatch.setattr(launcher.features, "of", lambda binary: {
+        "flags": {"-headless": True, "-fixed_dt": True, "-seed": True}, "hooks": []})
+    r2 = observe.diverge(c.id, d.id)
+    assert r2["comparable"] is True and "comparable_note" not in r2
+
+
 @pytest.mark.symlinks
 def test_a_linked_trace_file_is_refused(tmp_runtime, tmp_path):
     s = _s()
@@ -456,3 +475,17 @@ def test_events_of_a_stopped_session_without_an_on_disk_log_say_so(tmp_runtime, 
     with pytest.raises(HarnessError) as e:
         observe.events(s.id)
     assert e.value.code == EXIT_REFUSED and "no event log on disk" in e.value.message
+
+
+@pytest.mark.symlinks
+def test_a_linked_events_file_is_refused(tmp_runtime, tmp_path, monkeypatch):
+    # QA TA-18: the engine writes this folder, so a link there is refused like a trace link
+    s = _s()
+    _channel_file(s, "placeholder", "")
+    victim = tmp_path / "victim"
+    victim.write_text('{"i": 1, "k": "x"}\n', encoding="utf-8")
+    (session.prefs_dir(s) / paths.CHANNEL_REL / "events-0000.txt").symlink_to(victim)
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    with pytest.raises(HarnessError) as e:
+        observe.events(s.id)
+    assert e.value.code == EXIT_REFUSED

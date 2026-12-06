@@ -43,12 +43,12 @@ _INTERRUPT = re.compile(r"(player_hit|message|death|arrive|depart|goal|event|col
                         r"|player_hull_below:\d{1,3}(\.\d+)?|death:[^\x00-\x1f\x7f]{1,64}")
 # Trace files the bridge writes (fsoharness.lua trace_frame): trace-NNNN.txt in its channel
 # folder, at most TRACE_FILES of them, one JSON checkpoint per line.
-TRACE_FILES = 240
+TRACE_FILES = 1440             # = the bridge's H.TRACE_MAX_CHUNKS
 _TRACE_FILE_CAP = 16 * 1024 * 1024
 # The bridge's on-disk copy of its event log (fsoharness.lua flush_evfile): events-NNNN.txt in
 # the channel folder, at most EVENT_FILES of them, one JSON record per line; read once the engine
 # is gone.
-EVENT_FILES = 200
+EVENT_FILES = 1000             # = the bridge's H.EVFILE_MAX_CHUNKS
 _EVENT_FILE_CAP = 16 * 1024 * 1024
 _LIST_CAP = 50                 # ship names listed per difference
 TRACE_NOTE = ("checkpoints hash every ship's position (to 0.1 m), hull and shields (to 0.1) and "
@@ -346,6 +346,25 @@ def diverge(sid_a: str, sid_b: str) -> dict:
         seeds[name] = session.load(sid).switches.get("seed")
     out = {"a": sid_a, "b": sid_b, "seeds": seeds,
            **first_divergence(read_trace(sid_a), read_trace(sid_b)), "note": TRACE_NOTE}
+    # Without a fixed timestep each run takes its checkpoint on the first frame of the second,
+    # which falls at a different moment in each, so moving ships hash differently from timing
+    # alone (measured 2026-12-06: two seed-4242 runs "differed" at second 2, sampled 26 ms apart;
+    # issue #2). Comparing positions moved to a common time was rejected: such runs also part for
+    # real within seconds (frame drawing and the AI share one random stream), so it would buy
+    # little; the fixed step (FSO #7897) is what makes the hash exact.
+    levels = [(launcher._repeatability(session.load(s)) or {}).get("level")
+              for s in (sid_a, sid_b)]
+    out["comparable"] = levels == ["fixed_step", "fixed_step"]
+    first = out.get("first")
+    if isinstance(first, dict) and isinstance(first.get("mission_time_a"), (int, float)) \
+            and isinstance(first.get("mission_time_b"), (int, float)):
+        first["sample_skew_sec"] = round(abs(first["mission_time_a"] - first["mission_time_b"]), 3)
+    if not out["comparable"]:
+        out["comparable_note"] = (
+            f"these runs had no fixed timestep (repeatability level {levels[0]} / {levels[1]}), "
+            "so each sampled its checkpoints at a different moment within the second; a difference "
+            "may come from that alone (see first.sample_skew_sec). The hash is exact only with "
+            "-headless -fixed_dt")
     if seeds["a"] != seeds["b"] or not seeds["a"]:
         out["warning"] = ("the runs had different seeds, or none, so they were never expected to "
                           "match; launch both with the same --seed")

@@ -42,9 +42,9 @@ H.last_error = nil             -- last Lua error caught by the frame guard (repo
 H.errors = 0
 H.override_pending = false
 H.DEFERRED = {}                -- sentinel: the handler will reply later (from a timer)
--- seq -> {frame = gameplay frame, t = mission time, state} at the moment the bridge took that
--- command; H.reply sends it with the reply as `at` and forgets it, and a cancelled wait forgets
--- it without a reply (H.forget_claim). H.claims_n counts the live entries; H.CLAIMS_MAX bounds
+-- seq -> {frame = gameplay frame, t = mission time, state, epoch, dialog} at the moment the
+-- bridge took that command; H.reply sends it with the reply as `at` and forgets it, and a
+-- cancelled wait forgets it without a reply (H.forget_claim). H.claims_n counts the live entries; H.CLAIMS_MAX bounds
 -- what a command that never replies could leave behind (reaching it is logged as an event).
 H.claims = {}
 H.claims_n = 0
@@ -406,7 +406,7 @@ local function frame_body(in_dialog)
 	if not in_dialog and H.state_name() == "GS_STATE_GAME_PLAY" then
 		H.gameplay_frames = H.gameplay_frames + 1
 		-- Own pcalls: neither may stop the commands and timers below (QA SF-2).
-		local ok, err = pcall(H.track_run)
+		local ok, err = pcall(H.track_run, true)
 		if not ok then H.note_error(err) end
 		H.telemetry_frame()
 		ok, err = pcall(H.observe_frame)
@@ -939,7 +939,8 @@ H.handlers.time = function(args, seq)
 end
 
 -- ---- conditions for wait_for (Task 13) -----------------------------------------------------------
--- One evaluation per call; fsoctl polls. Ship and event checks use this build's sexps:
+-- One evaluation per call: the bridge's own wait and advance call it every frame, an older
+-- fsoctl polls it. Ship and event checks use this build's sexps:
 -- is-event-true-delay / is-event-false-delay, is-destroyed-delay, has-departed-delay
 -- (there is no is-departed-delay; probe results section 11).
 
@@ -1073,14 +1074,19 @@ end
 -- command; repeat calls within one frame change nothing.
 H.run_epoch = 0
 H.run_mark = { mission = nil, t = -1 }
-function H.track_run()
+-- `on_frame`: called from a gameplay frame. R.ended (set at On Mission About To End) counts only
+-- there: a restart made before the old run's clock passed the new run's first reading would
+-- otherwise go unnoticed (QA SL-10), and the first gameplay frame after the end is always the new
+-- run's, while a hook firing in between is not, so letting it count would bump the epoch twice.
+function H.track_run(on_frame)
 	local m, t = mn.getMissionFilename(), mn.getMissionTime()
 	local R = H.run_mark
-	if m ~= R.mission or t < R.t - 0.001 then
+	if m ~= R.mission or t < R.t - 0.001 or (R.ended and on_frame) then
 		if R.mission ~= nil then H.run_epoch = H.run_epoch + 1 end
 		H.contact_cur, H.contact_prev, H.contact_frame = {}, {}, nil
 	end
 	R.mission, R.t = m, t
+	if on_frame then R.ended = false end
 end
 
 -- Contacts the player STARTED, counted over the whole engine run. WHY starts and not contact
@@ -1579,8 +1585,10 @@ H.watchers = {}                -- functions called with each new record (advance
 -- (more only while a write keeps failing), each rewritten whole about once per mission second,
 -- at each game state change and when it fills (append mode is unsafe), at most
 -- EVFILE_MAX_CHUNKS files (then copying stops; `summary` says so in events_on_disk_full).
-H.EVFILE_CHUNK = 500
-H.EVFILE_MAX_CHUNKS = 200
+-- Small chunks: the current one is rewritten whole each second, so its size is the cost per
+-- second (QA CR-15/SL-14); 100 x 1000 keeps the same 100,000-record capacity as 500 x 200.
+H.EVFILE_CHUNK = 100
+H.EVFILE_MAX_CHUNKS = 1000
 H.evfile = { lines = {}, chunk = 0, base = 0, dirty = false, full = false, written = 0 }
 
 -- Append one record of `kind` with `fields`, stamped with its index i, gameplay frame f and
@@ -1779,6 +1787,7 @@ H.HOOK_FNS = {
 		flush_damage()
 		H.termination = H.termination or "mission_end"
 		H.log_event("mission_end", {})
+		H.run_mark.ended = true
 		H.flush_evfile()
 	end,
 }
@@ -1804,6 +1813,12 @@ function H.install_hooks()
 			H.hooks_status[name] = "failed: engine.addHook missing"
 		else
 			local guarded = function()
+				-- a hook can fire before the frame that would notice a new run (damage on the
+				-- first frame of a restart): look first, so its record lands in the right run
+				if mn.isInMission() then
+					local tok, terr = pcall(H.track_run)
+					if not tok then H.note_error(terr) end
+				end
 				local ok, err = pcall(fn)
 				if not ok then H.note_error(err) end
 			end
@@ -1827,13 +1842,14 @@ local function poll_changes()
 		                         seed = H.switches.seed or json.null })
 		H.termination = nil
 	end
+	-- by index: two goals may share a name, and keyed by name they would flap every second
 	for i = 1, #mn.Goals do
 		local g = mn.Goals[i]
 		local st = H.goal_text(g)
-		if P.goals[g.Name] ~= nil and P.goals[g.Name] ~= st then
-			H.log_event("goal", { name = g.Name, status = st, was = P.goals[g.Name] })
+		if P.goals[i] ~= nil and P.goals[i] ~= st then
+			H.log_event("goal", { name = g.Name, status = st, was = P.goals[i] })
 		end
-		P.goals[g.Name] = st
+		P.goals[i] = st
 	end
 	-- Event states cost two sexp evaluations each, so they are compared only when the launch
 	-- asked for it (switches.poll_events; fsoctl always does). A bridge booted without that
@@ -1857,8 +1873,11 @@ end
 -- JSON object per line, TRACE_CHUNK per file, each file rewritten whole (append mode is unsafe),
 -- at most TRACE_MAX_CHUNKS files (then tracing stops and says so in `trace_status`).
 H.TRACE_EVERY_SEC = 1.0
-H.TRACE_CHUNK = 60
-H.TRACE_MAX_CHUNKS = 240
+-- 10 per file: each second rewrites the current file whole, and over a file's life that writes
+-- about chunk/2 times its size (30x at 60 checkpoints, 5.5x at 10; QA CR-15/SL-14); 1440 files
+-- keep the same four hours of checkpoints. observe.TRACE_FILES must match H.TRACE_MAX_CHUNKS.
+H.TRACE_CHUNK = 10
+H.TRACE_MAX_CHUNKS = 1440
 H.trace = { n = 0, lines = {}, chunk = 0, last_k = nil, last_epoch = nil, full = false, saved = false,
             last = nil }
 
@@ -2029,6 +2048,81 @@ local function pct(left, max)
 	return r1(left * 100 / max)
 end
 
+-- The player's own state for sitrep: hull, shields, energy, ammo, target.
+local function sitrep_player(me)
+	local p = { name = me.Name, class = try(function() return me.Class.Name end, json.null),
+		hull_pct = pct(try(function() return me.HitpointsLeft end), me.HitpointsMax),
+		shield_pct = pct(try(function() return me.Shields.CombinedLeft end),
+		                 try(function() return me.Shields.CombinedMax end)),
+		weapon_energy_pct = pct(try(function() return me.WeaponEnergyLeft end),
+		                        try(function() return me.WeaponEnergyMax end)),
+		afterburner_pct = pct(try(function() return me.AfterburnerFuelLeft end),
+		                      try(function() return me.AfterburnerFuelMax end)),
+		countermeasures = try(function() return me.CountermeasuresLeft end, json.null),
+		speed = r1(try(function() return len3(me.Physics.Velocity) end, 0)),
+		target = json.null, secondary_ammo = {} }
+	local quads = try(function()
+		if #me.Shields ~= 4 then return nil end
+		return { r1(me.Shields[1]), r1(me.Shields[2]), r1(me.Shields[3]), r1(me.Shields[4]) }
+	end, nil)
+	p.shield_quadrants = quads or json.null
+	pcall(function()
+		local banks = me.SecondaryBanks
+		for i = 1, #banks do
+			local b = banks[i]
+			p.secondary_ammo[#p.secondary_ammo + 1] = { weapon = b.WeaponClass.Name, ammo = b.AmmoLeft }
+		end
+	end)
+	local t = me.Target
+	if t and t:isValid() and t:getBreedName() == "Ship" then
+		local range, dir = bearing_of(me, t)
+		p.target = { name = t.Name, range = range, direction = dir,
+		             hull_pct = pct(try(function() return t.HitpointsLeft end), t.HitpointsMax) }
+	end
+	return p
+end
+
+-- Hostile ships within `radius`, nearest first; targeting_me = their target is the player.
+-- Returns all of them (the caller keeps the first `limit`).
+local function sitrep_threats(me, radius)
+	local my_team, my_sig = me.Team, me:getSignature()
+	local found = {}
+	for i = 1, #mn.Ships do
+		local s = mn.Ships[i]
+		if s:getSignature() ~= my_sig and try(function() return s.Team:attacks(my_team) end, false) then
+			local range, dir = bearing_of(me, s)
+			if range <= radius then
+				local st = s.Target
+				found[#found + 1] = { name = s.Name, class = try(function() return s.Class.Name end, json.null),
+					range = range, direction = dir,
+					hull_pct = pct(try(function() return s.HitpointsLeft end), s.HitpointsMax),
+					targeting_me = st ~= nil and st:isValid() and st:getSignature() == my_sig }
+			end
+		end
+	end
+	table.sort(found, function(a, b) return a.range < b.range end)
+	return found
+end
+
+-- Weapons homing on the player, nearest first, with time to impact at their speed.
+local function sitrep_incoming(me)
+	local my_sig = me:getSignature()
+	local inc = {}
+	for i = 1, #mn.Weapons do
+		local w = mn.Weapons[i]
+		local h = try(function() return w.HomingObject end, nil)
+		if h and h:isValid() and h:getSignature() == my_sig then
+			local range, dir = bearing_of(me, w)
+			local speed = try(function() return len3(w.Physics.Velocity) end, 0)
+			inc[#inc + 1] = { weapon = try(function() return w.Class.Name end, json.null),
+			                  range = range, direction = dir,
+			                  eta = speed > 0 and r2(range / speed) or json.null }
+		end
+	end
+	table.sort(inc, function(a, b) return a.range < b.range end)
+	return inc
+end
+
 H.handlers.sitrep = function(args)
 	if not mn.isInMission() then
 		H.raise("not in a mission (state " .. H.state_name() .. ")", "wait for GS_STATE_GAME_PLAY")
@@ -2040,69 +2134,11 @@ H.handlers.sitrep = function(args)
 	local radius = tonumber(args.radius) or 5000
 	local limit = math.min(tonumber(args.limit) or 8, 50)
 	if me then
-		local p = { name = me.Name, class = try(function() return me.Class.Name end, json.null),
-			hull_pct = pct(try(function() return me.HitpointsLeft end), me.HitpointsMax),
-			shield_pct = pct(try(function() return me.Shields.CombinedLeft end),
-			                 try(function() return me.Shields.CombinedMax end)),
-			weapon_energy_pct = pct(try(function() return me.WeaponEnergyLeft end),
-			                        try(function() return me.WeaponEnergyMax end)),
-			afterburner_pct = pct(try(function() return me.AfterburnerFuelLeft end),
-			                      try(function() return me.AfterburnerFuelMax end)),
-			countermeasures = try(function() return me.CountermeasuresLeft end, json.null),
-			speed = r1(try(function() return len3(me.Physics.Velocity) end, 0)),
-			target = json.null, secondary_ammo = {} }
-		local quads = try(function()
-			if #me.Shields ~= 4 then return nil end
-			return { r1(me.Shields[1]), r1(me.Shields[2]), r1(me.Shields[3]), r1(me.Shields[4]) }
-		end, nil)
-		p.shield_quadrants = quads or json.null
-		pcall(function()
-			local banks = me.SecondaryBanks
-			for i = 1, #banks do
-				local b = banks[i]
-				p.secondary_ammo[#p.secondary_ammo + 1] = { weapon = b.WeaponClass.Name, ammo = b.AmmoLeft }
-			end
-		end)
-		local t = me.Target
-		if t and t:isValid() and t:getBreedName() == "Ship" then
-			local range, dir = bearing_of(me, t)
-			p.target = { name = t.Name, range = range, direction = dir,
-			             hull_pct = pct(try(function() return t.HitpointsLeft end), t.HitpointsMax) }
-		end
-		out.player = p
-		-- Hostile ships in range, nearest first; targeting_me = their target is the player.
-		local my_team, my_sig = me.Team, me:getSignature()
-		local found = {}
-		for i = 1, #mn.Ships do
-			local s = mn.Ships[i]
-			if s:getSignature() ~= my_sig and try(function() return s.Team:attacks(my_team) end, false) then
-				local range, dir = bearing_of(me, s)
-				if range <= radius then
-					local st = s.Target
-					found[#found + 1] = { name = s.Name, class = try(function() return s.Class.Name end, json.null),
-						range = range, direction = dir,
-						hull_pct = pct(try(function() return s.HitpointsLeft end), s.HitpointsMax),
-						targeting_me = st ~= nil and st:isValid() and st:getSignature() == my_sig }
-				end
-			end
-		end
-		table.sort(found, function(a, b) return a.range < b.range end)
+		out.player = sitrep_player(me)
+		local found = sitrep_threats(me, radius)
 		for i = 1, math.min(#found, limit) do out.threats[i] = found[i] end
 		out.threats_in_range = #found
-		-- Weapons homing on the player, nearest first, with time to impact at their speed.
-		local inc = {}
-		for i = 1, #mn.Weapons do
-			local w = mn.Weapons[i]
-			local h = try(function() return w.HomingObject end, nil)
-			if h and h:isValid() and h:getSignature() == my_sig then
-				local range, dir = bearing_of(me, w)
-				local speed = try(function() return len3(w.Physics.Velocity) end, 0)
-				inc[#inc + 1] = { weapon = try(function() return w.Class.Name end, json.null),
-				                  range = range, direction = dir,
-				                  eta = speed > 0 and r2(range / speed) or json.null }
-			end
-		end
-		table.sort(inc, function(a, b) return a.range < b.range end)
+		local inc = sitrep_incoming(me)
 		for i = 1, math.min(#inc, limit) do out.incoming[i] = inc[i] end
 	end
 	for i = 1, #mn.Goals do
@@ -2263,7 +2299,8 @@ local function player_brief()
 	                          try(function() return me.Shields.CombinedMax end)) }
 end
 
-H.handlers.advance = function(args, seq)
+-- Refuse an advance the game cannot run now; return the starting state, seconds and condition.
+local function advance_check(args)
 	if not mn.isInMission() then
 		H.raise("not in a mission (state " .. H.state_name() .. ")", "wait for GS_STATE_GAME_PLAY")
 	end
@@ -2289,111 +2326,134 @@ H.handlers.advance = function(args, seq)
 		cond = H.claim_cond(cond)
 		H.handlers.check(cond)   -- refuse a bad condition now
 	end
+	return st, seconds, cond
+end
+
+-- The running advance's state. player_hit reads the per-hit record from hits0 on, not the
+-- per-second damage log: a hit is seen on its own frame, and a hit from before the advance never
+-- counts. counts0: the per-kind totals at the start, for event_counts.
+local function advance_new(args, seq, seconds, cond)
 	local me = H.player_ship()
-	local me_name = me and me.Name or nil
-	local rules, match_rec = interrupt_matcher(args.interrupts, me_name)
-	local hull_floor, watch_hits
+	local A = { seq = seq, deadline = deadline_of(args), seconds = seconds, cond = cond,
+	            me_name = me and me.Name or nil, pause_after = args.pause_after ~= false,
+	            start_cursor = H.evlog.next, start_frames = H.gameplay_frames, hits0 = H.hit_seq,
+	            counts0 = {}, phase = "resume", waited = 0 }
+	local rules, match_rec = interrupt_matcher(args.interrupts, A.me_name)
 	for _, r in ipairs(rules) do
-		if r.name == "player_hull_below" then hull_floor = tonumber(r.arg) end
-		if r.name == "player_hit" then watch_hits = true end
+		if r.name == "player_hull_below" then A.hull_floor = tonumber(r.arg) end
+		if r.name == "player_hit" then A.watch_hits = true end
 	end
-	local pause_after = args.pause_after ~= false
-	local start_cursor, start_frames = H.evlog.next, H.gameplay_frames
-	-- player_hit reads the per-hit record from here on, not the per-second damage log: a hit is
-	-- seen on its own frame, and a hit from before the advance never counts.
-	local hits0 = H.hit_seq
-	local counts0 = {}
-	for k, n in pairs(H.evlog.counts) do counts0[k] = n end
-	local hit, start_t, stop_at, reason, waited = nil, nil, nil, nil, 0
-	local phase = "resume"
-	local adv = { seq = seq, deadline = deadline_of(args) }
-	H.advancing = adv
-	H.watchers[adv] = function(rec) if not hit and match_rec(rec) then hit = rec end end
-	if st == "GS_STATE_GAME_PAUSED" then ba.postGameEvent(ba.GameEvents["GS_EVENT_PREVIOUS_STATE"]) end
-	local function finish()
-		H.watchers[adv] = nil
-		H.advancing = nil
-		local digest = H.read_events(start_cursor, 30)
-		-- per-kind totals kept by log_event, so records pushed out of the ring still count
-		local counts = {}
-		for k, n in pairs(H.evlog.counts) do
-			if n > (counts0[k] or 0) then counts[k] = n - (counts0[k] or 0) end
-		end
-		H.reply(seq, true, { stopped_because = reason, mission_time = now_t() or json.null,
-			ran_seconds = start_t and r2((now_t() or start_t) - start_t) or 0,
-			frames = H.gameplay_frames - start_frames, paused = H.state_name() == "GS_STATE_GAME_PAUSED",
-			interrupt = hit or json.null, player = player_brief(),
-			event_counts = setmetatable(counts, { __jsontype = "object" }),
-			events = digest.events, events_truncated = digest.next < H.evlog.next,
-			cursor = H.evlog.next })
+	A.match_rec = match_rec
+	for k, n in pairs(H.evlog.counts) do A.counts0[k] = n end
+	return A
+end
+
+local function advance_finish(A)
+	H.watchers[A] = nil
+	H.advancing = nil
+	local digest = H.read_events(A.start_cursor, 30)
+	-- per-kind totals kept by log_event, so records pushed out of the ring still count
+	local counts = {}
+	for k, n in pairs(H.evlog.counts) do
+		if n > (A.counts0[k] or 0) then counts[k] = n - (A.counts0[k] or 0) end
 	end
-	H.timers[#H.timers + 1] = {
-		tick = function()
-			if adv.cancelled then reason = "cancelled" finish() return true end
-			if adv.deadline and H.real_sec >= adv.deadline and phase ~= "pausing" then
-				-- the caller is gone (it would have cancelled): stop and pause as for any reason
-				adv.deadline = nil
-				H.log_event("expired", { cmd = "advance", seq = seq })
-				hit, reason = nil, "expired"
-				if phase == "resume" then finish() return true end
-			end
-			if phase == "resume" then
-				if H.state_name() == "GS_STATE_GAME_PLAY" and not H.in_dialog then
-					phase, start_t = "run", now_t() or 0
-					if seconds then stop_at = start_t + seconds end
-				else
-					waited = waited + 1
-					if waited > H.ADVANCE_RESUME_FRAMES then reason = "could_not_resume" finish() return true end
-					return false
-				end
-			end
-			if phase == "run" then
-				local t = now_t() or 0
-				if not mn.isInMission() then reason = "mission_end"
-				elseif not H.player_ship() then reason = "player_dead"
-				elseif H.in_dialog then reason = "popup"
-				elseif H.state_name() ~= "GS_STATE_GAME_PLAY" then reason = "left_gameplay"
-				elseif reason == "expired" then -- keep it, and pause below
-				elseif hit then reason = "interrupt"
-				elseif watch_hits and H.hit_seq > hits0 and H.first_hit_on(hits0, me_name) then
-					reason = "interrupt"
-					hit = { k = "player_hit", hit = H.first_hit_on(hits0, me_name) }
-				elseif hull_floor and (player_hull() or 100) < hull_floor then
-					reason = "interrupt"
-					hit = { k = "player_hull_below", hull_pct = player_hull() }
-				elseif type(cond) == "table" and H.handlers.check(cond).met then reason = "condition"
-				elseif stop_at and t >= stop_at then reason = "time"
-				end
-				if not reason then return false end
-				if pause_after and reason ~= "mission_end" and reason ~= "popup"
-						and H.state_name() == "GS_STATE_GAME_PLAY" then
-					ba.postGameEvent(ba.GameEvents["GS_EVENT_PAUSE_GAME"])
-					phase, waited = "pausing", 0
-					return false
-				end
-				finish()
-				return true
-			end
-			-- pausing: reply once the pause shows (or give up after a bound and say so)
-			waited = waited + 1
-			if H.state_name() == "GS_STATE_GAME_PAUSED" or waited > H.ADVANCE_RESUME_FRAMES then
-				finish()
+	H.reply(A.seq, true, { stopped_because = A.reason, mission_time = now_t() or json.null,
+		ran_seconds = A.start_t and r2((now_t() or A.start_t) - A.start_t) or 0,
+		frames = H.gameplay_frames - A.start_frames, paused = H.state_name() == "GS_STATE_GAME_PAUSED",
+		interrupt = A.hit or json.null, player = player_brief(),
+		event_counts = setmetatable(counts, { __jsontype = "object" }),
+		events = digest.events, events_truncated = digest.next < H.evlog.next,
+		cursor = H.evlog.next })
+end
+
+-- Why a running advance stops on this frame, or nil to keep running (sets A.hit for interrupts).
+local function advance_stop_reason(A)
+	if not mn.isInMission() then return "mission_end" end
+	if not H.player_ship() then return "player_dead" end
+	if H.in_dialog then return "popup" end
+	if H.state_name() ~= "GS_STATE_GAME_PLAY" then return "left_gameplay" end
+	if A.reason == "expired" then return "expired" end          -- stop, and pause like any reason
+	if A.hit then return "interrupt" end
+	local h = A.watch_hits and H.hit_seq > A.hits0 and H.first_hit_on(A.hits0, A.me_name)
+	if h then
+		A.hit = { k = "player_hit", hit = h }
+		return "interrupt"
+	end
+	if A.hull_floor and (player_hull() or 100) < A.hull_floor then
+		A.hit = { k = "player_hull_below", hull_pct = player_hull() }
+		return "interrupt"
+	end
+	if type(A.cond) == "table" and H.handlers.check(A.cond).met then return "condition" end
+	if A.stop_at and (now_t() or 0) >= A.stop_at then return "time" end
+	return nil
+end
+
+-- One frame of an advance: resume, run until a stop reason, pause, then reply. True when done.
+local function advance_tick(A)
+	if A.cancelled then A.reason = "cancelled" advance_finish(A) return true end
+	if A.deadline and H.real_sec >= A.deadline and A.phase ~= "pausing" then
+		-- the caller is gone (it would have cancelled): stop and pause as for any reason
+		A.deadline = nil
+		H.log_event("expired", { cmd = "advance", seq = A.seq })
+		A.hit, A.reason = nil, "expired"
+		if A.phase == "resume" then advance_finish(A) return true end
+	end
+	if A.phase == "resume" then
+		if H.state_name() ~= "GS_STATE_GAME_PLAY" or H.in_dialog then
+			A.waited = A.waited + 1
+			if A.waited > H.ADVANCE_RESUME_FRAMES then
+				A.reason = "could_not_resume"
+				advance_finish(A)
 				return true
 			end
 			return false
-		end,
-		on_error = function(err)
-			H.watchers[adv] = nil
-			H.advancing = nil
-			-- keep the verb's promise that the game waits while the agent thinks
-			local paused = false
-			if pause_after and H.state_name() == "GS_STATE_GAME_PLAY" then
-				paused = pcall(ba.postGameEvent, ba.GameEvents["GS_EVENT_PAUSE_GAME"])
-			end
-			H.reply(seq, false, "advance stopped by a Lua error: " .. H.decode_error(err)
-			        .. (paused and " (a pause was requested)" or ""),
-			        "see bridge_info last_error", "script_error")
-		end,
+		end
+		A.phase, A.start_t = "run", now_t() or 0
+		if A.seconds then A.stop_at = A.start_t + A.seconds end
+	end
+	if A.phase == "run" then
+		A.reason = advance_stop_reason(A)
+		if not A.reason then return false end
+		if A.pause_after and A.reason ~= "mission_end" and A.reason ~= "popup"
+				and H.state_name() == "GS_STATE_GAME_PLAY" then
+			ba.postGameEvent(ba.GameEvents["GS_EVENT_PAUSE_GAME"])
+			A.phase, A.waited = "pausing", 0
+			return false
+		end
+		advance_finish(A)
+		return true
+	end
+	-- pausing: reply once the pause shows (or give up after a bound and say so)
+	A.waited = A.waited + 1
+	if H.state_name() == "GS_STATE_GAME_PAUSED" or A.waited > H.ADVANCE_RESUME_FRAMES then
+		advance_finish(A)
+		return true
+	end
+	return false
+end
+
+local function advance_on_error(A, err)
+	H.watchers[A] = nil
+	H.advancing = nil
+	-- keep the verb's promise that the game waits while the agent thinks
+	local paused = false
+	if A.pause_after and H.state_name() == "GS_STATE_GAME_PLAY" then
+		paused = pcall(ba.postGameEvent, ba.GameEvents["GS_EVENT_PAUSE_GAME"])
+	end
+	H.reply(A.seq, false, "advance stopped by a Lua error: " .. H.decode_error(err)
+	        .. (paused and " (a pause was requested)" or ""),
+	        "see bridge_info last_error", "script_error")
+end
+
+H.handlers.advance = function(args, seq)
+	local st, seconds, cond = advance_check(args)
+	local A = advance_new(args, seq, seconds, cond)
+	H.advancing = A
+	H.watchers[A] = function(rec) if not A.hit and A.match_rec(rec) then A.hit = rec end end
+	if st == "GS_STATE_GAME_PAUSED" then ba.postGameEvent(ba.GameEvents["GS_EVENT_PREVIOUS_STATE"]) end
+	H.timers[#H.timers + 1] = {
+		tick = function() return advance_tick(A) end,
+		on_error = function(err) advance_on_error(A, err) end,
 	}
 	return H.DEFERRED
 end

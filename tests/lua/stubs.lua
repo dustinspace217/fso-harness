@@ -254,13 +254,25 @@ function M.install()
 
 	-- engine.addHook records each subscription in W.hooks_added (name -> the bridge's function),
 	-- so a test can run a hook as the engine would. The real one raises LuaError for a name it
-	-- does not know (engine.cpp addHook); a test that needs that sets its own.
+	-- does not know (engine.cpp:48-50), which under -noninteractive is a C++ exception Lua's pcall
+	-- cannot catch: the session ends. So an unknown name is recorded as fatal here (QA TA-2), and
+	-- only the gate on switches.hooks (features.scan_bytes) keeps the bridge from it.
 	W.hooks_added = {}
+	local known_hooks = {}
+	for _, n in ipairs({ "On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
+	                     "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
+	                     "On Mission About To End", "On Load Complete" }) do
+		known_hooks[n] = true
+	end
 	-- The real `engine` library is userdata, not a table (probed on a 26.3 build): a bridge check
 	-- for type(engine) == "table" installed no hooks at all on a real engine while every test passed.
 	-- newproxy(true) gives a userdata whose metatable serves the field the same way.
 	engine = newproxy(true)
 	getmetatable(engine).__index = { addHook = function(name, fn)
+		if not known_hooks[name] then
+			if not W.fatal then W.fatal = "addHook with a hook name the engine lacks: " .. tostring(name) end
+			return false
+		end
 		W.hooks_added[name] = fn
 		return true
 	end }

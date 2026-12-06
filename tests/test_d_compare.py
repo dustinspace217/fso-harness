@@ -28,9 +28,10 @@ def fake_runs(tmp_runtime, monkeypatch):
     sb = session.new_session(kind="game", binary="/bin/true", fs2path="/tmp", mods=[],
                              mission=None, renderer="opengl", width=1, height=1, switches={},
                              allow_eval=False, extra_args=[])
-    box = {"runs": [], "mae": 0.0}
+    box = {"runs": [], "mae": 0.0, "launches": []}
 
     def run_once(binary, launch, steps, renderer):
+        box["launches"].append(launch)
         return box["runs"].pop(0)
     monkeypatch.setattr(compare, "_run_once", run_once)
     monkeypatch.setattr(compare.programs, "find", lambda name: f"/usr/bin/{name}")
@@ -40,6 +41,7 @@ def fake_runs(tmp_runtime, monkeypatch):
     def set_runs(a_snaps: dict, b_snaps: dict, mae: float = 0.0):
         box["runs"] = [_run("sa000000", **a_snaps), _run(sb.id, **b_snaps)]
         box["mae"] = mae
+    set_runs.launches = box["launches"]
     return set_runs
 
 
@@ -229,3 +231,12 @@ def test_renderer_compare_warns_when_the_displays_differ(tmp_runtime, monkeypatc
                      ("/a", {"mods": "M", "seed": seed}, steps, "vulkan")]
     assert (r["opengl"], r["vulkan"], r["renderers"]) == ("sa000000", sb.id, ["opengl", "opengl"])
     assert r["displays"] == ["xvfb", "weston"] and set(r["snapshots"]) == {"t"}
+
+
+def test_compare_gives_both_builds_one_seed_and_reports_the_trace(fake_runs):
+    # QA TA-9: dropping shared_seed from compare() passed the unit tier
+    fake_runs({"t": _state()}, {"t": _state()})
+    r = _compare()
+    a, b = fake_runs.launches
+    assert isinstance(a.get("seed"), int) and a["seed"] >= 1 and a["seed"] == b["seed"]
+    assert "trace" in r

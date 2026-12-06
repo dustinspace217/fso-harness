@@ -1414,12 +1414,11 @@ test("hooks_are_subscribed_only_when_the_build_has_them", function(W)
 end)
 
 test("a_failing_addhook_is_reported_not_raised", function(W)
-	engine = { addHook = function(name)
-		if name == "On Ship Arrive" then stubs.real_error("Invalid hook name") end
-		return name ~= "On Ship Depart"
-	end }
-	local H = boot(W, { hooks = { "On Ship Arrive", "On Ship Depart", "On Ship Damage" } })
-	has(H.hooks_status["On Ship Arrive"], "failed: ", "raised")
+	-- addHook returns false on bad arguments (engine.cpp:36-38); an unknown NAME is not catchable
+	-- on a real engine (the stub records it as fatal), so it has no case here
+	engine = newproxy(true)
+	getmetatable(engine).__index = { addHook = function(name) return name ~= "On Ship Depart" end }
+	local H = boot(W, { hooks = { "On Ship Depart", "On Ship Damage" } })
 	has(H.hooks_status["On Ship Depart"], "returned false", "false")
 	eq(H.hooks_status["On Ship Damage"], "installed", "the others still go in")
 	engine = nil
@@ -1433,7 +1432,7 @@ test("damage_is_summed_per_second_and_kept_in_the_ledger", function(W)
 	local laser = shot(mara)
 	for _ = 1, 3 do
 		fire(W, "On Ship Damage", { Target = W.player, Attacker = mara, Source = laser,
-		                            SourceKind = "WEAPON", HullDamage = 5, ShieldDamage = 2,
+		                            SourceKind = "NON_BEAM_WEAPON", HullDamage = 5, ShieldDamage = 2,
 		                            LethalHit = false })
 	end
 	local r = H.read_events(0, 100, { "damage" })
@@ -1443,7 +1442,7 @@ test("damage_is_summed_per_second_and_kept_in_the_ledger", function(W)
 	eq(#H.read_events(0, 100, { "damage" }).events, 0, "reading again changes nothing")
 	W.mission_time = 11
 	fire(W, "On Ship Damage", { Target = W.player, Attacker = mara, Source = laser,
-	                            SourceKind = "WEAPON", HullDamage = 1, ShieldDamage = 0,
+	                            SourceKind = "NON_BEAM_WEAPON", HullDamage = 1, ShieldDamage = 0,
 	                            LethalHit = true })
 	frames(H, 1)
 	W.mission_time = 12
@@ -1453,7 +1452,7 @@ test("damage_is_summed_per_second_and_kept_in_the_ledger", function(W)
 	eq(recs[1].sec, 10, "stamped with the second it sums"); eq(recs[2].sec, 11, "and the next")
 	eq(recs[1].hits, 3, "hits"); eq(recs[1].hull, 15, "hull"); eq(recs[1].shield, 6, "shield")
 	eq(recs[1].attacker, "Mara 1", "attacker"); eq(recs[1].weapon, "Subach HL-7", "weapon")
-	eq(recs[1].target, "Alpha 1", "target"); eq(recs[1].source, "WEAPON", "source kind")
+	eq(recs[1].target, "Alpha 1", "target"); eq(recs[1].source, "NON_BEAM_WEAPON", "source kind")
 	eq(recs[2].lethal, 1, "lethal hits counted")
 	local lethal = H.read_events(0, 100, { "player_lethal_hit" }).events
 	eq(#lethal, 1, "the player's lethal hit has its own record")
@@ -1471,7 +1470,7 @@ test("damage_wait_meets_on_the_matching_hit_after_its_baseline", function(W)
 	local laser = shot(mara)
 	local function hit(lethal)
 		fire(W, "On Ship Damage", { Target = W.player, Attacker = mara, Source = laser,
-		                            SourceKind = "WEAPON", HullDamage = 4, ShieldDamage = 1,
+		                            SourceKind = "NON_BEAM_WEAPON", HullDamage = 4, ShieldDamage = 1,
 		                            LethalHit = lethal })
 	end
 	hit(false)
@@ -1552,7 +1551,7 @@ test("arrivals_departures_subsystems_and_messages_are_logged", function(W)
 	local H = boot(W, { hooks = ALL_HOOKS })
 	local iota = W.ships[2]
 	fire(W, "On Ship Arrive", { Ship = iota })
-	fire(W, "On Ship Depart", { Ship = iota, Method = "WARP_OUT" })
+	fire(W, "On Ship Depart", { Ship = iota, Method = "SHIP_DEPARTED_WARP" })
 	fire(W, "On Subsystem Destroyed", { Ship = iota, Subsystem = stubs.handle({ Name = "engine" }) })
 	fire(W, "On Message Received", { Name = "Hello", SenderString = "Command",
 	                                 Message = string.rep("x", 400), Builtin = false })
@@ -1561,7 +1560,7 @@ test("arrivals_departures_subsystems_and_messages_are_logged", function(W)
 	local kinds = {}
 	for _, r in ipairs(e) do kinds[#kinds + 1] = r.k end
 	eq(table.concat(kinds, ","), "arrive,depart,subsystem,message,hud", "kinds in order")
-	eq(e[2].method, "WARP_OUT", "depart method"); eq(e[3].subsystem, "engine", "subsystem")
+	eq(e[2].method, "SHIP_DEPARTED_WARP", "depart method"); eq(e[3].subsystem, "engine", "subsystem")
 	eq(#e[4].text, 303, "long message clipped"); eq(e[4].sender, "Command", "sender")
 	fire(W, "On Mission About To End", {})                -- a hook with no variables
 	eq(H.termination, "mission_end", "the mission ended without the player dying")
@@ -1599,6 +1598,24 @@ test("events_read_from_a_cursor_with_kinds_and_a_dropped_flag", function(W)
 	H.HEARTBEAT_EVERY = 1                    -- the heartbeat goes out at the start of each frame
 	frames(H, 1)
 	eq(heartbeat(W).events_next, H.evlog.next, "the heartbeat carries the log's end")
+end)
+
+test("an_early_restart_is_a_new_run_and_counts_once", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 1.0
+	frames(H, 1)
+	eq(H.run_epoch, 0, "first run")
+	fire(W, "On Mission About To End", {})          -- restart while the clock reads 1.0 s
+	fire(W, "On Ship Damage", { Target = W.player, SourceKind = "COLLISION", HullDamage = 1,
+	                            ShieldDamage = 0 })  -- a hook between the end and the new run
+	eq(H.run_epoch, 0, "a hook in between does not start the new run")
+	W.mission_time = 1.8                            -- the new run's first frame reads later
+	frames(H, 1)
+	eq(H.run_epoch, 1, "the first gameplay frame after the end is the new run")
+	W.mission_time = 1.9
+	frames(H, 2)
+	eq(H.run_epoch, 1, "and it is counted once")
+	eq(#H.read_events(0, 100, { "mission" }).events, 2, "a mission record for each run")
 end)
 
 test("state_changes_and_new_runs_are_logged", function(W)

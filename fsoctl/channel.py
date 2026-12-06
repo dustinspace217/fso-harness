@@ -24,16 +24,12 @@ _POLL_SEC = 0.05
 # ~35 ms start-up); a quick reply is now seen within a few ms, and a slow one still settles at
 # one look per 50 ms.
 _POLL_FIRST_SEC = 0.002
-
-
-def _poll_delay(n: int) -> float:
-    """Return the sleep before reply look n+1 (n counts from 0): 2, 4, 8, 16, 32, then 50 ms."""
-    return min(_POLL_FIRST_SEC * (2 ** min(n, 8)), _POLL_SEC)
 STALE_SEC = 5.0     # heartbeat older than this = stale (contract C3)
 # Windows only: how often, and how far apart, the heartbeat is read again when it is missing
 # or busy (see Channel._read_heartbeat). 5 tries, 10 ms apart: several frames' worth.
 _REPLACE_TRIES = 5
 _REPLACE_GAP_SEC = 0.01
+
 # Every channel file access goes through safefs from the run folder, because the engine writes
 # this folder and could leave links or FIFOs in it (QA 2026-11-13 SA-1/SA-2).
 REL = paths.CHANNEL_REL
@@ -41,6 +37,13 @@ REL = paths.CHANNEL_REL
 # for deep nesting (probed 2026-11-13 on Python 3.14: 100,000 "[" raised RecursionError, which is
 # not a ValueError; QA CR2-1/AT2-3). Every parse of engine-written JSON catches both.
 BAD_JSON = (ValueError, RecursionError)
+
+
+def _poll_delay(n: int) -> float:
+    """Return the sleep before reply look n+1 (n counts from 0): 2, 4, 8, 16, 32, then 50 ms."""
+    return min(_POLL_FIRST_SEC * (2 ** min(n, 8)), _POLL_SEC)
+
+
 # A hold for the commands sent inside `holding()` (replay): {"t": T, "epoch": E} or
 # {"frame": N, "epoch": E}, plus the extra seconds their reply may take. The bridge leaves a held
 # command unclaimed until that gameplay frame or mission time (fsoharness.lua H.held), so a

@@ -104,8 +104,12 @@ not further. `replay` reuses the seed and, by default (`align: "time"`), holds e
 gameplay action until the mission time it ran at. Two runs of one build with one seed still part
 eventually, because frame times come from the wall clock; `diverge <a> <b>` names the first
 mission second at which their states differ, and the ships that differ, from a per-second hash
-the bridge writes. `compare` reports the same under `trace`. Read a divergence as "from here on
-the runs are different games", not as a bug, unless the seeds matched and it comes early.
+the bridge writes. `compare` reports the same under `trace`. Without a fixed timestep
+(`comparable: false`) each run samples its checkpoint at a different moment within the second, so
+moving ships differ from timing alone (two seed-4242 runs "differed" at second 2, sampled 26 ms
+apart): read such a result only as "the runs had parted by here", never as a bug.
+With -headless -fixed_dt (`comparable: true`), an early divergence between matched seeds is worth
+a look.
 
 A Lua script that makes random choices (the example pilot does) should not use `math.random`,
 which every loaded script shares and may reseed: give it a stream of its own seeded from the

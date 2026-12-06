@@ -1,0 +1,31 @@
+"""Consistency between fsoctl and the bridge: hook names, and the bridge's file caps that fsoctl
+reads up to."""
+import re
+from pathlib import Path
+
+from fsoctl import features, observe
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def test_the_three_hook_lists_agree():
+    """features.HOOKS (what is scanned for), the bridge's H.HOOK_FNS keys (what it can subscribe)
+    and the Lua tests' ALL_HOOKS must name the same hooks: a name missing or misspelled in one
+    shows as "not in this build" for good, the symptom that hid the userdata bug (QA TA-19)."""
+    lua = (REPO / "fsoctl/bridge/fso_harness_bridge/data/scripts/fsoharness.lua").read_text()
+    block = lua[lua.index("H.HOOK_FNS = {"):]
+    block = block[:block.index("\n}\n")]
+    bridge = set(re.findall(r'^\t\["(On [^"]+)"\]\s*=', block, re.M))
+    run = (REPO / "tests/lua/run.lua").read_text()
+    all_hooks = set(re.findall(r'"(On [^"]+)"', run[run.index("local ALL_HOOKS"):].split("}")[0]))
+    assert bridge, "no hooks found in H.HOOK_FNS: the pattern no longer matches the bridge"
+    assert bridge == set(features.HOOKS) == all_hooks, (bridge, set(features.HOOKS), all_hooks)
+
+
+def test_fsoctl_reads_as_many_files_as_the_bridge_may_write():
+    """observe reads trace-NNNN and events-NNNN files up to a count that must equal the bridge's
+    caps: fewer and the last files are never read, silently (QA CR-15 changed both)."""
+    lua = (REPO / "fsoctl/bridge/fso_harness_bridge/data/scripts/fsoharness.lua").read_text()
+    trace = int(re.search(r"^H\.TRACE_MAX_CHUNKS = (\d+)", lua, re.M).group(1))
+    events = int(re.search(r"^H\.EVFILE_MAX_CHUNKS = (\d+)", lua, re.M).group(1))
+    assert (trace, events) == (observe.TRACE_FILES, observe.EVENT_FILES)

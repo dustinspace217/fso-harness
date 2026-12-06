@@ -98,7 +98,20 @@ def test_seed_as_an_extra_argument_is_refused(tmp_runtime):
 def test_out_of_range_seeds_are_refused(tmp_runtime, bad):
     with pytest.raises(HarnessError) as e:
         launcher._validate(LaunchRequest(binary="/bin/true", seed=bad))
-    assert e.value.code == EXIT_USAGE
+    assert e.value.code == EXIT_USAGE and "seed" in e.value.message    # the seed check, not another
+
+
+@pytest.mark.parametrize("good", [0, 1, launcher.SEED_MAX])
+def test_seeds_at_the_edges_of_the_range_pass(tmp_runtime, good):
+    launcher._validate(LaunchRequest(binary="/bin/true", seed=good))   # no error (QA TA-16)
+
+
+def test_a_drawn_shared_seed_is_always_a_real_seed(monkeypatch):
+    # QA MU-23: 0 would mean "no seed" for both runs, SEED_MAX + 1 would be refused
+    monkeypatch.setattr(compare.secrets, "randbelow", lambda n: 0)
+    assert compare.shared_seed({})["seed"] == 1
+    monkeypatch.setattr(compare.secrets, "randbelow", lambda n: n - 1)
+    assert compare.shared_seed({})["seed"] == launcher.SEED_MAX
 
 
 def test_replay_reuses_the_recorded_seed(tmp_runtime):
