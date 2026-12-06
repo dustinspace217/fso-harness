@@ -268,7 +268,7 @@ def _refuse_mid_operation(git: str) -> None:
                            # not start to get an update through
                            f"that is the user's to finish or abort (`git status` in {REPO} "
                            "says how); an agent stops here and tells its user. A fast-forward "
-                           "now would break it or be undone by it")
+                           "now can break it or be undone by it")
 
 
 def _head(git: str) -> str | None:

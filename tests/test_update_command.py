@@ -377,11 +377,11 @@ def _start(operation: str, folder: Path) -> None:
 @pytest.mark.parametrize("where", ["clone", "worktree"])
 def test_an_operation_in_progress_stops_it_before_anything_is_asked(world, tmp_path, monkeypatch,
                                                                    operation, where):
-    # git itself would fast-forward under either and exit 0
+    # refused by this verb, before anything is asked or fetched
     world.release("0.3.0")
     folder = world.clone
     if where == "worktree":             # a worktree keeps this state in a folder of its own
-        folder = tmp_path / "tree"
+        folder = tmp_path / "work tree"         # and its path, with a space, is one answer line
         git(world.clone, "worktree", "add", "-q", "--detach", str(folder))
         monkeypatch.setattr(selfupdate, "REPO", folder)
         # here git answers with an absolute path (a drive letter on Windows), not a relative one
@@ -424,12 +424,18 @@ def test_a_bisect_that_starts_during_the_fetch_stops_the_merge(world):
     assert world.head() == before and world.asked == [1]
 
 
-@pytest.mark.parametrize(("code", "printed"), [(129, ""), (0, "one line\n"), (0, "\n\n\n")],
-                         ids=["refused-the-question", "too-few-lines", "empty-lines"])
-def test_a_git_that_cannot_say_where_its_state_is_refuses_nothing_here(world, monkeypatch, code,
-                                                                      printed):
+@pytest.mark.parametrize("answer", ["refused-the-question", "too-few-lines", "an-empty-line"])
+def test_a_git_that_cannot_say_where_its_state_is_refuses_nothing_here(world, monkeypatch, answer):
     world.release("0.3.0")
     real = selfupdate._git
+    here, nowhere = str(world.clone), str(world.clone / "no-such-entry")
+    rows = len(selfupdate._IN_PROGRESS)
+    # each answer would refuse a clean clone if the one guard it is aimed at were missing: a
+    # failed question that still printed paths that exist; one line too few; an empty line
+    # (which, joined onto the clone's folder, is the folder itself)
+    code, printed = {"refused-the-question": (129, "\n".join([here] * rows)),
+                     "too-few-lines": (0, "\n".join([here] * (rows - 1))),
+                     "an-empty-line": (0, "\n".join(["", *[nowhere] * (rows - 1)]))}[answer]
 
     def no_git_path(git_path, *a, **k):
         if "--git-path" in a:

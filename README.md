@@ -134,8 +134,8 @@ ones included) would be overwritten or your branch has commits of its own, and k
 files the release does not touch. It refuses while a harness session runs (it looks twice, but
 cannot see a launch that is still starting, an idle MCP server, nor, on Windows, a session of
 another login or runtime folder: do not start one while it runs). It also refuses in the middle
-of a rebase, a bisect or a revert of the clone, because git would fast-forward under them and
-break them or be undone by them.
+of a rebase, a bisect or a revert of the clone, because git would fast-forward under them, which
+can break them or be undone by them.
 The command itself runs nothing from the new code: when it is done it tells you to restart
 Claude Code sessions (an MCP server that is still running would start the new code on its next
 tool call) and whether to run `bash mcp/setup.sh` (Windows:
