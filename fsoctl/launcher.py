@@ -1116,7 +1116,11 @@ def _repeat_switches(req: LaunchRequest) -> dict:
     """
     if req.kind != "game":
         return {"seed": None, "hooks": [], "poll_events": False, "observe": 0}
-    return {"seed": resolve_seed(req), "hooks": features.of(req.binary)["hooks"],
+    feats = features.of(req.binary)
+    # -seed only to a build that has it: an engine shows a dialog for a flag it does not know
+    # (cmdline.cpp os_validate_parms), and repeatability then reports the run as unseeded (WP-11)
+    seed = resolve_seed(req) if feats["flags"].get("-seed") else None
+    return {"seed": seed, "hooks": feats["hooks"],
             # The bridge compares mission event states once per mission second for the event
             # log (two sexp evaluations per event, at most 100 events).
             "poll_events": True,

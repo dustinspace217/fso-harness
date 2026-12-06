@@ -93,9 +93,10 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
 def events_from_files(sid: str, since: int = 0, limit: int = 200,
                       kinds: list[str] | None = None) -> dict:
     """Return the event records a stopped or crashed session's bridge wrote to disk, in the shape
-    of events(): records numbered `since` and up, at most `limit`, with "from_files": True. The
-    copy lags the live log by up to a mission second. Files are read through safefs (the engine
-    wrote them); a line that is not a JSON record is skipped."""
+    of events(): records numbered `since` and up, at most `limit`, with "from_files": True and
+    "dropped": True when the copy skips records (a write that kept failing) or was cut off at
+    its cap (QA WP-3). The copy lags the live log by about a second. Files are read through
+    safefs (the engine wrote them); a line that is not a JSON record is skipped."""
     sess = session.load(sid)
     if not sess.switches.get("observe"):
         raise HarnessError(EXIT_REFUSED, f"session {sid} was launched by an fsoctl whose bridge "
@@ -106,6 +107,8 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
     first = None
     last_i = max(since, 1) - 1          # the live log's records start at 1, and so does `next`
     full = False
+    gap = False          # a record number skipped (a lost chunk), or the copy was cut off
+    prev = None
     for n in range(EVENT_FILES):
         if full:                        # limit reached: the later files are not read (TA-18)
             break
@@ -127,6 +130,9 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
             if not isinstance(i, int) or isinstance(i, bool):
                 continue
             first = i if first is None else min(first, i)
+            if (prev is not None and i != prev + 1) or rec.get("k") == "events_on_disk_full":
+                gap = True
+            prev = i
             if i < since:
                 continue
             if len(out) >= limit:
@@ -136,7 +142,7 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
             if want is None or rec.get("k") in want:
                 out.append(rec)
     return {"events": out, "next": last_i + 1, "first": first if first is not None else 1,
-            "dropped": False, "from_files": True}
+            "dropped": gap, "from_files": True}
 
 
 def damage(sid: str, target: str | None = None, limit: int = 50) -> dict:

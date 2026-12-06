@@ -116,6 +116,7 @@ def test_a_replayed_advance_gets_the_budget_advance_itself_uses():
     assert record._reissue_timeout("advance", {"until": {"kind": "goal"}}) == \
         observe.ADVANCE_UNTIL_ONLY_SEC + 30
     assert record._reissue_timeout("sexp", {"expr": "( true )"}) == 30
+    assert record._reissue_timeout("pilot", {"seconds": 45}) == 480   # WP-1: a long flight
     # recorded with its own deadline (its caller's timeout + 30): wait that timeout again (FR1-2)
     assert record._reissue_timeout("advance", {"until": {"kind": "goal"}, "deadline_sec": 3030}) \
         == 3000
@@ -565,3 +566,20 @@ def test_replay_lists_the_holds_the_bridge_released_off_their_moment(monkeypatch
                     "hold_t": None, "t": 3.0},
                    {"k": "hold_released_by_time", "seq": 10, "epoch": None, "run_epoch": None,
                     "hold_t": 2.5, "t": 4.0}]           # the recorded time kept (FR5-2)
+
+
+def test_a_stopped_sessions_events_say_when_the_disk_copy_is_incomplete(tmp_runtime, monkeypatch):
+    # QA WP-3: a gap in the record numbers (a lost chunk) or the cap's marker means dropped
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    s = _s()
+    _channel_file(s, "events-0000.txt", "".join(json.dumps({"i": n, "k": "m"}) + "\n"
+                                                  for n in (1, 2, 3)))
+    assert observe.events(s.id)["dropped"] is False
+    t = _s()
+    _channel_file(t, "events-0000.txt", "".join(json.dumps({"i": n, "k": "m"}) + "\n"
+                                                  for n in (1, 2, 5)))
+    assert observe.events(t.id)["dropped"] is True
+    u = _s()
+    _channel_file(u, "events-0000.txt", json.dumps({"i": 1, "k": "m"}) + "\n"
+                  + json.dumps({"i": 2, "k": "events_on_disk_full"}) + "\n")
+    assert observe.events(u.id)["dropped"] is True

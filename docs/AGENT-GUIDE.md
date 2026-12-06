@@ -99,10 +99,13 @@ must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, 
 build", or why it failed. Goal changes, event
 changes, contacts and state changes are polled and always there.
 
-**Repeating a run.** Every `launch` gets a seed (yours with `seed`, or a random one; `seed: 0`
-for none) and reports it with `repeatability`: how far a rerun can match on this build and why
+**Repeating a run.** Every single-player game `launch` on a build that has `-seed` gets a seed
+(yours with `seed`, or a random one; `seed: 0` for none; qtFRED and multiplayer sessions get
+none) and reports it with `repeatability`: how far a rerun can match on this build and why
 not further. `replay` reuses the seed and, by default (`align: "time"`), holds each recorded
-gameplay action until the mission time it ran at. Two runs of one build with one seed still part
+gameplay action until the mission time it ran at. While a held action waits, every later command
+to that session waits behind it (the bridge takes commands in order), so avoid driving a session
+by hand during its replay. Two runs of one build with one seed still part
 eventually, because frame times come from the wall clock; `diverge <a> <b>` names the first
 mission second at which their states differ, and the ships that differ, from a per-second hash
 the bridge writes. `compare` reports the same under `trace`. Without a fixed timestep

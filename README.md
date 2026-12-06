@@ -277,7 +277,7 @@ reports them.
 | **Act** | `sexp` (eval / number / run), `pilot` (axes and fire for N mission seconds), `autopilot on\|off`, `time` (compression %, pause, resume), `keys`, `click`, `drag`, `scroll`, `answer_popup`, `lua` and `post_event` (only with `--allow-eval`, audited) |
 | **Wait** | `wait_for` state / mission_time / event_true / event_false / goal / destroyed / departed / collision / damage (with target, attacker, lethal filters) / log regex (always bounded); `advance` (run N mission seconds or until a condition or interrupt, then pause) |
 | **Observe** | `events` (deaths with killer and weapon, damage, messages, goals, arrivals... from a cursor), `sitrep` (hull, threats, incoming missiles), `damage` (who hurt whom), `summary` (the run's outcome), `trace_status`, `bridge_info` (which engine hooks are live) |
-| **Record** | `journal`, `replay` (same seed; each gameplay action held until its recorded mission time), `diverge` (the first second two runs' states differ); every `launch` takes or picks a `--seed` and reports its `repeatability` |
+| **Record** | `journal`, `replay` (same seed; each gameplay action held until its recorded mission time), `diverge` (the first second two runs' states differ); every single-player game `launch` takes or picks a `--seed` and reports its `repeatability` |
 | **Make** | `build` (cmake --build in a scope, parsed compiler errors), `scratch_mod create\|list\|remove`, `vp list\|extract` |
 | **qtFRED** | `fred_open` (opens a copy of the mission), `fred_save`, `fred_camera`, `fred_select`, `fred_selection`, `fred_check` (pre-save error check, read by OCR) |
 | **Analyse** | `validate`, `crash_report`, `api_docs` (this build's sexp + Lua reference), `model_info` (-pofspew), `frame_stats` (engine profiler), `compare` (two builds), `renderer_compare` (OpenGL vs Vulkan) |
@@ -484,7 +484,7 @@ real match is reachable from the LAN like the stock game, but no LAN peer is set
 
 ## Limits (honest list)
 
-- **No exact replay.** Every launch passes a `-seed` (and `replay`/`compare` reuse it), and
+- **No exact replay.** Every single-player game launch passes a `-seed` (and `replay`/`compare` reuse it), and
   `replay` holds each action until its recorded mission time, but FSO takes frame times from the
   wall clock and draws some numbers outside the seeded stream (FSO PR #7893 covers more of them),
   so two runs still drift apart; `diverge` says from which second. Exact replay needs engine

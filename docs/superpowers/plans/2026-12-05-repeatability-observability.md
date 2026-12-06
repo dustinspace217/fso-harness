@@ -111,7 +111,15 @@ Discussions. Phase 3 gets its own full QA.
   bridge stops listing per frame. Signal: the listing probe in the QA folder, frame_stats with
   poll_events on vs off.
 
+- **DEF-Q-02** · found by WP-4 (whole-PR seat) · decided at round 9 · defer target: Phase 3 · LOW ·
+  The per-second trace runs in every session, but diverge can only call two runs comparable with a
+  fixed step (-headless -fixed_dt, FSO #7897), which no current build has. Why deferred: Phase 3
+  brings the fixed step, and the trace still shows roughly where unfixed runs part; its rewrite cost
+  was measured small. Fix direction: turn the trace on only for fixed-step sessions, compare and
+  replay, or by switch. Obsolete if Phase 3 makes every harness session fixed-step.
+
 ## Deferments register
 | ID | Severity | Title | Defer target | Status |
 |---|---|---|---|---|
 | DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14) | open |
+| DEF-Q-02 | LOW | Trace runs in every session though only fixed-step runs compare | Phase 3 | open |

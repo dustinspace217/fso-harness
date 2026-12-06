@@ -1664,7 +1664,7 @@ end)
 
 test("the_event_log_is_copied_to_disk_in_chunks", function(W)
 	local H = boot(W)
-	H.EVFILE_CHUNK, H.EVFILE_MAX_CHUNKS = 2, 2
+	H.EVFILE_CHUNK, H.EVFILE_MAX_CHUNKS = 2, 3
 	local function lines(name)
 		local out = {}
 		for l in string.gmatch(cache(W)[name] or "", "[^\n]+") do out[#out + 1] = json.decode(l) end
@@ -1675,13 +1675,14 @@ test("the_event_log_is_copied_to_disk_in_chunks", function(W)
 	frames(H, 1)
 	truthy(cache(W)["events-0000.txt"], "chunk written within the second")
 	for n = 1, 8 do H.log_event("message", { text = "m" .. n }) end
-	local c0, c1 = lines("events-0000.txt"), lines("events-0001.txt")
+	local c0, c1, c2 = lines("events-0000.txt"), lines("events-0001.txt"), lines("events-0002.txt")
 	eq(#c0, 2, "a full chunk holds exactly EVFILE_CHUNK records"); eq(#c1, 2, "so does the next")
 	eq(c1[2].i, c0[2].i + 2, "consecutive records, in order")
-	eq(cache(W)["events-0002.txt"], nil, "no file past the cap")
+	eq(#c2, 1, "the last file holds one record...")
+	eq(c2[1].k, "events_on_disk_full", "...saying the copy stops there (WP-3)")
+	eq(cache(W)["events-0003.txt"], nil, "no file past the cap")
 	eq(H.evfile.full, true, "copying stopped at the cap")
-	eq(H.evfile.written, 4, "written counts what is on disk")
-	eq(H.evlog.counts.events_on_disk_full, 1, "and reaching the cap is logged")
+	eq(H.evfile.written, 5, "written counts what is on disk")
 	truthy(H.evlog.next - 1 > before + 4, "the live log keeps logging")
 end)
 test("trace_writes_one_checkpoint_per_mission_second", function(W)
@@ -2233,6 +2234,82 @@ test("an_advance_with_no_open_damage_reports_null", function(W)
 	call(W, H, 2, "advance_cancel", { seq = 1 })
 	frames(H, 1)
 	eq(reply(W, 1).result.open_damage, nil, "null, the shape the events reply uses (FR3-7)")
+end)
+
+-- ---- QA round 9 (whole-PR seat WP) --------------------------------------------------------------
+test("a_cancelled_advance_pauses_the_game_like_any_stop", function(W)
+	local H = boot(W)
+	send(W, 1, "advance", { seconds = 60 })
+	frames(H, 1)
+	call(W, H, 2, "advance_cancel", { seq = 1 })
+	eq(W.posted[#W.posted], "GS_EVENT_PAUSE_GAME", "the slow caller finds the game paused (WP-2)")
+	W.state = "GS_STATE_GAME_PAUSED"
+	frames(H, 1)
+	eq(reply(W, 1).result.stopped_because, "cancelled", "and the advance says why")
+end)
+
+test("frame_holds_count_frames_within_the_current_run", function(W)
+	local H = boot(W)
+	frames(H, 50)                                  -- the first run's frames
+	W.mission_time = 1                             -- a restart: a new run
+	frames(H, 1)
+	eq(H.run_frames(), 0, "frames restart with the run (its first frame is 0)")
+	send_held(W, 1, "sync", { run_frame = 5, epoch = 1 })
+	frames(H, 2)
+	eq(reply(W, 1), nil, "this run's frame 5 is not reached at session frame 53 (WP-6)")
+	frames(H, 3)
+	truthy(reply(W, 1), "it is at this run's frame 5")
+	eq(reply(W, 1).at.run_frame, 5, "and the claim stamps the run's frame")
+end)
+
+test("a_dialog_hold_under_frame_alignment_releases_at_its_frame", function(W)
+	local H = boot(W)
+	send_held(W, 1, "sync", { dialog = true, run_frame = 3, epoch = 0 })
+	frames(H, 2)
+	eq(reply(W, 1), nil, "before its frame it waits for a popup")
+	frames(H, 2)
+	truthy(reply(W, 1), "after its frame a stale dialog flag cannot stall it (WP-7)")
+end)
+
+test("an_expired_hold_that_cannot_be_taken_is_not_called_dropped", function(W)
+	local H = boot(W)
+	wall_clock(W)
+	send_held(W, 1, "sync", { t = 999, deadline_sec = 5 })
+	frames(H, 1)
+	W.clock = 106
+	local real_rename = cf.renameFile
+	cf.renameFile = function() return false end      -- the file is busy (WP-10)
+	frames(H, 1)
+	eq(reply(W, 1), nil, "no 'nothing ran' reply for a command that could still run")
+	truthy(cache(W)["cmd-000001.json"], "the command is still there")
+	cf.renameFile = real_rename
+	frames(H, 1)
+	has(reply(W, 1).error, "expired", "once it can be taken, it is dropped with a reply")
+	time = nil
+end)
+
+test("records_logged_off_gameplay_reach_the_disk_copy", function(W)
+	local H = boot(W)
+	wall_clock(W)
+	W.state = "GS_STATE_GAME_PAUSED"
+	frames(H, 1)
+	H.log_event("message", { text = "while paused" })
+	W.clock = 102
+	frames(H, 1)
+	has(cache(W)["events-0000.txt"] or "", "while paused", "flushed within about a second (WP-13)")
+	time = nil
+end)
+
+test("damage_rows_with_equal_totals_sort_the_same_every_run", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	for _, kind in ipairs({ "SHOCKWAVE", "COLLISION", "ASTEROID" }) do
+		fire(W, "On Ship Damage", { Target = W.player, SourceKind = kind, HullDamage = 1,
+		                            ShieldDamage = 0 })
+	end
+	local rows = call(W, H, 1, "damage", {}).result.rows
+	eq(#rows, 3, "three rows with equal totals and no attacker")
+	-- a full key (no table address in it, nothing left to tie) puts them in one order (WP-15)
+	eq(rows[1].source .. rows[2].source .. rows[3].source, "ASTEROIDCOLLISIONSHOCKWAVE", "by name")
 end)
 
 test("advance_stops_when_the_hull_falls_below_the_floor", function(W)

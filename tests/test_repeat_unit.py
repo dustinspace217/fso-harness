@@ -137,9 +137,13 @@ def test_compare_gives_both_runs_one_seed():
 
 
 def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
-    monkeypatch.setattr(features, "of", lambda b: {"flags": {}, "hooks": ["On Ship Damage"]})
+    monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": True},
+                                                   "hooks": ["On Ship Damage"]})
     sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
     assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "poll_events": True,
                   "observe": launcher.OBSERVE_LEVEL}
+    # a build without -seed gets none: the engine would show a dialog for an unknown flag (WP-11)
+    monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": False}, "hooks": []})
+    assert launcher._repeat_switches(LaunchRequest(binary="x", seed=3))["seed"] is None
     assert launcher._repeat_switches(LaunchRequest(binary="x", kind="qtfred")) == {
         "seed": None, "hooks": [], "poll_events": False, "observe": 0}

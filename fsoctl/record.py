@@ -266,7 +266,13 @@ def _hold_for(sess: session.Session, ent: dict, align: str) -> tuple[dict, float
         now = hb.get("mission_time")
         behind = at["t"] - now if isinstance(now, (int, float)) else _HOLD_MAX_SEC / 10
         extra = max(0.0, behind) * 10
-    elif align == "frame" and isinstance(at.get("frame"), int):
+    elif align == "frame" and isinstance(at.get("run_frame"), int):
+        # frames since the run began: earlier runs' frame counts differ between sessions (WP-6)
+        hold["run_frame"] = at["run_frame"]
+        now = hb.get("run_frames")
+        behind = at["run_frame"] - now if isinstance(now, int) else _HOLD_MAX_SEC * _MIN_FPS
+        extra = max(0, behind) / _MIN_FPS
+    elif align == "frame" and isinstance(at.get("frame"), int):   # a stamp from before run_frame
         hold["frame"] = at["frame"]
         now = hb.get("gameplay_frames")
         behind = at["frame"] - now if isinstance(now, int) else _HOLD_MAX_SEC * _MIN_FPS
@@ -286,7 +292,9 @@ def _hold_for(sess: session.Session, ent: dict, align: str) -> tuple[dict, float
 def _reissue_timeout(kind: str, args: dict) -> float:
     """Return the wall-clock budget for re-sending a journaled command: an advance gets the same
     budget observe.advance gives it (10x its seconds plus 30, or the until-only maximum when it
-    has no seconds; QA CR-4: a flat 30 s timed out every until-only advance), anything else 30 s.
+    has no seconds; QA CR-4: a flat 30 s timed out every until-only advance); anything else 30 s
+    plus 10x its `seconds` if it has any (the rule replay always used: a pilot flies up to 60
+    mission seconds; QA WP-1, a flat 30 s timed out every longer flight).
     """
     if kind == "advance":
         # the recorded bridge deadline is the recording caller's timeout plus 30 s: waiting that
@@ -299,7 +307,9 @@ def _reissue_timeout(kind: str, args: dict) -> float:
             return float(sec) * 10 + 30
         from . import observe  # noqa: PLC0415 - observe -> channel -> this module
         return observe.ADVANCE_UNTIL_ONLY_SEC + 30
-    return 30.0
+    sec = args.get("seconds", 0)
+    return 30.0 + (float(sec) * 10 if isinstance(sec, (int, float)) and not isinstance(sec, bool)
+                   else 0.0)
 
 
 def _issue_held(sid: str, ent: dict, held: tuple[dict, float] | None) -> None:
