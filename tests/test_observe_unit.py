@@ -52,7 +52,8 @@ def test_holding_puts_the_hold_on_the_envelope_and_grows_the_timeout(tmp_runtime
         with channel.holding({"t": 12.5, "epoch": 0}, 40):
             ch.send("sexp", {"expr": "( true )"}, timeout=5)
         ch.send("sexp", {"expr": "( true )"}, timeout=5)
-    assert fb.envelopes[0]["hold"] == {"t": 12.5, "epoch": 0}
+    # deadline_sec: the grown timeout plus 30 s, after which the bridge drops it (QA FR1-5)
+    assert fb.envelopes[0]["hold"] == {"t": 12.5, "epoch": 0, "deadline_sec": 75.0}
     assert "hold" not in fb.envelopes[1]                   # the hold ends with the block
     assert budgets == [45, 5]
 
@@ -101,7 +102,9 @@ def test_hold_for_each_alignment(tmp_runtime):
     assert record._hold_for(s, {"at": {"t": 5.0, "state": GP}}, "time") == ({"t": 5.0}, 30)
     # Taken under a popup (the answer to it): held for a popup frame, not a gameplay time (CR-1)
     pop = {"at": {**ent["at"], "dialog": True}}
-    assert record._hold_for(s, pop, "time") == ({"dialog": True, "epoch": 1}, 4 * 10 + 30)
+    # (its time kept: a stale dialog flag still releases once that has passed; FR1-7)
+    assert record._hold_for(s, pop, "time") == ({"dialog": True, "t": 14.0, "epoch": 1},
+                                                4 * 10 + 30)
 
 
 def test_a_replayed_advance_gets_the_budget_advance_itself_uses():
@@ -110,6 +113,9 @@ def test_a_replayed_advance_gets_the_budget_advance_itself_uses():
     assert record._reissue_timeout("advance", {"until": {"kind": "goal"}}) == \
         observe.ADVANCE_UNTIL_ONLY_SEC + 30
     assert record._reissue_timeout("sexp", {"expr": "( true )"}) == 30
+    # recorded with its own deadline (its caller's timeout + 30): wait that timeout again (FR1-2)
+    assert record._reissue_timeout("advance", {"until": {"kind": "goal"}, "deadline_sec": 3030}) \
+        == 3000
 
 
 def test_replay_holds_gameplay_actions_and_syncs_before_input(tmp_runtime, monkeypatch):

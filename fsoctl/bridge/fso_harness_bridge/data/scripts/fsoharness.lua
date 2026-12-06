@@ -250,12 +250,17 @@ local function poll_commands()
 		if n then pending[#pending + 1] = { n = tonumber(n), f = f } end
 	end
 	table.sort(pending, function(a, b) return a.n < b.n end)
+	-- forget first sightings of held files a caller has since withdrawn (bounds H.hold_seen)
+	local listed = {}
+	for _, p in ipairs(pending) do listed[p.f] = true end
+	for f in pairs(H.hold_seen) do if not listed[f] then H.hold_seen[f] = nil end end
 	for _, p in ipairs(pending) do
 		-- A command held for a frame or mission time (replay) stays unclaimed until then, so a
 		-- caller that gives up can still withdraw it and know it never ran. Later commands wait
 		-- behind it: they were issued after it.
-		if H.held(p.f) then break end
-		run_command(p.f)
+		local h = H.held(p.f)
+		if h == true then break end
+		if h ~= "dropped" then run_command(p.f) end
 	end
 end
 
@@ -430,8 +435,7 @@ end
 -- bridge is alive and what went wrong, so an error later in the frame must not stop it (QA SF-1).
 function H.frame(in_dialog)
 	H.frames = H.frames + 1
-	-- Real seconds since start, for bridge-side deadlines: it runs on while the game is paused,
-	-- where mission time and gameplay frames stand still (a deadline on those would never pass).
+	-- Fallback clock for H.now_real when time.getCurrentTime is missing: summed frame times.
 	local okr, dt = pcall(ba.getRealFrametime)
 	if okr and type(dt) == "number" then H.real_sec = H.real_sec + dt end
 	local ok, err = pcall(maybe_heartbeat)
@@ -1550,20 +1554,52 @@ end
 -- mission time T or later; with epoch = E as well, not before the mission's run E (a restart
 -- sets mission time back, so a time from a later run must not be met by an earlier one). A
 -- command taken on a normal gameplay frame is released only on one (not a popup, not the pause
--- screen); one taken under a popup (hold.dialog, e.g. the answer to it) only on a popup frame,
--- since it is what closes the popup. A hold from a run this replay has already left (epoch below
--- the current run) is released at once: its moment is gone, and holding it would block every
--- command behind it. A file that cannot be read or decoded is not held: run_command then deals
--- with it as before.
+-- screen); one taken under a popup (hold.dialog, e.g. the answer to it) on a popup frame, or on
+-- a gameplay frame once its own time has passed (the dialog flag of a key or click comes from a
+-- heartbeat up to a second old, so a key pressed just after a popup closed can carry it; QA
+-- FR1-7). A hold from a run this replay has already left (epoch below the current run) is
+-- released at once, and logged: its moment is gone, and holding it would block every command
+-- behind it. A hold older than its deadline_sec (its caller's own timeout plus slack: the caller
+-- was killed without withdrawing it) is dropped with a refusal reply, so it cannot block the
+-- channel for good (QA FR1-5). Returns true (hold), false (run it) or "dropped". A file that
+-- cannot be read or decoded is not held: run_command then deals with it as before.
+H.hold_seen = {}               -- command file -> H.now_real() when first seen held
 function H.held(name)
 	local text = read_all(name)
 	local cmd = text and json.decode(text)
 	if type(cmd) ~= "table" or type(cmd.hold) ~= "table" then return false end
 	local f, t, e = tonumber(cmd.hold.frame), tonumber(cmd.hold.t), tonumber(cmd.hold.epoch)
-	if e and H.run_epoch > e then return false end
-	if cmd.hold.dialog == true then
-		if not H.in_dialog then return true end
-		return e ~= nil and H.run_epoch < e
+	local now = H.now_real()
+	H.hold_seen[name] = H.hold_seen[name] or now
+	local dl = tonumber(cmd.hold.deadline_sec)
+	if dl and now - H.hold_seen[name] > dl then
+		H.hold_seen[name] = nil
+		cf.deleteFile(name, H.DIR)
+		H.log_event("hold_expired", { seq = cmd.seq or json.null })
+		if tonumber(cmd.seq) then
+			H.reply(tonumber(cmd.seq), false, "held command expired in the bridge (its caller is gone)",
+			        "nothing ran", "refused")
+		end
+		return "dropped"
+	end
+	if e and H.run_epoch > e then
+		H.log_event("hold_released_late", { seq = cmd.seq or json.null, epoch = e,
+		                                     run_epoch = H.run_epoch })
+		H.hold_seen[name] = nil
+		return false
+	end
+	local held = H.held_now(cmd.hold, f, t, e)
+	if not held then H.hold_seen[name] = nil end
+	return held
+end
+
+-- The hold rule proper, for a command not expired and not from a past run.
+function H.held_now(hold, f, t, e)
+	if hold.dialog == true then
+		if e and H.run_epoch < e then return true end
+		if H.in_dialog then return false end
+		local past = t and H.state_name() == "GS_STATE_GAME_PLAY" and (now_t() or 0) >= t
+		return not past
 	end
 	if H.in_dialog or H.state_name() ~= "GS_STATE_GAME_PLAY" then return true end
 	if e and H.run_epoch < e then return true end
@@ -1605,8 +1641,9 @@ function H.log_event(kind, fields)
 		if not E.full then
 			E.lines[#E.lines + 1] = json.encode(rec)
 			E.dirty = true
-			-- a full chunk goes to disk at once, so no chunk grows past EVFILE_CHUNK in a busy second
-			if #E.lines >= H.EVFILE_CHUNK then H.flush_evfile() end
+			-- a full chunk goes to disk at once, so no chunk grows past EVFILE_CHUNK in a busy second;
+			-- only when it becomes full, so a failing write is retried once a second, not per record
+			if #E.lines == H.EVFILE_CHUNK then H.flush_evfile() end
 		end
 		while L.next - L.first > H.EVENT_CAP do
 			L.buf[L.first] = nil
@@ -1700,7 +1737,8 @@ local function on_ship_damage()
 	local w = H.dmg_window[key]
 	if not w then
 		w = { target = target, attacker = attacker or json.null, source = kind,
-		      weapon = weapon or json.null, hull = 0, shield = 0, hits = 0, lethal = 0 }
+		      weapon = weapon or json.null, hull = 0, shield = 0, hits = 0, lethal = 0,
+		      first_n = H.hit_seq + 1 }   -- the number its first hit gets below
 		H.dmg_window[key] = w
 	end
 	w.hull, w.shield, w.hits = w.hull + hull, w.shield + shield, w.hits + 1
@@ -1924,7 +1962,12 @@ local function trace_frame()
 	if T.last_epoch == H.run_epoch and T.last_k ~= nil and k <= T.last_k then return end
 	local cp = H.checkpoint(k)
 	T.last_k, T.last_epoch, T.last = k, H.run_epoch, { k = cp.k, t = cp.t, h = cp.h, n = cp.n }
-	-- a full chunk is left behind only once it is on disk; a failed write is retried next second
+	-- a full chunk is left behind only once it is on disk; a failed write is retried next second,
+	-- and at twice the chunk size the trace moves on anyway and says so (QA FR1-6)
+	if #T.lines >= 2 * H.TRACE_CHUNK and not T.saved then
+		H.log_event("trace_write_failed", { chunk = T.chunk, checkpoints = #T.lines })
+		T.saved = true
+	end
 	if #T.lines >= H.TRACE_CHUNK and T.saved then T.lines, T.chunk = {}, T.chunk + 1 end
 	if T.chunk >= H.TRACE_MAX_CHUNKS then
 		T.full = true
@@ -1943,10 +1986,13 @@ function H.flush_evfile()
 	if not E.dirty or E.full then return end
 	-- a failed write (a reader holding the file on Windows) stays dirty and is tried again; the
 	-- chunk is left behind only once it is on disk
-	if not write_atomic(string.format("events-%04d.txt", E.chunk), table.concat(E.lines, "\n") .. "\n") then
-		return
-	end
-	E.written = E.base + #E.lines
+	local name = string.format("events-%04d.txt", E.chunk)
+	local saved = write_atomic(name, table.concat(E.lines, "\n") .. "\n")
+	-- a write that keeps failing (disk full, permissions) must not let the chunk grow without
+	-- bound (QA FR1-6): at twice its size the copy moves on, and logs what it lost
+	local lost = (not saved and #E.lines >= 2 * H.EVFILE_CHUNK) and #E.lines or nil
+	if not saved and not lost then return end
+	if saved then E.written = E.base + #E.lines end
 	E.dirty = false
 	if #E.lines >= H.EVFILE_CHUNK then
 		E.base, E.lines, E.chunk = E.base + #E.lines, {}, E.chunk + 1
@@ -1955,6 +2001,7 @@ function H.flush_evfile()
 			H.log_event("events_on_disk_full", { records = E.written })
 		end
 	end
+	if lost then H.log_event("events_write_failed", { chunk = E.chunk - 1, records = lost }) end
 end
 
 H.poll_last_sec = nil
@@ -2195,11 +2242,22 @@ function H.claim_cond(cond)
 	return cond
 end
 
--- Real-time deadline for a deferred command: `deadline_sec` from the caller (its own timeout plus
--- slack), so a wait or advance whose caller was killed ends instead of running for the session.
+-- Wall-clock seconds for bridge-side deadlines. time.getCurrentTime is real time "regardless of
+-- whether the game has changed time compression or been paused" (time_lib.cpp, since 2018).
+-- Not summed ba.getRealFrametime: the engine does not update it while paused, so each paused
+-- frame adds the last gameplay frame's time again, and under the death popup the frame hook runs
+-- twice per frame (QA FR1-1); that sum is only the fallback.
+function H.now_real()
+	local ok, s = pcall(function() return time.getCurrentTime():getSeconds() end)
+	if ok and type(s) == "number" then return s end
+	return H.real_sec
+end
+
+-- Deadline for a deferred command: `deadline_sec` from the caller (its own timeout plus slack),
+-- so a wait or advance whose caller was killed ends instead of running for the session.
 local function deadline_of(args)
 	local d = tonumber(args.deadline_sec)
-	return d and d > 0 and (H.real_sec + d) or nil
+	return d and d > 0 and (H.now_real() + d) or nil
 end
 
 H.handlers.wait = function(args, seq)
@@ -2212,7 +2270,7 @@ H.handlers.wait = function(args, seq)
 	H.timers[#H.timers + 1] = {
 		tick = function()
 			if w.cancelled then H.waits[seq] = nil H.forget_claim(seq) return true end
-			if w.deadline and H.real_sec >= w.deadline then
+			if w.deadline and H.now_real() >= w.deadline then
 				H.waits[seq] = nil
 				H.log_event("expired", { cmd = "wait", seq = seq })
 				H.reply(seq, false, "wait expired in the bridge (its caller did not cancel it)",
@@ -2337,7 +2395,7 @@ local function advance_new(args, seq, seconds, cond)
 	local A = { seq = seq, deadline = deadline_of(args), seconds = seconds, cond = cond,
 	            me_name = me and me.Name or nil, pause_after = args.pause_after ~= false,
 	            start_cursor = H.evlog.next, start_frames = H.gameplay_frames, hits0 = H.hit_seq,
-	            counts0 = {}, phase = "resume", waited = 0 }
+	            counts0 = {}, phase = "resume", waited = 0, carried = 0 }
 	local rules, match_rec = interrupt_matcher(args.interrupts, A.me_name)
 	for _, r in ipairs(rules) do
 		if r.name == "player_hull_below" then A.hull_floor = tonumber(r.arg) end
@@ -2357,12 +2415,17 @@ local function advance_finish(A)
 	for k, n in pairs(H.evlog.counts) do
 		if n > (A.counts0[k] or 0) then counts[k] = n - (A.counts0[k] or 0) end
 	end
+	if counts.damage then
+		counts.damage = counts.damage - A.carried
+		if counts.damage <= 0 then counts.damage = nil end
+	end
 	H.reply(A.seq, true, { stopped_because = A.reason, mission_time = now_t() or json.null,
 		ran_seconds = A.start_t and r2((now_t() or A.start_t) - A.start_t) or 0,
 		frames = H.gameplay_frames - A.start_frames, paused = H.state_name() == "GS_STATE_GAME_PAUSED",
 		interrupt = A.hit or json.null, player = player_brief(),
 		event_counts = setmetatable(counts, { __jsontype = "object" }),
 		events = digest.events, events_truncated = digest.next < H.evlog.next,
+		damage_carried_in = A.carried, open_damage = digest.open_damage,
 		cursor = H.evlog.next })
 end
 
@@ -2391,7 +2454,7 @@ end
 -- One frame of an advance: resume, run until a stop reason, pause, then reply. True when done.
 local function advance_tick(A)
 	if A.cancelled then A.reason = "cancelled" advance_finish(A) return true end
-	if A.deadline and H.real_sec >= A.deadline and A.phase ~= "pausing" then
+	if A.deadline and H.now_real() >= A.deadline and A.phase ~= "pausing" then
 		-- the caller is gone (it would have cancelled): stop and pause as for any reason
 		A.deadline = nil
 		H.log_event("expired", { cmd = "advance", seq = A.seq })
@@ -2436,8 +2499,11 @@ local function advance_on_error(A, err)
 	H.watchers[A] = nil
 	H.advancing = nil
 	-- keep the verb's promise that the game waits while the agent thinks
+	-- only from the run phase: in "pausing" a pause is already posted (a second one would stack),
+	-- and a popup must close first (QA FR1-8)
 	local paused = false
-	if A.pause_after and H.state_name() == "GS_STATE_GAME_PLAY" then
+	if A.pause_after and A.phase == "run" and not H.in_dialog
+			and H.state_name() == "GS_STATE_GAME_PLAY" then
 		paused = pcall(ba.postGameEvent, ba.GameEvents["GS_EVENT_PAUSE_GAME"])
 	end
 	H.reply(A.seq, false, "advance stopped by a Lua error: " .. H.decode_error(err)
@@ -2449,7 +2515,15 @@ H.handlers.advance = function(args, seq)
 	local st, seconds, cond = advance_check(args)
 	local A = advance_new(args, seq, seconds, cond)
 	H.advancing = A
-	H.watchers[A] = function(rec) if not A.hit and A.match_rec(rec) then A.hit = rec end end
+	H.watchers[A] = function(rec)
+		-- a damage window logged now whose first hit came before this advance was taken is the
+		-- previous advance's damage (QA FR1-3): counted apart (a window that also holds later
+		-- hits of the same second goes with its first hit)
+		if rec.k == "damage" and (tonumber(rec.first_n) or 0) <= A.hits0 then
+			A.carried = A.carried + 1
+		end
+		if not A.hit and A.match_rec(rec) then A.hit = rec end
+	end
 	if st == "GS_STATE_GAME_PAUSED" then ba.postGameEvent(ba.GameEvents["GS_EVENT_PREVIOUS_STATE"]) end
 	H.timers[#H.timers + 1] = {
 		tick = function() return advance_tick(A) end,

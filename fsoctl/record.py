@@ -274,7 +274,9 @@ def _hold_for(sess: session.Session, ent: dict, align: str) -> tuple[dict, float
     else:
         return None
     if at.get("dialog") is True:
-        hold = {"dialog": True, **({"epoch": hold["epoch"]} if "epoch" in hold else {})}
+        # held for a popup frame, or released at its own time once that has passed (the flag on
+        # a key or click comes from a heartbeat that can be a second old; QA FR1-7)
+        hold = {"dialog": True, **hold}
     return hold, min(extra, _HOLD_MAX_SEC) + _HOLD_SLACK_SEC
 
 
@@ -284,6 +286,11 @@ def _reissue_timeout(kind: str, args: dict) -> float:
     has no seconds; QA CR-4: a flat 30 s timed out every until-only advance), anything else 30 s.
     """
     if kind == "advance":
+        # the recorded bridge deadline is the recording caller's timeout plus 30 s: waiting that
+        # timeout again keeps this side and the bridge's expiry from racing (QA FR1-2)
+        dl = args.get("deadline_sec")
+        if isinstance(dl, (int, float)) and not isinstance(dl, bool) and dl > 30:
+            return float(dl) - 30
         sec = args.get("seconds")
         if isinstance(sec, (int, float)) and not isinstance(sec, bool):
             return float(sec) * 10 + 30
@@ -426,7 +433,20 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,
             raise
         raise err from e
     return {"id": new, "replayed": len(entries), "held": held_n, "align": align,
-            "skipped": skipped, "uncertain": uncertain, "note": REPLAY_NOTE}
+            "skipped": skipped, "uncertain": uncertain,
+            "released_late": _released_late(new) if held_n else [], "note": REPLAY_NOTE}
+
+
+def _released_late(sid: str) -> list:
+    """Return the bridge's records of holds it released or dropped off their moment: run in a later
+    run of the mission than recorded (hold_released_late), or expired (hold_expired). Empty when
+    the bridge has no event log; replay's own outcome does not depend on this read (QA FR1-4)."""
+    from . import observe  # noqa: PLC0415 - observe -> channel -> this module
+    try:
+        r = observe.events(sid, 0, 200, ["hold_released_late", "hold_expired"])
+    except HarnessError:
+        return []
+    return [{k: e.get(k) for k in ("k", "seq", "epoch", "run_epoch", "t")} for e in r["events"]]
 
 
 def _cfg_journal(p: argparse.ArgumentParser) -> None:

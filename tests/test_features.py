@@ -29,3 +29,15 @@ def test_fsoctl_reads_as_many_files_as_the_bridge_may_write():
     trace = int(re.search(r"^H\.TRACE_MAX_CHUNKS = (\d+)", lua, re.M).group(1))
     events = int(re.search(r"^H\.EVFILE_MAX_CHUNKS = (\d+)", lua, re.M).group(1))
     assert (trace, events) == (observe.TRACE_FILES, observe.EVENT_FILES)
+
+
+def test_the_cache_answer_is_not_reused_once_fsoctl_looks_for_other_names(tmp_runtime, tmp_path,
+                                                                         monkeypatch):
+    """A cached scan lists only the names looked for when it was made; once fsoctl adds a hook,
+    a cached build must be scanned again, or the new hook reads as missing for good (QA CR-6)."""
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"\0On Ship Damage\0On Load Complete\0")
+    monkeypatch.setattr(features, "HOOKS", ("On Ship Damage",))
+    assert features.of(str(exe))["hooks"] == ["On Ship Damage"]
+    monkeypatch.setattr(features, "HOOKS", ("On Ship Damage", "On Load Complete"))
+    assert features.of(str(exe))["hooks"] == ["On Ship Damage", "On Load Complete"]

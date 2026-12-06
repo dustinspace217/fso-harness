@@ -24,6 +24,7 @@ _POLL_SEC = 0.05
 # ~35 ms start-up); a quick reply is now seen within a few ms, and a slow one still settles at
 # one look per 50 ms.
 _POLL_FIRST_SEC = 0.002
+_HOLD_DEADLINE_SLACK_SEC = 30.0   # a held command outlives its caller's timeout by this much
 STALE_SEC = 5.0     # heartbeat older than this = stale (contract C3)
 # Windows only: how often, and how far apart, the heartbeat is read again when it is missing
 # or busy (see Channel._read_heartbeat). 5 tries, 10 ms apart: several frames' worth.
@@ -200,7 +201,9 @@ class Channel:
         envelope: dict[str, Any] = {"seq": seq, "cmd": cmd, "args": args}
         held = _HOLD.get()
         if held is not None:
-            envelope["hold"] = held[0]
+            # deadline_sec: the bridge drops the held command and replies if it is still held
+            # this long after it first saw it (this caller was killed without withdrawing it)
+            envelope["hold"] = {**held[0], "deadline_sec": timeout + _HOLD_DEADLINE_SLACK_SEC}
         safefs.write_atomic(self.base, cmd_rel, json.dumps(envelope).encode())
         deadline = time.monotonic() + timeout
         looks = 0

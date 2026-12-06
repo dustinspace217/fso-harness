@@ -1955,6 +1955,133 @@ test("a_failed_event_write_keeps_the_chunk_for_the_next_try", function(W)
 	eq(H.evfile.chunk, 1, "then left behind")
 end)
 
+-- ---- QA round 3 (fix-round seat FR1) ------------------------------------------------------------
+-- A wall clock the test moves: time.getCurrentTime(), as the engine gives it.
+local function wall_clock(W, start)
+	W.clock = start or 100
+	time = { getCurrentTime = function()
+		return stubs.handle({ getSeconds = function() return W.clock end })
+	end }
+end
+
+test("deadlines_follow_the_wall_clock_not_summed_frame_times", function(W)
+	local H = boot(W)
+	wall_clock(W)
+	W.real_frametime = 5.0               -- paused frames repeat a stale frame time (FR1-1)
+	send(W, 1, "wait", { kind = "mission_time", value = 999, deadline_sec = 10 })
+	frames(H, 6)
+	eq(reply(W, 1), nil, "30 s of summed frame time is not 10 s of wall time")
+	W.clock = 111
+	frames(H, 1)
+	has(reply(W, 1).error, "expired", "the wall clock passing the deadline ends it")
+	time = nil
+end)
+
+test("a_held_command_whose_caller_is_gone_is_dropped_with_a_reply", function(W)
+	local H = boot(W)
+	wall_clock(W)
+	send_held(W, 1, "sync", { t = 999, deadline_sec = 5 })
+	send(W, 2, "sync")
+	frames(H, 2)
+	eq(reply(W, 2), nil, "the command behind it waits")
+	W.clock = 106
+	frames(H, 1)
+	local r = reply(W, 1)
+	truthy(r and not r.ok, "a refusal for the dropped command"); has(r.error, "expired", "why")
+	eq(cache(W)["cmd-000001.json"], nil, "its file is gone")
+	truthy(reply(W, 2), "and the channel moves on")
+	eq(H.evlog.counts.hold_expired, 1, "logged")
+	time = nil
+end)
+
+test("a_late_release_is_logged", function(W)
+	local H = boot(W)
+	H.run_epoch = 1
+	send_held(W, 1, "sync", { t = 50, epoch = 0 })
+	frames(H, 1)
+	truthy(reply(W, 1), "released")
+	eq(H.evlog.counts.hold_released_late, 1, "and the release is in the log (FR1-4)")
+end)
+
+test("a_dialog_hold_also_releases_once_its_time_has_passed", function(W)
+	local H = boot(W)
+	W.mission_time = 4
+	send_held(W, 1, "sync", { dialog = true, t = 5, epoch = 0 })
+	frames(H, 2)
+	eq(reply(W, 1), nil, "before its time, on gameplay frames, it waits for a popup")
+	W.mission_time = 5.2
+	frames(H, 1)
+	truthy(reply(W, 1), "a stale dialog flag cannot stall it past its time (FR1-7)")
+end)
+
+test("damage_from_before_an_advance_is_counted_apart", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 10.2
+	fire(W, "On Ship Damage", { Target = W.player, SourceKind = "COLLISION", HullDamage = 1,
+	                            ShieldDamage = 0 })
+	send(W, 1, "advance", { seconds = 60, pause_after = false })
+	frames(H, 1)
+	W.mission_time = 11.1                           -- second 10's window is logged now
+	frames(H, 1)
+	call(W, H, 2, "advance_cancel", { seq = 1 })
+	frames(H, 1)
+	local r = reply(W, 1).result
+	eq(r.event_counts.damage, nil, "not this advance's damage (FR1-3)")
+	eq(r.damage_carried_in, 1, "reported as carried in")
+end)
+
+test("waits_and_advances_count_damage_from_when_the_bridge_takes_them", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	local function hit()
+		fire(W, "On Ship Damage", { Target = W.player, SourceKind = "COLLISION", HullDamage = 1,
+		                            ShieldDamage = 0 })
+	end
+	hit(); hit()
+	send(W, 1, "wait", { kind = "damage", value = {} })   -- no since: from now (FR1-9)
+	frames(H, 2)
+	eq(reply(W, 1), nil, "earlier hits do not meet it")
+	hit()
+	frames(H, 1)
+	eq(reply(W, 1).result.detail.hit.n, 3, "the next hit does")
+	H.collisions_total = 4
+	send(W, 2, "wait", { kind = "collision", value = "now" })
+	frames(H, 2)
+	eq(reply(W, 2), nil, "earlier contacts do not meet it")
+	H.collisions_total = 5
+	frames(H, 1)
+	truthy(reply(W, 2), "the next contact does")
+end)
+
+test("a_write_that_keeps_failing_does_not_grow_the_copy_without_bound", function(W)
+	local H = boot(W)
+	H.EVFILE_CHUNK = 2
+	local real_open = cf.openFile
+	cf.openFile = function(name, mode, path)
+		if string.match(name, "^events%-") then return nil end
+		return real_open(name, mode, path)
+	end
+	for n = 1, 6 do
+		H.log_event("message", { text = "m" .. n })
+		H.flush_evfile()                            -- the per-second flush, still failing
+	end
+	truthy(#H.evfile.lines <= 4, "the chunk moved on at twice its size (FR1-6)")
+	truthy(H.evlog.counts.events_write_failed, "and the loss is logged")
+	cf.openFile = real_open
+end)
+
+test("an_advance_error_while_pausing_posts_no_second_pause", function(W)
+	local H = boot(W)
+	send(W, 1, "advance", { seconds = 0.001 })
+	frames(H, 1)
+	W.mission_time = 11
+	frames(H, 1)                                    -- time is up: a pause is posted
+	local posted = #W.posted
+	H.read_events = function() stubs.real_error("boom") end
+	frames(H, 70)                                   -- the pause never shows; finish raises
+	eq(reply(W, 1).kind, "script_error", "an error reply")
+	eq(#W.posted, posted, "no second pause on top of the first (FR1-8)")
+end)
+
 test("advance_stops_when_the_hull_falls_below_the_floor", function(W)
 	local H = boot(W)
 	send(W, 1, "advance", { seconds = 60, interrupts = { "player_hull_below:40" },
