@@ -1541,7 +1541,8 @@ def _dropped_seed(req: LaunchRequest, switches: dict) -> str | None:
     _repeat_switches), else None. Without it the reply only shows
     seed null, which reads like a launch that asked for none."""
     # resolve_seed is the one place that says which launches take a seed at all (not qtFRED, not
-    # a netgame, not --seed 0), so the exemptions cannot drift apart
+    # a netgame, not --seed 0), so the exemptions cannot drift apart. It is only reached with a
+    # seed in the request, where it draws nothing at random.
     if req.seed and resolve_seed(req) == req.seed and not switches.get("seed"):
         return (f"--seed {req.seed} was not passed: no -seed flag was found in this build, so "
                 "this run is unseeded")

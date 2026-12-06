@@ -2419,6 +2419,15 @@ test("every_hook_fed_interrupt_names_its_hook_when_refused", function(W)
 	end
 end)
 
+test("every_hook_fed_interrupt_is_accepted_when_its_hook_is_installed", function(W)
+	-- the other direction: a row naming a hook that does not exist would refuse for good
+	local H = boot(W, { hooks = ALL_HOOKS })
+	send(W, 1, "advance", { seconds = 5,
+	                        interrupts = { "player_hit", "death", "arrive", "depart", "message" } })
+	frames(H, 1)
+	truthy(H.advancing, "all five are accepted with every hook installed")
+end)
+
 test("the_message_interrupt_is_accepted_with_either_of_its_two_hooks", function(W)
 	local H = boot(W, { hooks = { "On HUD Message Received" } })
 	send(W, 1, "advance", { seconds = 5, interrupts = { "message" } })
