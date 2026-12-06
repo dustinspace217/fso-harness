@@ -23,6 +23,8 @@ envargs=(-e "FS2PATH=${FS2PATH}" -e "FSO_BIN=${FSO_BIN}")
 [ -n "${FSO_BIN_DEBUG:-}" ] && envargs+=(-e "FSO_BIN_DEBUG=${FSO_BIN_DEBUG}")
 [ -n "${QTFRED_BIN:-}" ] && envargs+=(-e "QTFRED_BIN=${QTFRED_BIN}")
 [ -n "${FSO_HARNESS_MAX_SESSIONS:-}" ] && envargs+=(-e "FSO_HARNESS_MAX_SESSIONS=${FSO_HARNESS_MAX_SESSIONS}")
+# The update check's off switch: set in a shell only, it would not reach a server Claude Code starts.
+[ -n "${FSO_HARNESS_NO_UPDATE_CHECK:-}" ] && envargs+=(-e "FSO_HARNESS_NO_UPDATE_CHECK=${FSO_HARNESS_NO_UPDATE_CHECK}")
 
 # Replace an existing registration so a re-run with new paths does not fail on "already exists".
 claude mcp remove --scope user fso-harness >/dev/null 2>&1 || true
@@ -30,5 +32,6 @@ claude mcp remove --scope user fso-harness >/dev/null 2>&1 || true
 # is read as one more KEY=value and rejected ("Invalid environment variable format").
 claude mcp add --scope user fso-harness "${envargs[@]}" -- "${HERE}/.venv/bin/python" "${HERE}/server.py"
 echo "registered with FS2PATH=${FS2PATH} FSO_BIN=${FSO_BIN}" \
-	"${FSO_BIN_DEBUG:+FSO_BIN_DEBUG=${FSO_BIN_DEBUG}} ${QTFRED_BIN:+QTFRED_BIN=${QTFRED_BIN}}"
+	"${FSO_BIN_DEBUG:+FSO_BIN_DEBUG=${FSO_BIN_DEBUG}} ${QTFRED_BIN:+QTFRED_BIN=${QTFRED_BIN}}" \
+	"${FSO_HARNESS_NO_UPDATE_CHECK:+FSO_HARNESS_NO_UPDATE_CHECK=${FSO_HARNESS_NO_UPDATE_CHECK}}"
 echo "Restart Claude Code to pick it up; check with: claude mcp list"

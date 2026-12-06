@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fso-harness"
-version = "0.1.0"
+version = "0.2.0"
 description = "Headless automation harness for FreeSpace Open, built for AI agents"
 requires-python = ">=3.12"
 license = {text = "Unlicense"}
@@ -24,13 +24,13 @@ fsoctl = ["bridge/**/*"]
 source_paths = ["fsoctl"]
 # Files the unit tier reads as fixtures (tests/test_d_docs.py, test_guide.py, test_examples.py,
 # test_network_default.py reads mcp/server.py, test_sound.py reads pytest.ini, test_census.py
-# reads probes/xplat/census.py; mutmut 3.7 copies a listed FILE without making its
+# reads probes/xplat/census.py, test_update_unit.py reads README.md; mutmut 3.7 copies a listed FILE without making its
 # parent folder, __main__.py:292, so create mutants/mcp first);
 # mutmut copies only source_paths and tests into mutants/ otherwise (mutmut 3.7 configuration.py:
 # also_copy). Copies already in mutants/ can go stale: a baseline that fails on a doc or Lua file
 # means delete mutants/ and rerun (QA sound MU-8, 2026-10-15).
 also_copy = ["docs/research", "docs/AGENT-GUIDE.md", "examples", "mcp/server.py", "pytest.ini",
-             "probes"]
+             "probes", "README.md"]
 # This test starts the real runner with `python -P` from a temporary folder; inside mutants/ the
 # trampolined package cannot find mutmut's config from there, so it fails the baseline (Weston QA
 # 2026-11-20). It guards the runner's start, not mutated logic; it runs in the normal unit tier.

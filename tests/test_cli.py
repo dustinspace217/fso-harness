@@ -1,17 +1,29 @@
 import json
 import os
 import signal
+import tomllib
+from pathlib import Path
 
 import pytest
 
-from fsoctl import cli, platform
+from fsoctl import cli, platform, update
 from fsoctl.errors import EXIT_NOT_FOUND
 
 
 def test_version_json(capsys):
     assert cli.main(["--json", "version"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["ok"] is True and out["version"] == "0.1.0"
+    assert out["ok"] is True and out["version"] == cli.VERSION
+    assert "latest" not in out                  # the update check is off in the test suite
+
+
+def test_the_two_copies_of_the_version_agree():
+    # a release bumps cli.VERSION and pyproject.toml together; update.py compares cli.VERSION
+    # with the release tag, and the package metadata must not say something else
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    assert tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"] == cli.VERSION
+    # and it is a plain X.Y.Z: any other shape (0.3.0rc1) turns the update check off for everyone
+    assert update.parse(cli.VERSION) is not None
 
 
 def test_unknown_session_maps_to_exit_code(capsys, tmp_runtime):

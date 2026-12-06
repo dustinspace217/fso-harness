@@ -20,8 +20,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import (bridge_install, channel, display, features, match, paths, platform, renderer,
-               sandbox, session, sound, xwin)
-from .cli import register
+               sandbox, session, sound, update, xwin)
+from .cli import VERSION, register
 from .errors import (EXIT_ENGINE, EXIT_LAUNCH, EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_TIMEOUT,
                      EXIT_USAGE, HarnessError)
 from .platform import procs, safefs, scope
@@ -2354,7 +2354,16 @@ def _cli_launch(args: argparse.Namespace) -> dict:
         connect=args.connect, game_name=args.game_name, closed=args.closed,
         network=args.network, sound=args.sound, visible=args.visible, display=args.display,
         seed=args.seed)
-    return launch(req)
+    # The update notice is asked for HERE, before a session exists, and only for `fsoctl launch`:
+    # the check can wait on the network, and a cancel during that wait must have nothing to leak
+    # (inside launch() it would come after the engine is up, outside launch's own cleanup); and
+    # the verbs that launch for their own purposes (validate, compare, replay ...) show nobody
+    # their warnings, so they must neither ask GitHub nor use up the day's one notice.
+    notice = update.launch_notice(VERSION)
+    reply = launch(req)
+    if notice and update.mark_shown():      # file work only; unrecorded = not shown, never repeated
+        reply["warnings"].append(notice)
+    return reply
 
 
 def _configure_id(p: argparse.ArgumentParser) -> None:

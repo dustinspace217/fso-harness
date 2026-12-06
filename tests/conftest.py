@@ -3,6 +3,8 @@
 tmp_runtime: every unit test that touches sessions gets its own private runtime root and state
 folder, so tests never see each other's sessions or the user's real ones, and never write the
 real audit log.
+no_update_check (autouse): fsoctl's update check is off (the switch, inherited by child
+processes) and urlopen is replaced by a stand-in that fails the test at teardown if it is reached.
 fresh_scope_cache (autouse): launcher's per-process scope cache starts empty in every test.
 no_real_pulse (autouse): sound._pactl raises PactlMissing and sound.check_device_names passes
 unless a test replaces them, and the sound lock lives in the test's temp folder, so no test
@@ -121,6 +123,25 @@ def tmp_runtime(tmp_path, monkeypatch):
     # The tests' sandbox root is on /tmp, which has less free space than the 10 GiB floor.
     monkeypatch.setenv("FSO_HARNESS_SANDBOX_FREE_MIN", str(1 << 20))
     return root
+
+
+@pytest.fixture(autouse=True)
+def no_update_check(monkeypatch):
+    """Keep every test off the network, in two layers. fsoctl's update check (fsoctl/update.py)
+    asks GitHub from `fsoctl version` and `fsoctl launch`: the off switch stops it here and in
+    every child process (they inherit it); and urlopen itself is replaced, so a test that removes
+    the switch and forgets to replace the request fails at teardown instead of quietly reaching
+    GitHub (the check swallows every error, so only the record can tell). Tests of the check
+    itself remove the variable and replace the request or urlopen."""
+    monkeypatch.setenv("FSO_HARNESS_NO_UPDATE_CHECK", "1")
+    reached = []
+
+    def no_network(*args, **kwargs):
+        reached.append(args)
+        raise OSError("the test suite does not reach the network")
+    monkeypatch.setattr("urllib.request.urlopen", no_network)
+    yield
+    assert not reached, f"a test let fsoctl reach urlopen: {reached}"
 
 
 @pytest.fixture(autouse=True)
