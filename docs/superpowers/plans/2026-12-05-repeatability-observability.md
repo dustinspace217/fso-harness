@@ -1,9 +1,9 @@
 # Repeatability, observation and lighter runs (2026-12-05)
 
 ## Status (updated 2026-12-06)
-Phase: 2 of 4 (harness additions), merged as 98cd6cb (PR #1); cleanup PR for issue #18 in review
-Done: Phases 1-2 and their QA; the cleanup PR's two deletions and the dropped-seed warning
-Next: review and merge the cleanup PR; then Phase 3 (headless backend against a local FSO #7897 build)
+Phase: 2 of 4 done and merged (PR #1 as 98cd6cb, its cleanup as aede4e1)
+Done: Phases 1-2 with their QA; the cleanup PR (issue #18 stays open for two items, DEF-Q-06); the MCP instructions now point at the watching tools
+Next: Phase 3 (headless backend against a local FSO #7897 build); open issues #14, #17, #18, #19, #20
 Blocked: nothing
 
 ## Goal (quoted)
