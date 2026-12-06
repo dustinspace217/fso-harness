@@ -424,6 +424,8 @@ def test_update_asks_now_whatever_the_cache_or_the_off_switch_says(tmp_runtime, 
         assert update.newest_release() is None and time.monotonic() - began < 10.0
     finally:
         release.set()
+        for left in [t for t in threading.enumerate() if t.name == update._WORKER]:
+            left.join(5.0)          # gone before the stand-ins above are taken away again
 
     def cannot_start(*budget):
         raise RuntimeError("can't start new thread")

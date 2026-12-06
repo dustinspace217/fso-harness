@@ -123,7 +123,8 @@ def no_real_repository(tmp_path, monkeypatch):
     """A test that runs the verb without `world` must reach neither GitHub nor this checkout,
     and no test here runs under the developer's own git settings: an empty file stands in for
     their global configuration (hooks, signing, auto-stash), for the tests' git and the verb's
-    alike. A test that wants a setting puts it in its clone. The system's configuration stays
+    alike (git 2.32 and newer read the variable; under an older git their settings still
+    apply). A test that wants a setting puts it in its clone. The system's configuration stays
     (Windows' line-ending default is part of what these tests should meet)."""
     monkeypatch.setattr(selfupdate, "REPO", tmp_path / "no-clone")
     monkeypatch.setattr(selfupdate, "REPO_URL", str(tmp_path / "no-upstream"))
@@ -303,12 +304,14 @@ def test_a_merge_that_git_calls_done_but_is_not_the_release_is_a_failure(world, 
     git(world.clone, "config", "branch.main.mergeOptions", options)
     git(world.clone, "config", "user.name", "t")             # "ours" makes a commit and needs one
     git(world.clone, "config", "user.email", "t@example.invalid")
-    monkeypatch.setattr(selfupdate, "_MERGE",
-                        tuple(flag for flag in selfupdate._MERGE if flag != "--no-squash"))
+    if options == "--squash":
+        monkeypatch.setattr(selfupdate, "_MERGE",
+                            tuple(flag for flag in selfupdate._MERGE if flag != "--no-squash"))
     with pytest.raises(HarnessError) as e:
         world.run("--yes")
     assert e.value.code == EXIT_FAILED and "is not at release v0.3.0" in e.value.message
     assert "mergeOptions" in e.value.hint and "git status" in e.value.hint
+    assert "repairs neither" in e.value.hint
     assert world.head() != git(world.upstream, "rev-parse", "v0.3.0^{commit}")
 
 

@@ -2,9 +2,9 @@
 
 ## Status (updated 2026-12-06)
 Phase: 2 of 2 (`fsoctl update`; phase 1, the notice, merged as 64fb375)
-Done: phase 1 with its QA; for phase 2 the design, a design seat (BUILD WITH CHANGES), Dustin's three rulings, the command, its tests against real git repositories, the review (three seats, a mutation run, cross-examination) and two fix rounds, each read by one seat
-Next: the cross-family pass (three other model families), one seat on the whole PR, then PR, CI on three systems, merge; then cut release v0.2.0
-Blocked: nothing
+Done: phase 1 with its QA; for phase 2 the design, a design seat (BUILD WITH CHANGES), Dustin's three rulings, the command, its tests against real git repositories, the review (three seats, a mutation run, cross-examination), a cross-family pass (three other model families) and four fix rounds, each read by one seat
+Next: one seat on the whole PR, then PR, CI on three systems, merge; the release v0.2.0 waits on Dustin's answer to issue #25
+Blocked: the release only (issue #25: refuse during a rebase or bisect, or not)
 
 ## Goal (quoted)
 Dustin, 2026-12-06: "What would it take to add an auto-update function for other folks who download
@@ -142,7 +142,7 @@ overlapping local edit makes git refuse and leaves the file.
   (`--strategy=ours` there: a merge commit that keeps the old files, exit code 0). So the
   command no longer trusts git's exit code alone: after the merge it checks that the clone's
   commit is the release's, or did not move and already contains it, and fails loudly
-  otherwise. Its finding that tag pruning settings
+  otherwise (when git can say; a git that cannot answer does not fail a finished update). Its finding that tag pruning settings
   could delete local tags did not reproduce on git 2.56.1 (rejected, ledger row). The tests
   now run with an empty file in place of the developer's global git configuration. From the
   other two: the reply names the folder for the setup step and gives the Windows command
@@ -202,3 +202,17 @@ overlapping local edit makes git refuse and leaves the file.
   cache helpers; the regular-file check and the bool guard in `_fresh` are more than the goal
   strictly needs and stay because they are tested and inert. register.ps1's stored list has no
   test (as before this change).
+
+## Appendix: Deferments originated in Phase 2 (`fsoctl update`)
+- **DEF-U-01** (found by two reviewers of the cross-family pass; decided in the third fix round; defer
+  target: Dustin's ruling, before release v0.2.0; MEDIUM). Deferred: refusing `fsoctl update`
+  while a rebase or bisect of the clone is in progress. Why: a new refusal beside ruling 2,
+  whose reason does not cover this state. Signal: README "Updating" warns; issue #25 holds the
+  probe and three options. Fix direction: ask git for the state files before the fetch and
+  before the merge. Obsolete if: he rules for the README sentence only.
+- **DEF-U-02** (found by the code-review seat and all three reviewers of the cross-family pass; decided at
+  9321dba; defer target: the next work with a Windows machine in the loop; LOW). Deferred: a
+  job object so the time limit ends git's helper processes on Windows, and the probe of
+  whether a null device counts as a terminal there. Why: neither could be run during this
+  review. Signal: issue #26 holds both probes. Fix direction: `win_scope.run`'s kill-on-close
+  job; `GetConsoleMode` if the probe says so. Obsolete if: the probes show neither happens.

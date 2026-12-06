@@ -302,15 +302,17 @@ def _refuse_unless_landed(git: str, before: str | None, after: str | None, newes
             return
     raise HarnessError(EXIT_FAILED, "git reported the merge as done, but this clone is not at "
                        f"release v{newest}",
-                       f"run `git status` and `git log -1` in {REPO}. This clone's git "
-                       "configuration changes what a merge does (branch.<name>.mergeOptions, a "
-                       "default merge strategy): undo what it made, then update by hand (README "
-                       '"Updating")')
+                       f"run `git status` and `git log -1` in {REPO}: either a merge commit was "
+                       "made that keeps the old files, or the release sits staged while the "
+                       "branch did not move. Running `fsoctl update` again repairs neither. "
+                       "This clone's git configuration or hooks may be why "
+                       "(branch.<name>.mergeOptions, a default merge strategy). Put your own "
+                       "edits somewhere safe before undoing it by hand")
 
 
 def _report(git: str, before: str | None, newest: str) -> dict:
     """Build the reply after a merge that git accepted. Nothing here imports: the files on disk
-    are the new release now, and this process must not run any of them. It raises in one case
+    may be the new release now, and this process must not run any of them. It raises in one case
     only: git's own answers show the clone is not at the release (_refuse_unless_landed); a git
     that cannot answer never turns a finished update into a failed command.
 
