@@ -32,9 +32,10 @@ Nothing is fetched or merged while a harness session runs: the code under a runn
 not change, and the bridge in the game folder is replaced at the next launch. Sessions are asked
 about twice, before anything and again right before the merge. LIMITS (README "Updating"): a
 launch that is still starting has no session yet and is not seen, neither is an idle MCP server,
-and on Windows only sessions of the same login and runtime folder are. git does not refuse a
-fast-forward in the middle of a rebase or a bisect (probed 2026-12-06: the commit moves under
-them), and this verb does not look for one.
+and on Windows only sessions of the same login and runtime folder are.
+
+A rebase, a bisect or a revert of the clone in progress is refused by this verb, because git
+does not refuse it: it fast-forwards under them (probed 2026-12-06).
 """
 import argparse
 import os
@@ -172,7 +173,8 @@ def _refuse_while_sessions_run() -> None:
 def _preflight(yes: bool) -> str:
     """Refuse everything that can be refused before anything is asked or fetched; return git's
     full path. Order: what this system cannot do, who is asking, whether git exists, whether
-    there is a clone, whether sessions run."""
+    there is a clone, whether a rebase, bisect or revert is in progress, whether sessions
+    run."""
     if platform.NAME == "macos":
         # macOS falls through to the Linux modules (platform/__init__.py), which ask about
         # sessions through systemd; macOS has none, so the session check could only fail.
@@ -192,6 +194,7 @@ def _preflight(yes: bool) -> str:
         raise HarnessError(EXIT_USAGE, "git was not found on PATH",
                            "install git, then run `fsoctl update` again")
     _refuse_unless_clone_top(git)
+    _refuse_mid_operation(git)
     _refuse_while_sessions_run()
     return git
 
@@ -224,6 +227,50 @@ def _refuse_unless_clone_top(git: str) -> None:
                            "a ZIP download or an installed copy)")
 
 
+# What git keeps in its own folder while one of these is in progress, and what to call each.
+# Only operations git fast-forwards under with exit code 0 are listed (each probed 2026-12-06);
+# a merge or a cherry-pick in progress git refuses by itself.
+_IN_PROGRESS = (("rebase-merge", "a rebase"), ("rebase-apply", "a rebase or `git am`"),
+                ("BISECT_LOG", "a bisect"), ("REVERT_HEAD", "a revert"))
+
+
+def _refuse_mid_operation(git: str) -> None:
+    """Refuse (EXIT_REFUSED) while a rebase, a bisect or a revert of this clone is in progress.
+
+    WHY this verb looks, when it leaves local edits and a detached HEAD to git: git refuses
+    those when work would be lost, but it fast-forwards in the middle of these with exit code 0
+    (probed 2026-12-06). Under a rebase or a bisect the commit moves out from under the
+    operation, and its later `bisect reset` or `rebase --abort` goes back to the old commit: an
+    update reported as done is undone without a word. Under a revert whose conflicts are
+    settled, git's merge removes the commit message the revert was holding, and finishing the
+    revert then fails (owner, 2026-12-06, on refusing: "Do it if it's what is best").
+
+    WHY ask git where the files are: a linked worktree keeps its own elsewhere (probed: a bisect
+    in one worktree does not show in another). A non-zero exit or
+    an answer of another shape skips the check, as before it existed: the same git has just
+    read this folder for the clone test, and a miss costs what it did then. A git that hangs or
+    cannot be started stops the command like any other step.
+    """
+    asked = _git(git, "rev-parse", *(arg for name, _ in _IN_PROGRESS
+                                     for arg in ("--git-path", name)))
+    places = asked.stdout.rstrip("\n").split("\n")     # not splitlines: a path may hold U+2028
+    if asked.returncode != 0 or len(places) != len(_IN_PROGRESS):
+        return
+    # a path git prints is relative to the clone's top folder or absolute (a drive letter
+    # included); join handles both. A path Python cannot use as printed (bytes outside UTF-8, a
+    # git that prints /c/... to a native Windows Python) does not exist, which skips the check
+    busy = sorted({what for (_, what), place in zip(_IN_PROGRESS, places, strict=True)
+                   if place and os.path.exists(os.path.join(REPO, place))})
+    if busy:
+        raise HarnessError(EXIT_REFUSED, f"in progress in this clone: {' and '.join(busy)}; "
+                           "your files and branch were left as they are",
+                           # addressed to the person: an agent must not abort a rebase it did
+                           # not start to get an update through
+                           f"that is the user's to finish or abort (`git status` in {REPO} "
+                           "says how); an agent stops here and tells its user. A fast-forward "
+                           "now can break it or be undone by it")
+
+
 def _head(git: str) -> str | None:
     """Return the clone's current commit id, or None when git cannot say."""
     done = _git(git, "rev-parse", "HEAD")
@@ -231,7 +278,9 @@ def _head(git: str) -> str | None:
 
 
 def _fast_forward(git: str, newest: str) -> None:
-    """Fetch release `newest` and fast-forward the clone to it. Raises EXIT_FAILED with git's own
+    """Fetch release `newest` and fast-forward the clone to it. Raises EXIT_REFUSED when a
+    session, a rebase, a bisect or a revert has started since the first look, and EXIT_FAILED
+    with git's own
     message when either step is refused; a refused fetch leaves the clone and the release ref as
     they were, and a refused merge leaves the fetched release under the ref, unused."""
     # --no-tags and one refspec: nothing else of the repository's is taken, no local tag is
@@ -245,6 +294,7 @@ def _fast_forward(git: str, newest: str) -> None:
         raise HarnessError(EXIT_FAILED, f"git could not fetch release v{newest}: {_said(fetched)}",
                            'nothing was changed. Check the network, or see README "Updating"')
     _refuse_while_sessions_run()      # asked again: the fetch took a while
+    _refuse_mid_operation(git)        # likewise; the two looks are independent
     merged = _git(git, *_MERGE, _RELEASE_REF)
     if merged.returncode != 0:
         raise HarnessError(EXIT_FAILED, "git could not fast-forward this clone to release "

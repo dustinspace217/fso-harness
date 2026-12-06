@@ -133,13 +133,13 @@ clone to it. That never loses work: git refuses when a local edit or an untracke
 ones included) would be overwritten or your branch has commits of its own, and keeps edits to
 files the release does not touch. It refuses while a harness session runs (it looks twice, but
 cannot see a launch that is still starting, an idle MCP server, nor, on Windows, a session of
-another login or runtime folder: do not start one while it runs). Do not run it in
-the middle of a rebase or a bisect of the clone: git moves the commit out from under them and
-does not refuse. The command itself
-runs nothing from the new code: when it is done it tells you to restart Claude Code sessions (an
-MCP server that is still running would start the new code on its next tool call) and whether to
-run `bash mcp/setup.sh` (Windows: `powershell -ExecutionPolicy Bypass -File mcp\setup.ps1`)
-again. The bridge in the game folder is
+another login or runtime folder: do not start one while it runs). It also refuses in the middle
+of a rebase, a bisect or a revert of the clone, because git would fast-forward under them, which
+can break them or be undone by them.
+The command itself runs nothing from the new code: when it is done it tells you to restart
+Claude Code sessions (an MCP server that is still running would start the new code on its next
+tool call) and whether to run `bash mcp/setup.sh` (Windows:
+`powershell -ExecutionPolicy Bypass -File mcp\setup.ps1`) again. The bridge in the game folder is
 replaced at the next launch. It is git that does the work, so your own git configuration and
 hooks apply as for any git command (fixed for its own run: no auto-stash, no squash, git's own
 credential prompts off, and a limit on a stalled download). It needs git 2.27 or newer. One ref

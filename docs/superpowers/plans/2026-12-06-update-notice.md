@@ -1,10 +1,10 @@
 # Update notice and `fsoctl update` (2026-12-06)
 
 ## Status (updated 2026-12-06)
-Phase: 2 of 2 (`fsoctl update`; phase 1, the notice, merged as 64fb375)
-Done: phase 1 with its QA; for phase 2 the design, a design seat (BUILD WITH CHANGES), Dustin's three rulings, the command, its tests against real git repositories, the review (three seats, a mutation run, cross-examination), a cross-family pass (three other model families), five fix rounds (the first four each read by one seat) and one seat on the whole PR
-Next: PR, CI on three systems, merge; the release v0.2.0 waits on Dustin's answer to issue #25
-Blocked: the release only (issue #25: refuse during a rebase or bisect, or not)
+Phase: 2 of 2 (`fsoctl update`, merged as b3ccd53); a follow-up closes its one open question
+Done: both phases with their QA; the owner's answer on issue #25 ("Do it if it's what is best"); the refusal during a rebase or bisect, with tests
+Next: review of the follow-up, PR, CI, merge; then cut release v0.2.0
+Blocked: nothing
 
 ## Goal (quoted)
 Dustin, 2026-12-06: "What would it take to add an auto-update function for other folks who download
@@ -151,6 +151,7 @@ overlapping local edit makes git refuse and leaves the file.
   step) where the passing notice gives 4 s; git is told not to open a login window
   (`credential.interactive=false`); the test for "nothing is imported after the merge" watches
   the import itself.
+- **Phase 2, the Proposal below was answered and built (follow-up PR; see DEF-U-01).** As first written:
 - **Phase 2, open with Dustin (a Proposal, not built).** Two of its reviewers each found, and a probe
   confirmed, that git fast-forwards in the middle of a paused rebase or a bisect of the clone:
   the commit moves under them, and `bisect reset` or `rebase --abort` then undoes an update
@@ -205,6 +206,13 @@ overlapping local edit makes git refuse and leaves the file.
   test (as before this change).
 
 ## Appendix: Deferments originated in Phase 2 (`fsoctl update`)
+- **DEF-U-01 RESOLVED** in the follow-up PR for issue #25. The owner, asked whether to refuse or
+  only warn: "Unsure of the implications. Do it if it's what is best." Built: `fsoctl update`
+  refuses while a rebase, a bisect or a revert of the clone is in progress (the revert came from
+  the follow-up's own cross-family pass, probed: git's merge removes the message a settled
+  revert is holding), before anything is asked and again right before the merge. It asks git where that state lives
+  (`rev-parse --git-path`), so a linked worktree is judged by its own; a plain detached HEAD is
+  still moved to the release. As first recorded:
 - **DEF-U-01** (found by two reviewers of the cross-family pass; decided in the third fix round; defer
   target: Dustin's ruling, before release v0.2.0; MEDIUM). Deferred: refusing `fsoctl update`
   while a rebase or bisect of the clone is in progress. Why: a new refusal beside ruling 2,
