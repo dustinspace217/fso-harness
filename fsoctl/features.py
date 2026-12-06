@@ -49,10 +49,9 @@ def _key(binary: Path) -> str:
 
 def scan_bytes(data) -> dict:
     """Return {"flags": {name: bool}, "hooks": [names], "scanned": bool} for an engine image
-    (bytes or mmap). scanned is False when none of the names was found: every engine this harness
-    supports has -seed and On Mission About To End, so finding nothing means the file hides its
-    strings (a Linux release AppImage keeps the engine in a compressed squashfs), not that the
-    build lacks them all (QA FR6-1)."""
+    (bytes or mmap). scanned is False when none of the names was found. That is read as a file
+    that hides its strings (a packed AppImage keeps the engine in a compressed squashfs, a wrapper
+    script has none), not as an engine that lacks every one of them (QA FR6-1)."""
     def has(name: str) -> bool:
         return data.find(b"\0" + name.encode() + b"\0") >= 0
     flags = {f: has(f) for f in FLAGS}

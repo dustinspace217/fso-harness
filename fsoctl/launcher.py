@@ -1117,13 +1117,12 @@ def _repeat_switches(req: LaunchRequest) -> dict:
     if req.kind != "game":
         return {"seed": None, "hooks": [], "poll_events": False, "observe": 0}
     feats = features.of(req.binary)
-    # -seed only to a build whose scan says it lacks it: an engine shows a dialog for a flag it
-    # does not know (cmdline.cpp os_validate_parms; WP-11). A build that could not be scanned (an
-    # AppImage) keeps the seed: every supported engine has -seed (QA FR6-1); its hook list is left
-    # out, so the bridge says "not listed by the harness" instead of "not in this build".
+    # -seed goes only to a build whose scan found it: an engine shows a dialog for a flag it does
+    # not know (cmdline.cpp os_validate_parms; WP-11). A build that could not be scanned gets it
+    # only when the caller asked for one, since it may be an engine without -seed (QA FR7-6); its
+    # hook list is left out, so the bridge says "not listed by the harness" instead of "not in
+    # this build".
     scanned = feats.get("scanned", True)
-    # unscanned: -seed only when the caller asked for one; an engine older than 23.0 (no -seed)
-    # packed as an AppImage would otherwise stop on an unknown-flag dialog (QA FR7-6)
     if feats["flags"].get("-seed") or (not scanned and req.seed is not None):
         seed = resolve_seed(req)
     else:
