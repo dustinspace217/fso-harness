@@ -136,6 +136,14 @@ def test_replay_of_a_plain_session_keeps_no_cwd(tmp_runtime):
     assert req.cwd is None
 
 
+def test_replay_keeps_the_eval_opt_in(tmp_runtime):
+    # QA MU-19: without it every journaled lua or sexp entry would be refused in the replay
+    s = _s()
+    s.allow_eval = True
+    session.save(s)
+    assert record.launch_request_for(s).allow_eval is True
+
+
 @pytest.mark.symlinks
 def test_replay_never_reuses_a_missing_shadow(tmp_runtime, tmp_path):
     # The old folder may have been cleaned up; the replay still gets a working shadow.

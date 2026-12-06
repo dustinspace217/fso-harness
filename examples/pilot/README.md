@@ -39,6 +39,11 @@ Set the escort list before loading, or leave it out to fight the nearest hostile
 on `A1.cfg` rather than replacing `A1`: it holds the flags that stop a reload adding a second hook.
 Switch it off with `A1.enabled = false`. `A1.log` holds notable moments, `A1.stats` counts bolts fired.
 
+The pilot's own choices (which way to jink, which side to break off a strike) come from a random
+stream of its own, seeded from `A1.cfg.seed` (default 1), never from `math.random`, which every
+loaded script shares. To repeat a run, launch with the seed the first launch reported
+(`launch --seed N`) and set `A1.cfg.seed = N` before loading the pilot (2026-12-05).
+
 Mission modes (all optional `A1.cfg` fields; the drill has a matching exercise for each):
 
 - **Escort** (`guard`): threats near the guarded ships come first, bombers score

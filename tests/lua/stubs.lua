@@ -66,13 +66,27 @@ function M.list(items, by_name)
 	return p
 end
 
+-- A team handle. attacks(other) follows the usual IFF: "Hostile" attacks every other team and
+-- every other team attacks "Hostile" (team.cpp attacks reads iff_x_attacks_y).
+function M.team(name)
+	return M.handle({ Name = name, attacks = function(self, other)
+		return self.Name ~= other.Name and (self.Name == "Hostile" or other.Name == "Hostile")
+	end })
+end
+
 -- A ship handle with the fields ship_entry reads.
 function M.ship(name, extra)
 	local s = M.handle({
 		Name = name, HitpointsMax = 100, HitpointsLeft = 50,
 		Shields = { CombinedMax = 0, CombinedLeft = 0 },
-		Class = { Name = "GTF Ulysses" }, Team = { Name = "Friendly" },
+		Class = { Name = "GTF Ulysses" }, Team = M.team("Friendly"),
 		Position = { x = 1, y = 2, z = 3 }, Orders = {}, Target = invalid(),
+		-- Fields the situation report reads (ship.cpp ADE_VIRTVARs of the same names).
+		WeaponEnergyLeft = 80, WeaponEnergyMax = 100,
+		AfterburnerFuelLeft = 25, AfterburnerFuelMax = 100, CountermeasuresLeft = 12,
+		SecondaryBanks = M.list({ M.handle({ Name = "bank 1", WeaponClass = { Name = "Harpoon" },
+		                                     AmmoLeft = 20 }) }, false),
+		getSignature = function() return 1000 + #name end,
 		getfvec = function() return { x = 0, y = 0, z = 1 } end,
 		isDying = function() return false end,
 		getBreedName = function() return "Ship" end,
@@ -147,8 +161,21 @@ function M.install()
 				return M.handle({ read = function() return text end, close = function() end })
 			end
 			local buf = {}
+			-- write returns how many pieces it wrote, flush whether buffered data reached the disk,
+			-- and seek() the bytes taken, as the engine's do (file.cpp). The failure modes, one each:
+			-- W.disk_full (nothing fits: write 0), W.flush_fail (the flush fails), W.disk_short (a
+			-- large write fills the disk partway: write still counts it, only half is taken)
+			local taken = 0
 			return M.handle({
-				write = function(_, s) buf[#buf + 1] = s end,
+				write = function(_, s)
+					if W.disk_full then return 0 end
+					if W.disk_short then s = string.sub(s, 1, math.floor(#s / 2)) end
+					buf[#buf + 1] = s
+					taken = taken + #s
+					return 1
+				end,
+				flush = function() return not W.flush_fail end,
+				seek = function() return taken end,
 				close = function() d[name] = table.concat(buf) end,
 			})
 		end,
@@ -214,7 +241,8 @@ function M.install()
 		return r
 	end
 	W.events = { M.handle({ Name = "Arrival" }), M.handle({ Name = "Destroy Iota" }) }
-	W.goals = { M.handle({ Name = "Protect Iota", isGoalSatisfied = 2 }) }
+	W.goals = { M.handle({ Name = "Protect Iota", isGoalSatisfied = 2, Type = "primary" }) }
+	W.weapons = {}
 	W.ships = { M.ship("Alpha 1"), M.ship("Iota") }
 	W.registry = { M.handle({ Name = "Alpha 1" }), M.handle({ Name = "Iota" }),
 	               M.handle({ Name = "Gone 1" }) }
@@ -234,7 +262,33 @@ function M.install()
 		if k == "Ships" then return M.list(W.ships) end
 		if k == "ShipRegistry" then return M.list(W.registry) end
 		if k == "Wings" then return M.list(W.wings) end
+		if k == "Weapons" then return M.list(W.weapons, false) end
 	end })
+
+	-- engine.addHook records each subscription in W.hooks_added (name -> the bridge's function),
+	-- so a test can run a hook as the engine would. The real one raises LuaError for a name it
+	-- does not know (engine.cpp:48-50), which under -noninteractive is a C++ exception Lua's pcall
+	-- cannot catch: the session ends. So an unknown name is recorded as fatal here (QA TA-2), and
+	-- only the gate on switches.hooks (features.scan_bytes) keeps the bridge from it.
+	W.hooks_added = {}
+	local known_hooks = {}
+	for _, n in ipairs({ "On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
+	                     "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
+	                     "On Mission About To End", "On Load Complete" }) do
+		known_hooks[n] = true
+	end
+	-- The real `engine` library is userdata, not a table (probed on a 26.3 build): a bridge check
+	-- for type(engine) == "table" installed no hooks at all on a real engine while every test passed.
+	-- newproxy(true) gives a userdata whose metatable serves the field the same way.
+	engine = newproxy(true)
+	getmetatable(engine).__index = { addHook = function(name, fn)
+		if not known_hooks[name] then
+			if not W.fatal then W.fatal = "addHook with a hook name the engine lacks: " .. tostring(name) end
+			return false
+		end
+		W.hooks_added[name] = fn
+		return true
+	end }
 
 	W.player = W.ships[1]
 	hv = setmetatable({ Submit = function(c) W.submits[#W.submits + 1] = c end }, {

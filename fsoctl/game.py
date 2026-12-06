@@ -291,7 +291,10 @@ def telemetry(sid: str, action: str, seconds: float = 10.0, hz: float = 2.0) -> 
 
 
 _WAIT_KINDS = ("state", "mission_time", "event_true", "event_false", "destroyed", "departed",
-               "goal", "log", "collision")
+               "goal", "log", "collision", "damage")
+_DAMAGE_KEYS = ("target", "attacker", "lethal")
+_WAIT_WHAT = {"collision": "a new contact", "damage": "a matching hit"}  # timeout wording
+_DEADLINE_SLACK_SEC = 30.0     # bridge-side deadline beyond the caller's own timeout
 _WAIT_MAX_SEC = 3600.0
 
 
@@ -406,6 +409,42 @@ def _poll_once(sid: str, kind: str, value: Any, log: dict | None) -> tuple[bool,
     return hit is not None, hit
 
 
+def damage_condition(sid: str, value: Any) -> dict:
+    """Turn a `damage` wait value into the bridge's condition.
+
+    Receives the session id and the value: "any" (or empty) for any hit, or comma-separated
+    filters target=SHIP, attacker=SHIP, lethal=1|0. Returns the filters as a dict; the bridge counts
+    from the hit it has seen last when it takes the command (H.claim_cond), so no session counter
+    is sent (a replayed command would carry the recording's). The bridge compares the names itself
+    (no sexp is built from them). Raises EXIT_USAGE on an unknown or malformed filter, and
+    EXIT_REFUSED when the session's build has no On Ship Damage hook (the wait could never be met).
+    """
+    sw = _require_game(sid).switches
+    hooks = sw.get("hooks")
+    if "hooks" in sw and hooks is None:        # the build could not be scanned (an AppImage)
+        raise HarnessError(EXIT_REFUSED, "this build's hooks are off (it could not be scanned), "
+                           "so no hit can be seen",
+                           "use an unpacked engine binary, not the AppImage")
+    if isinstance(hooks, list) and "On Ship Damage" not in hooks:
+        raise HarnessError(EXIT_REFUSED, "this build has no On Ship Damage hook, so no hit "
+                           "can be seen", "use an engine from 2026-11-07 or later (FSO #7894)")
+    cond: dict[str, Any] = {}
+    text = "" if value is None else str(value).strip()
+    for part in ([] if text.lower() in ("", "any") else text.split(",")):
+        key, sep, val = part.partition("=")
+        key, val = key.strip().lower(), val.strip()
+        if not sep or key not in _DAMAGE_KEYS or not val:
+            raise HarnessError(EXIT_USAGE, f"damage filter {_clip(part)!r} is not KEY=VALUE",
+                               "use any, or comma-separated target=SHIP, attacker=SHIP, lethal=1|0")
+        if key == "lethal":
+            if val not in ("0", "1"):
+                raise HarnessError(EXIT_USAGE, "lethal must be 1 or 0",
+                                   "e.g. target=Alpha 1,lethal=1")
+            cond[key] = val == "1"
+        else:
+            cond[key] = val
+    return cond
+
 def _collision_baseline(sid: str) -> int:
     """Return the engine-run contact count now, the baseline a collision wait compares against.
 
@@ -422,6 +461,46 @@ def _collision_baseline(sid: str) -> int:
     return total
 
 
+def _bridge_wait(sid: str, sess: session.Session, kind: str, value: Any,
+                 timeout: float) -> dict | None:
+    """Wait inside the bridge: one command, answered on the first frame the condition holds.
+
+    Returns wait_for's result plus the bridge's `frame` and `mission_time` of that frame, or None
+    when this session's bridge has no `wait` (a session launched by an older fsoctl, or a bridge
+    that refuses the name): the caller then polls `check` as before. On timeout the wait is
+    cancelled in the bridge (it would otherwise keep testing its condition every frame) and its
+    late reply, if any, is reaped. WHY: polling cost a file exchange four times a second and
+    could miss a condition that held for less than a poll.
+    """
+    if not sess.switches.get("observe"):
+        return None
+    start = time.monotonic()
+    try:
+        # deadline_sec: the bridge drops the wait itself if this process dies before cancelling
+        r = call(sid, "wait", {"kind": kind, "value": value,
+                               "deadline_sec": timeout + _DEADLINE_SLACK_SEC}, timeout=timeout)
+    except HarnessError as e:
+        if e.code == EXIT_REFUSED and e.message.startswith("unknown command wait"):
+            return None
+        if e.code != EXIT_TIMEOUT or "seq" not in e.details:
+            raise
+        last: Any = None
+        if e.details.get("fate") == "taken_unknown":
+            try:
+                last = call(sid, "wait_cancel", {"seq": e.details["seq"]}, timeout=5).get("last")
+            except HarnessError:
+                last = "(wait_cancel failed; the bridge may still be testing the condition)"
+            channel.Channel(sess).reap_reply(e.details["seq"], within=1.0)
+        what = _WAIT_WHAT.get(kind, repr(_clip(str(value))))
+        raise HarnessError(EXIT_TIMEOUT, f"{kind} {what} not met in {timeout:.0f}s "
+                           f"(last: {_clip(str(last))})",
+                           "take a screenshot or check `fsoctl state`") from None
+    if not isinstance(r, dict) or "met" not in r:
+        return None
+    return {"met": True, "after_sec": round(time.monotonic() - start, 2),
+            "detail": r.get("detail"), "frame": r.get("frame"), "mission_time": r.get("t")}
+
+
 def wait_for(sid: str, kind: str, value: Any, timeout: float = 60.0, poll: float = 0.25) -> dict:
     """Block until a condition holds; return {"met": True, "after_sec", "detail"}.
 
@@ -429,10 +508,13 @@ def wait_for(sid: str, kind: str, value: Any, timeout: float = 60.0, poll: float
     (event name), goal ("Name=complete|failed|incomplete"), destroyed / departed (ship or wing),
     log (Python regex on lines written after the call), collision (any value; met once the player
     starts a new contact after the call; detail.last is the latest contact when the poll saw it,
-    detail.touching whether still in contact). Bounded by timeout (max
+    detail.touching whether still in contact), damage ("any" or comma-separated target=SHIP,
+    attacker=SHIP, lethal=1|0; met by the first hit after the call that matches, from the On Ship
+    Damage hook; detail.hit is that hit). Bounded by timeout (max
     3600 s); an engine that exits ends the wait at once with EXIT_ENGINE. Event and ship names
     with sexp delimiters are refused (check_wait_name). Every kind but log needs a game session
-    (it asks the bridge).
+    (it asks the bridge). Where the session's bridge has `wait` (_bridge_wait), the condition is
+    tested there on every frame and the result also carries that frame and its mission time.
     """
     check_wait_kind(kind)
     sess = launcher.require_running(sid) if kind == "log" else _require_game(sid)
@@ -441,6 +523,14 @@ def wait_for(sid: str, kind: str, value: Any, timeout: float = 60.0, poll: float
     log = None
     if kind == "log":
         log = {"pattern": _compile(str(value)), "cursor": _log_start(sess)}
+    if kind == "damage":      # met by the next hit after this call that passes the filters
+        value = damage_condition(sid, value)
+    if log is None:
+        # collision: "now" makes the bridge count from the contact it saw last when it takes the
+        # command; only the polling fallback below needs the count read first
+        done = _bridge_wait(sid, sess, kind, "now" if kind == "collision" else value, timeout)
+        if done is not None:
+            return done
     if kind == "collision":   # the value is ignored: met by the next new contact after this call
         value = _collision_baseline(sid)
     start = time.monotonic()
@@ -453,7 +543,7 @@ def wait_for(sid: str, kind: str, value: Any, timeout: float = 60.0, poll: float
         if met:
             return {"met": True, "after_sec": round(time.monotonic() - start, 2), "detail": detail}
         time.sleep(poll)
-    what = "a new contact" if kind == "collision" else repr(_clip(str(value)))
+    what = _WAIT_WHAT.get(kind, repr(_clip(str(value))))
     raise HarnessError(EXIT_TIMEOUT, f"{kind} {what} not met in {timeout:.0f}s "
                        f"(last: {_clip(str(detail))})",
                        "take a screenshot or check `fsoctl state`")

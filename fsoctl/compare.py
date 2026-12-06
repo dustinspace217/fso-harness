@@ -13,10 +13,12 @@ import json
 import math
 import os
 import re
+import secrets
 import subprocess
 from pathlib import Path
+from typing import Any
 
-from . import launcher, platform, scenario, session
+from . import launcher, observe, platform, scenario, session
 from .cli import register
 from .errors import EXIT_LAUNCH, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
@@ -147,7 +149,20 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
     finally:
         launcher.stop(r["id"])
     return {"id": r["id"], "renderer": r["renderer"], "display_server": r.get("display_server"),
+            "repeatability": r.get("repeatability"),
             "snapshots": snaps}
+
+
+def shared_seed(launch: dict) -> dict:
+    """Return the launch fields with one seed for both runs.
+
+    WHY: two runs left to pick their own random seeds differ for that reason alone, which a
+    comparison would report as the builds' (or renderers') difference. A caller's own "seed"
+    (0 included: no seed for either run) is kept; a missing or null one is replaced.
+    """
+    if launch.get("seed") is not None:     # an explicit null still gets one shared seed (CR-25)
+        return launch
+    return {**launch, "seed": secrets.randbelow(launcher.SEED_MAX) + 1}
 
 
 # metres of position, hull percentage points, image mean absolute error (0..1)
@@ -212,6 +227,28 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
             "not_identical_because": why, "only_in_a": only_a, "only_in_b": only_b}
 
 
+def _repeat_pair(a: dict, b: dict) -> dict:
+    """Return {"repeatability": {"a", "b"}} plus a warning when the two runs repeat differently
+    (an unscanned AppImage beside an unpacked build: different Lua seeding and event coverage),
+    so a difference that comes from that is not read as the builds' (QA FR8-2)."""
+    ra, rb = a.get("repeatability"), b.get("repeatability")
+    out: dict[str, Any] = {"repeatability": {"a": ra, "b": rb}}
+    if not (isinstance(ra, dict) and isinstance(rb, dict)):
+        return out
+    # only differences that change what a run can show: the level, or one build unscanned
+    # (hooks off); notes that differ in a flag neither launch used are not worth a warning
+    # (QA FR9-5)
+    def unscanned(r: dict) -> bool:
+        return any("could not be scanned" in n for n in r.get("notes") or [])
+    if ra.get("level") != rb.get("level"):
+        out["repeatability_warning"] = (f"the runs repeat differently ({ra.get('level')} / "
+                                        f"{rb.get('level')}); see each run's notes")
+    elif unscanned(ra) != unscanned(rb):
+        out["repeatability_warning"] = ("one build could not be scanned, so its engine hooks were "
+                                        "off: its events and Lua seeding differ from the other's")
+    return out
+
+
 def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
             tol: dict | None = None) -> dict:
     """Run the scenario on build A, then build B; return per-snapshot state and image diffs.
@@ -222,10 +259,14 @@ def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
     tol = {**_DEFAULT_TOL, **(tol or {})}
     scenario.validate(steps)
     _need_magick()
+    launch = shared_seed(launch)
     a = _run_once(binary_a, launch, steps, launch.get("renderer", "opengl"))
     b = _run_once(binary_b, launch, steps, launch.get("renderer", "opengl"))
     snaps = _diff_runs(a, b, tol)
-    return {"a": a["id"], "b": b["id"], "snapshots": snaps, **_verdict(a, b, snaps, tol)}
+    # Where the two runs' states first parted, from the bridge's per-second trace: a pointer
+    # for reading the snapshot differences, not part of the verdict (two builds may differ).
+    return {"a": a["id"], "b": b["id"], "snapshots": snaps, **_verdict(a, b, snaps, tol),
+            "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b)}
 
 
 def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = None) -> dict:
@@ -234,12 +275,14 @@ def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = 
     tol = {**_DEFAULT_TOL, **(tol or {})}
     scenario.validate(steps)
     _need_magick()
+    launch = shared_seed(launch)
     a = _run_once(binary, launch, steps, "opengl")
     b = _run_once(binary, launch, steps, "vulkan")
     snaps = _diff_runs(a, b, tol)
     displays = [a.get("display_server"), b.get("display_server")]
     out = {"opengl": a["id"], "vulkan": b["id"], "renderers": [a["renderer"], b["renderer"]],
-           "displays": displays, "snapshots": snaps}
+           "displays": displays, "snapshots": snaps,
+           "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b)}
     if displays[0] != displays[1]:
         # QA XFA-6: a GPU-versus-software difference must not read as a renderer difference.
         out["warnings"] = [f"the runs used different displays (opengl: {displays[0]}, vulkan: "

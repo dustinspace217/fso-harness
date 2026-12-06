@@ -314,3 +314,23 @@ def test_the_fake_bridge_reads_a_command_it_ignores_only_once(tmp_path, monkeypa
         time.sleep(0.2)                    # some twenty more turns of the fake's loop
     assert reads == ["cmd-000001.json"]
     assert fake.seen == [] and waiting.exists()             # still never taken
+
+
+def test_a_slow_reply_is_looked_for_at_the_poll_interval_not_in_a_busy_loop(tmp_runtime,
+                                                                            monkeypatch):
+    # QA TA-10: the backoff must reach and stay at _POLL_SEC; a regression to a short delay
+    # would read the reply file hundreds of times a second for a whole advance
+    ch = channel.Channel(_sess())
+    reads = []
+    real = channel.safefs.read
+
+    def counting(base, rel, *a, **k):
+        if "res-" in str(rel):
+            reads.append(rel)
+        return real(base, rel, *a, **k)
+    monkeypatch.setattr(channel.safefs, "read", counting)
+    with FakeBridge(ch.dir, script={"ping": 0.6}):
+        assert ch.send("ping", {"a": 1}) == {"echo": {"a": 1}}
+    # 2+4+8+16+32 ms of short looks, then 50 ms apart: about 16 looks in 0.6 s
+    assert 4 <= len(reads) <= 22, len(reads)   # loose low end: sleeps overshoot on a busy runner
+    assert channel._poll_delay(10**9) == channel._POLL_SEC     # no overflow on a long wait

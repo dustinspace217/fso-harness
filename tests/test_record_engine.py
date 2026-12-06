@@ -9,7 +9,7 @@ pytestmark = pytest.mark.engine
 @pytest.mark.linux       # records a key press, and the input verbs are Linux-only so far
 def test_replay_reissues_the_same_actions(engine_env, tmp_runtime):
     _, fso = engine_env
-    src = launch_in_mission(fso, extra_args=["-seed", "7"])
+    src = launch_in_mission(fso, seed=7)
     try:
         game.sexp(src, "( true )")
         game.pilot(src, pitch=0.5, seconds=0.5)
@@ -25,6 +25,6 @@ def test_replay_reissues_the_same_actions(engine_env, tmp_runtime):
     try:
         assert r["replayed"] == 3 and "not guaranteed" in r["note"]
         assert [e["kind"] for e in record.load(r["id"])] == kinds
-        assert session.load(r["id"]).extra_args == ["-seed", "7"]
+        assert session.load(r["id"]).switches["seed"] == 7
     finally:
         launcher.stop(r["id"])

@@ -1,7 +1,7 @@
 """Group D fix-wave tests for compare's verdict (QA SF-12, TA-9)."""
 import pytest
 
-from fsoctl import compare, session
+from fsoctl import compare, features, session
 from fsoctl.errors import EXIT_LAUNCH, HarnessError
 
 
@@ -28,9 +28,10 @@ def fake_runs(tmp_runtime, monkeypatch):
     sb = session.new_session(kind="game", binary="/bin/true", fs2path="/tmp", mods=[],
                              mission=None, renderer="opengl", width=1, height=1, switches={},
                              allow_eval=False, extra_args=[])
-    box = {"runs": [], "mae": 0.0}
+    box = {"runs": [], "mae": 0.0, "launches": []}
 
     def run_once(binary, launch, steps, renderer):
+        box["launches"].append(launch)
         return box["runs"].pop(0)
     monkeypatch.setattr(compare, "_run_once", run_once)
     monkeypatch.setattr(compare.programs, "find", lambda name: f"/usr/bin/{name}")
@@ -40,6 +41,7 @@ def fake_runs(tmp_runtime, monkeypatch):
     def set_runs(a_snaps: dict, b_snaps: dict, mae: float = 0.0):
         box["runs"] = [_run("sa000000", **a_snaps), _run(sb.id, **b_snaps)]
         box["mae"] = mae
+    set_runs.launches = box["launches"]
     return set_runs
 
 
@@ -186,13 +188,15 @@ def test_runs_on_different_displays_are_not_identical():
 
 def test_compare_runs_default_to_xvfb(monkeypatch):
     seen = []
+    monkeypatch.setattr(compare.platform, "NAME", "linux")       # the pin is Linux-only
     monkeypatch.setattr(compare.launcher, "launch",
                         lambda req: seen.append(req.display) or {"id": "s1", "renderer": "opengl",
                                                                  "display_server": "xvfb"})
     monkeypatch.setattr(compare.scenario, "run", lambda sid, steps: {"t": "snap"})
     monkeypatch.setattr(compare.launcher, "stop", lambda sid: None)
     assert compare._run_once("/a", {}, [], "opengl") == {
-        "id": "s1", "renderer": "opengl", "display_server": "xvfb", "snapshots": {"t": "snap"}}
+        "id": "s1", "renderer": "opengl", "display_server": "xvfb", "repeatability": None,
+        "snapshots": {"t": "snap"}}
     compare._run_once("/a", {"display": "auto"}, [], "opengl")
     monkeypatch.setattr(compare.platform, "NAME", "windows")     # QA XFA-1/XFK-1
     compare._run_once("/a", {}, [], "opengl")
@@ -222,6 +226,45 @@ def test_renderer_compare_warns_when_the_displays_differ(tmp_runtime, monkeypatc
     r = compare.renderer_compare("/a", {"mods": "M"}, steps)
     assert r["warnings"] == ["the runs used different displays (opengl: xvfb, vulkan: weston); "
                              "give both the same --display"]
-    assert calls == [("/a", {"mods": "M"}, steps, "opengl"), ("/a", {"mods": "M"}, steps, "vulkan")]
+    # Both runs share one seed (compare.shared_seed), so the seed is not the difference.
+    seed = calls[0][1]["seed"]
+    assert calls == [("/a", {"mods": "M", "seed": seed}, steps, "opengl"),
+                     ("/a", {"mods": "M", "seed": seed}, steps, "vulkan")]
     assert (r["opengl"], r["vulkan"], r["renderers"]) == ("sa000000", sb.id, ["opengl", "opengl"])
     assert r["displays"] == ["xvfb", "weston"] and set(r["snapshots"]) == {"t"}
+
+
+def test_compare_gives_both_builds_one_seed_and_reports_the_trace(fake_runs, monkeypatch):
+    # QA TA-9: dropping shared_seed from compare() passed the unit tier
+    traced = []
+    monkeypatch.setattr(compare.observe, "trace_diff_or_error",
+                        lambda a, b: traced.append((a, b)) or {"diverged": False})
+    fake_runs({"t": _state()}, {"t": _state()})
+    r = _compare()
+    a, b = fake_runs.launches
+    assert isinstance(a.get("seed"), int) and a["seed"] >= 1 and a["seed"] == b["seed"]
+    assert r["trace"] == {"diverged": False} and traced == [("sa000000", traced[0][1])]
+    assert traced[0][1] not in (None, "sa000000")             # the second run's id, not dropped
+
+
+def test_compare_reports_both_runs_repeatability_and_warns_when_they_differ(fake_runs):
+    # QA FR8-2: an unscanned AppImage beside an unpacked build repeats differently
+    fake_runs({"t": _state()}, {"t": _state()})
+    r = _compare()
+    assert set(r["repeatability"]) == {"a", "b"} and "repeatability_warning" not in r
+    assert compare._repeat_pair({"repeatability": {"level": "seeded", "notes": []}},
+                                {"repeatability": {"level": "unseeded", "notes": []}}
+                                )["repeatability_warning"].startswith("the runs repeat differently")
+    # same level, one build unscanned (hooks off): the case FR8-2 named (FR9-1)
+    # built by features.repeatability, so a change of its wording breaks this test (FR10-7)
+    feats = {"flags": dict.fromkeys(features.FLAGS, True), "hooks": [], "scanned": True}
+    seeded = features.repeatability(7, [], feats)
+    packed = features.repeatability(7, [], {**feats, "scanned": False})
+    assert seeded["level"] == packed["level"]
+    assert "could not be scanned" in compare._repeat_pair(
+        {"repeatability": seeded}, {"repeatability": packed})["repeatability_warning"]
+    # notes that differ in a flag neither launch used are not a warning (FR9-5)
+    no_headless = {**feats["flags"], "-headless": False}
+    other = features.repeatability(7, [], {**feats, "flags": no_headless})
+    assert "repeatability_warning" not in compare._repeat_pair({"repeatability": seeded},
+                                                               {"repeatability": other})

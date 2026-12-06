@@ -5,10 +5,12 @@ block the game frame. The bridge polls with the engine's cf API each frame (On F
 Frame), so commands also work while a popup is up. Sequence numbers come from session.next_seq
 (flock), so concurrent callers never share a reply file.
 """
+import contextlib
+import contextvars
 import errno
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from . import paths, platform, record, session
@@ -16,11 +18,19 @@ from .errors import EXIT_BRIDGE, EXIT_ENGINE, EXIT_REFUSED, EXIT_TIMEOUT, Harnes
 from .platform import safefs
 
 _POLL_SEC = 0.05
+# Reply polls start short and double up to _POLL_SEC. WHY: the bridge answers on its next frame
+# (about 16 ms at 60 fps), so a flat 50 ms sleep made every command cost a full 50 ms (measured
+# 50.3 ms mean against a fake bridge answering within one 60 fps frame, more than the CLI's own
+# ~35 ms start-up); a quick reply is now seen within a few ms, and a slow one still settles at
+# one look per 50 ms.
+_POLL_FIRST_SEC = 0.002
+_HOLD_DEADLINE_SLACK_SEC = 30.0   # a held command outlives its caller's timeout by this much
 STALE_SEC = 5.0     # heartbeat older than this = stale (contract C3)
 # Windows only: how often, and how far apart, the heartbeat is read again when it is missing
 # or busy (see Channel._read_heartbeat). 5 tries, 10 ms apart: several frames' worth.
 _REPLACE_TRIES = 5
 _REPLACE_GAP_SEC = 0.01
+
 # Every channel file access goes through safefs from the run folder, because the engine writes
 # this folder and could leave links or FIFOs in it (QA 2026-11-13 SA-1/SA-2).
 REL = paths.CHANNEL_REL
@@ -30,6 +40,32 @@ REL = paths.CHANNEL_REL
 BAD_JSON = (ValueError, RecursionError)
 
 
+def _poll_delay(n: int) -> float:
+    """Return the sleep before reply look n+1 (n counts from 0): 2, 4, 8, 16, 32, then 50 ms."""
+    return min(_POLL_FIRST_SEC * (2 ** min(n, 8)), _POLL_SEC)
+
+
+# A hold for the commands sent inside `holding()` (replay): {"t": T, "epoch": E} or
+# {"frame": N, "epoch": E}, plus the extra seconds their reply may take. The bridge leaves a held
+# command unclaimed until that gameplay frame or mission time (fsoharness.lua H.held), so a
+# caller that gives up can still withdraw it and know it never ran. A context variable, not an
+# argument, so every verb a replay re-issues (game.sexp, game.lua, game.call) carries the hold
+# without each growing a parameter only replay uses.
+_HOLD: contextvars.ContextVar[tuple[dict, float] | None] = contextvars.ContextVar(
+    "fsoctl_hold", default=None)
+
+
+@contextlib.contextmanager
+def holding(hold: dict, extra_sec: float) -> Iterator[None]:
+    """Hold every command sent inside the block until `hold` (see _HOLD); their timeouts grow by
+    `extra_sec`, the most the hold itself may take."""
+    token = _HOLD.set((hold, extra_sec))
+    try:
+        yield
+    finally:
+        _HOLD.reset(token)
+
+
 class Channel:
     """Send commands to one session's bridge and read its heartbeat."""
 
@@ -37,6 +73,9 @@ class Channel:
         self.sess = sess
         self.dir = paths.channel_dir(session.prefs_dir(sess))   # for display and tests only
         self.base = session.prefs_dir(sess)   # safefs walks from here (prefs-relative paths)
+        # The last reply's `at`: when the bridge took that command (gameplay frame, mission
+        # time, state, run epoch), or None from a bridge older than the stamp.
+        self.last_at: dict | None = None
 
     def heartbeat(self) -> dict | None:
         """Return the bridge's latest ready.json plus `age_sec`, or None if absent or mid-write.
@@ -131,6 +170,10 @@ class Channel:
         seq = session.next_seq(self.sess)
         journal = (None if cmd in record.UNJOURNALED
                    else record.entry(self.sess, cmd, args or {}, seq=seq))
+        held = _HOLD.get()
+        if held is not None:
+            timeout += held[1]
+        self.last_at = None
         try:
             result = self._exchange(seq, cmd, args or {}, timeout, alive)
         except HarnessError as e:
@@ -138,7 +181,7 @@ class Channel:
                 record.write(self.sess, journal, record.outcome_of(e))
             raise
         if journal is not None:
-            record.write(self.sess, journal, "ok")
+            record.write(self.sess, journal, "ok", at=self.last_at)
         return result
 
     def _exchange(self, seq: int, cmd: str, args: dict, timeout: float,
@@ -155,9 +198,15 @@ class Channel:
         """The body of _exchange; file errors propagate as OSError."""
         cmd_rel = f"{REL}/cmd-{seq:06d}.json"
         res_rel = f"{REL}/res-{seq:06d}.json"
-        safefs.write_atomic(self.base, cmd_rel,
-                            json.dumps({"seq": seq, "cmd": cmd, "args": args}).encode())
+        envelope: dict[str, Any] = {"seq": seq, "cmd": cmd, "args": args}
+        held = _HOLD.get()
+        if held is not None:
+            # deadline_sec: the bridge drops the held command and replies if it is still held
+            # this long after it first saw it (this caller was killed without withdrawing it)
+            envelope["hold"] = {**held[0], "deadline_sec": timeout + _HOLD_DEADLINE_SLACK_SEC}
+        safefs.write_atomic(self.base, cmd_rel, json.dumps(envelope).encode())
         deadline = time.monotonic() + timeout
+        looks = 0
         while time.monotonic() < deadline:
             try:
                 data, _ = safefs.read(self.base, res_rel)
@@ -181,6 +230,8 @@ class Channel:
                 if not isinstance(body, dict):
                     raise HarnessError(EXIT_BRIDGE, f"unreadable reply to {cmd}",
                                        "the bridge wrote a reply that is not a JSON object")
+                at = body.get("at")
+                self.last_at = at if isinstance(at, dict) else None
                 if body.get("ok"):
                     return body.get("result")
                 # Contract C2: "script_error" is a Lua error (the harness or the user's script
@@ -191,7 +242,8 @@ class Channel:
                 self._drop(cmd_rel)
                 raise HarnessError(EXIT_ENGINE, f"engine is not running ({cmd})",
                                    "run `fsoctl crash_report <id>`")
-            time.sleep(_POLL_SEC)
+            time.sleep(_poll_delay(looks))
+            looks += 1
         raise self._timeout_error(seq, cmd, cmd_rel, timeout)
 
     def _drop(self, rel: str) -> None:

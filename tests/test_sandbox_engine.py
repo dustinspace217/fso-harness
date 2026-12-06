@@ -57,7 +57,17 @@ def _engine_view(sess: session.Session) -> dict:
              "/dev/dri", "/dev/snd", "/dev/input", str(session.run_dir(sess)),
              str(session.run_dir(sess) / "session.json"),
              str(session.run_dir(sess) / "runner.log")]
-    return {"exists": {p: (root / p.lstrip("/")).exists() for p in paths},
+    # A folder on the way down to the binary's folder or FS2PATH exists inside (bwrap makes it to
+    # mount below it) but must hold only the next folder of that path (sandbox.py docstring).
+    on_path = {}
+    for target in (str(Path(sess.binary).parent), sess.fs2path):
+        parts = Path(target).parts
+        for n in range(1, len(parts) - 1):
+            on_path.setdefault(str(Path(*parts[:n + 1])), set()).add(parts[n + 1])
+    listed = {p: sorted(os.listdir(root / p.lstrip("/"))) for p in paths
+              if p in on_path and (root / p.lstrip("/")).is_dir()}
+    return {"exists": {p: (root / p.lstrip("/")).exists() for p in paths if p not in on_path},
+            "on_path": {p: (listed.get(p), sorted(on_path[p])) for p in listed},
             "x11": sorted(os.listdir(root / "tmp" / ".X11-unix")),
             "fs2path_listed": (root / sess.fs2path.lstrip("/") / "root_fs2.vp").exists()}
 
@@ -105,6 +115,7 @@ def test_real_engine_plays_in_the_sandbox_and_the_harness_still_drives_it(engine
     assert f"{sess.scope}.scope" in cgroup            # bwrap stayed in the session's scope
     assert nspid[-1] == str(sandbox.ENGINE_NS_PID) and sess.window_pid == 2
     assert not any(view["exists"].values()), view["exists"]
+    assert all(seen == want for seen, want in view["on_path"].values()), view["on_path"]
     assert view["x11"] == [Path(sandbox.x_socket(sess.display)).name]
     assert view["fs2path_listed"]
     assert all(o.split(",")[0] == "ro" for o in ro_opts.values()), ro_opts

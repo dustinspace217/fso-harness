@@ -260,7 +260,7 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
            role: str | None = None, port: int | None = None, connect: str | None = None,
            game_name: str | None = None, closed: bool = False,
            network: str | None = None, sound: bool = False, visible: bool = False,
-           display: str | None = None) -> str:
+           display: str | None = None, seed: int | None = None) -> str:
     """Start a game (or qtFRED) session on a private virtual display; returns its id once ready.
     On Windows the session runs on a hidden desktop of its own; visible=true (Windows only)
     puts the game window on the user's desktop instead.
@@ -283,7 +283,9 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
     game's audio into its own null sink (never the speakers; the result's sound.sink names it,
     record <sink>.monitor); default -nosound. display (Linux): "weston" draws on the GPU,
     "xvfb" in software (identical pixels for compare); default picks weston when it can run and
-    says why in warnings when it cannot. For qtFRED, open
+    says why in warnings when it cannot. seed: the AI's random seed (1..2147483647); omitted, a
+    random one is chosen and reported, so the run can be repeated; 0 runs unseeded. The result's
+    repeatability says how far a rerun with that seed will match. For qtFRED, open
     missions with fred_open (it works on a copy); launch refuses a qtFRED mission outside the
     harness's copy folder.
     """
@@ -298,7 +300,7 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
             *_opt("match", match), *_opt("role", role), *_opt("port", port),
             *_opt("connect", connect), *_opt("game-name", game_name), *_opt("closed", closed),
             *_opt("network", network), *_opt("sound", sound), *_opt("visible", visible),
-            *_opt("display", display)]
+            *_opt("display", display), *_opt("seed", seed)]
     if extra_args:
         args += ["--", *extra_args]
     return _ctl(*args, timeout=ready_timeout + LAUNCH_EXTRA_SEC)
@@ -527,18 +529,98 @@ def scroll(id: str, x: int, y: int, clicks: int) -> str:
 def wait_for(id: str, kind: str, value: str, timeout: float = 60.0) -> str:
     """Block until a condition holds: kind = state | mission_time | event_true | event_false |
     goal ("Name=complete") | destroyed | departed | log (regex on new log lines) | collision
-    (any value; the next contact the player starts, with its direction). Event and ship names
-    must exist in the mission and may not contain " ! ( or )."""
+    (any value; the next contact the player starts, with its direction) | damage ("any" or
+    target=SHIP,attacker=SHIP,lethal=1|0; the next matching hit). Event and ship names must exist
+    in the mission and may not contain " ! ( or )."""
     return _ctl("wait_for", f"--timeout={timeout}", *_pos(id, kind, value), timeout=timeout + 30)
 
 
 @mcp.tool()
 def replay(source_id: str, speed: float = 1.0, binary: str | None = None,
-           renderer: str | None = None) -> str:
-    """Launch a new session like source_id and re-issue the actions that succeeded there (same
-    commands, not guaranteed same results). Failed actions are listed under `skipped`."""
+           renderer: str | None = None, align: str = "time") -> str:
+    """Launch a new session like source_id (same seed) and re-issue the actions that succeeded
+    there (same commands, not guaranteed same results). Failed actions are listed under
+    `skipped`. align: time (each gameplay action waits for its recorded mission time), frame
+    (its gameplay frame), wall (recorded wall-clock offsets only). Then diverge(source_id, new)
+    shows where the runs parted."""
     return _ctl("replay", f"--speed={speed}", *_opt("binary", binary),
-                *_opt("renderer", renderer), *_pos(source_id), timeout=3600)
+                *_opt("renderer", renderer), f"--align={align}", *_pos(source_id),
+                timeout=3600)
+
+
+# ---- observing a running game -----------------------------------------------------------------
+
+@mcp.tool()
+def advance(id: str, seconds: float | None = None, until_kind: str | None = None,
+            until_value: str | None = None, interrupts: list[str] | None = None,
+            pause_after: bool = True, timeout: float | None = None) -> str:
+    """Run the mission for `seconds` of mission time (or until a wait_for condition until_kind/
+    until_value holds), then PAUSE it, so thinking time never moves the game. interrupts stop it
+    early: player_hit, player_hull_below:N, message, death, death:SHIP, arrive, depart, goal,
+    event, collision. Reply: stopped_because, ran_seconds, player hull/shields, event_counts,
+    events (first 30) and cursor (for events). Works from paused. Not in multiplayer."""
+    # collision and damage need no value ("any"); for the other kinds a missing value is left out,
+    # so fsoctl refuses it with its own message instead of being sent the text "None" (QA CR-17)
+    if until_value is None and until_kind in ("collision", "damage"):
+        until_value = "any"
+    until = ([f"--until-kind={until_kind}", *_opt("until-value", until_value)] if until_kind
+             else [])
+    ints = [f"--interrupt={i}" for i in interrupts or []]
+    budget = timeout if timeout is not None else (seconds * 10 + 30 if seconds else 600)
+    return _ctl("advance", *_opt("seconds", seconds), *until, *ints,
+                *_opt("no-pause", not pause_after), *_opt("timeout", timeout), *_pos(id),
+                timeout=budget + 30)
+
+
+@mcp.tool()
+def bridge_info(id: str) -> str:
+    """The loaded bridge: its version and, per engine hook, installed, "not in this build", or why
+    it failed. Read it when deaths, arrivals or damage never show up in events."""
+    return _ctl("bridge_info", *_pos(id), timeout=30)
+
+
+@mcp.tool()
+def sitrep(id: str, radius: float = 5000.0, limit: int = 8) -> str:
+    """The player's situation in one small reply: hull, shields, energy, afterburner, ammo,
+    target; hostiles within radius (nearest first, targeting_me); missiles homing on the player
+    with eta; goals; the last few events (deaths, messages, hits, goals)."""
+    return _ctl("sitrep", f"--radius={radius}", f"--limit={limit}", *_pos(id), timeout=60)
+
+
+@mcp.tool()
+def events(id: str, since: int = 0, limit: int = 200, kinds: list[str] | None = None) -> str:
+    """What happened since cursor `since` (pass the last reply's next): death (killer, weapon),
+    arrive, depart, subsystem, message, hud, damage (summed per second), player_lethal_hit,
+    goal, event, collision, state, mission, mission_end; each with frame f and mission time t."""
+    k = [f"--kinds={','.join(kinds)}"] if kinds else []
+    return _ctl("events", f"--since={since}", f"--limit={limit}", *k, *_pos(id), timeout=60)
+
+
+@mcp.tool()
+def damage(id: str, target: str | None = None, limit: int = 50) -> str:
+    """Damage ledger for this run of the mission: target, attacker, weapon, hull and shield
+    damage, hits, lethal hits; largest first. available=false: the build lacks the hook."""
+    return _ctl("damage", *_opt("target", target), f"--limit={limit}", *_pos(id), timeout=60)
+
+
+@mcp.tool()
+def summary(id: str) -> str:
+    """The run's outcome: termination (running, player_died, mission_end),
+    goals, simulated seconds, seed, gameplay frames, events logged, trace checkpoints."""
+    return _ctl("summary", *_pos(id), timeout=60)
+
+
+@mcp.tool()
+def trace_status(id: str) -> str:
+    """How many per-second state checkpoints the bridge has written (for diverge)."""
+    return _ctl("trace_status", *_pos(id), timeout=60)
+
+
+@mcp.tool()
+def diverge(a: str, b: str) -> str:
+    """Compare two sessions' per-second state traces (running or stopped): the first mission
+    second at which they differ and which ships differ. Same seed needed to expect a match."""
+    return _ctl("diverge", *_pos(a, b), timeout=120)
 
 
 # ---- making and checking ---------------------------------------------------------------------

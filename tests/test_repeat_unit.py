@@ -1,0 +1,168 @@
+"""Seeds, the engine feature scan and the repeatability report (2026-12-05).
+
+What these pin: a launch passes a recorded -seed (random unless given, none with 0, never for
+multiplayer), replay and compare reuse one, and the bridge is told only the hooks the build has,
+because engine.addHook with an unknown name ends a -noninteractive session.
+"""
+import sys
+
+import pytest
+
+from fsoctl import compare, features, launcher, record, session
+from fsoctl.errors import EXIT_USAGE, HarnessError
+from fsoctl.launcher import LaunchRequest
+
+IMAGE = (b"junk\0-seed\0more\0-fixed_dt\0On Ship Damage\0Called On Ship Arrive hook\0"
+         b"On Ship Depart\0")
+
+
+def test_scan_finds_names_that_stand_alone():
+    found = features.scan_bytes(IMAGE)
+    assert found["flags"]["-seed"] and found["flags"]["-fixed_dt"]
+    assert not found["flags"]["-headless"]
+    assert found["hooks"] == ["On Ship Damage", "On Ship Depart"]
+
+
+def test_scan_ignores_names_inside_longer_strings():
+    # "On Ship Arrive" appears only inside a help text: it must not count, or the bridge would
+    # ask a build without the hook for it.
+    assert "On Ship Arrive" not in features.scan_bytes(IMAGE)["hooks"]
+    assert features.scan_bytes(b"\0-seedx\0")["flags"]["-seed"] is False
+
+
+def test_of_scans_once_and_reads_the_cache_after(tmp_runtime, tmp_path, monkeypatch):
+    tmp_runtime.mkdir(parents=True, exist_ok=True)
+    binary = tmp_path / "fs2_open"
+    binary.write_bytes(IMAGE)
+    first = features.of(str(binary))
+    assert first["hooks"] == ["On Ship Damage", "On Ship Depart"]
+    monkeypatch.setattr(features, "_scan_file", lambda b: pytest.fail("scanned twice"))
+    assert features.of(str(binary)) == first
+
+
+def test_of_a_missing_binary_offers_nothing(tmp_runtime):
+    got = features.of("/no/such/binary")
+    assert got["hooks"] == [] and not any(got["flags"].values())
+
+
+@pytest.mark.parametrize(("seed", "extra", "flags", "multi", "level"), [
+    (None, [], {}, False, "unseeded"),
+    (5, [], {}, False, "seeded"),
+    (5, ["-headless", "-fixed_dt", "0.02"], {"-headless": True, "-fixed_dt": True}, False,
+     "fixed_step"),
+    (5, ["-headless", "-fixed_dt", "0.02"], {}, False, "seeded"),    # the build lacks them
+    (5, [], {}, True, "multiplayer"),
+])
+def test_repeatability_levels(seed, extra, flags, multi, level):
+    r = features.repeatability(seed, extra, {"flags": flags}, multiplayer=multi)
+    assert r["level"] == level
+    assert r["seed"] == (None if multi else seed)
+
+
+def test_resolve_seed():
+    assert launcher.resolve_seed(LaunchRequest(binary="x", seed=42)) == 42
+    assert launcher.resolve_seed(LaunchRequest(binary="x", seed=0)) is None
+    picked = launcher.resolve_seed(LaunchRequest(binary="x"))
+    assert 1 <= picked <= launcher.SEED_MAX
+    assert launcher.resolve_seed(LaunchRequest(binary="x", match="m0", role="host")) is None
+    assert launcher.resolve_seed(LaunchRequest(binary="x", kind="qtfred")) is None
+
+
+def _sess(tmp_runtime, **kw):
+    base = dict(kind="game", binary="/x/fs2_open", fs2path="/g", mods=[], mission="m.fs2",
+                renderer="opengl", width=1280, height=720, switches={"seed": 99},
+                allow_eval=False, extra_args=[])
+    base.update(kw)
+    return session.new_session(**base)
+
+
+def test_argv_passes_the_recorded_seed(tmp_runtime):
+    argv = launcher.build_argv(_sess(tmp_runtime))
+    assert argv[argv.index("-seed") + 1] == "99"
+
+
+def test_argv_has_no_seed_when_none_was_recorded(tmp_runtime):
+    assert "-seed" not in launcher.build_argv(_sess(tmp_runtime, switches={"seed": None}))
+
+
+def test_argv_has_no_seed_for_multiplayer(tmp_runtime):
+    s = _sess(tmp_runtime, role="host", match="m01234567", port=7808)
+    assert "-seed" not in launcher.build_argv(s)
+
+
+def test_seed_as_an_extra_argument_is_refused(tmp_runtime):
+    with pytest.raises(HarnessError) as e:
+        launcher._check_extra_args(LaunchRequest(binary="x", extra_args=["-SEED", "4"]))
+    assert e.value.code == EXIT_USAGE and "--seed" in e.value.hint
+
+
+@pytest.mark.parametrize("bad", [-1, launcher.SEED_MAX + 1, True, 1.5])
+def test_out_of_range_seeds_are_refused(tmp_runtime, bad):
+    with pytest.raises(HarnessError) as e:
+        launcher._validate(LaunchRequest(binary=sys.executable, seed=bad))
+    assert e.value.code == EXIT_USAGE and "seed" in e.value.message    # the seed check, not another
+
+
+@pytest.mark.parametrize("good", [0, 1, launcher.SEED_MAX])
+def test_seeds_at_the_edges_of_the_range_pass(tmp_runtime, good):
+    launcher._validate(LaunchRequest(binary=sys.executable, seed=good))   # no error (TA-16)
+
+
+def test_a_drawn_shared_seed_is_always_a_real_seed(monkeypatch):
+    # QA MU-23: 0 would mean "no seed" for both runs, SEED_MAX + 1 would be refused
+    monkeypatch.setattr(compare.secrets, "randbelow", lambda n: 0)
+    assert compare.shared_seed({})["seed"] == 1
+    monkeypatch.setattr(compare.secrets, "randbelow", lambda n: n - 1)
+    assert compare.shared_seed({})["seed"] == launcher.SEED_MAX
+
+
+def test_replay_reuses_the_recorded_seed(tmp_runtime):
+    assert record.launch_request_for(_sess(tmp_runtime)).seed == 99
+
+
+def test_replay_of_an_unseeded_run_stays_unseeded(tmp_runtime):
+    req = record.launch_request_for(_sess(tmp_runtime, switches={}))
+    assert req.seed == 0
+
+
+def test_split_seed():
+    assert record.split_seed(["-window", "-seed", "-7", "-x"]) == (["-window", "-x"], 7)
+    assert record.split_seed(["-seed", "abc"]) == (["-seed", "abc"], None)
+    assert record.split_seed(["-window"]) == (["-window"], None)
+
+
+def test_compare_gives_both_runs_one_seed():
+    both = compare.shared_seed({"mission": "m.fs2"})
+    assert 1 <= both["seed"] <= launcher.SEED_MAX
+    assert compare.shared_seed({"seed": 0}) == {"seed": 0}       # the caller's choice stands
+    assert compare.shared_seed({"seed": None})["seed"] >= 1      # a null is no choice (CR-25)
+
+
+def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
+    monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": True},
+                                                   "hooks": ["On Ship Damage"]})
+    sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
+    assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "poll_events": True,
+                  "observe": launcher.OBSERVE_LEVEL}
+    # a build without -seed gets none: the engine would show a dialog for an unknown flag (WP-11)
+    monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": False},
+                                                   "hooks": ["On Ship Damage"], "scanned": True})
+    assert launcher._repeat_switches(LaunchRequest(binary="x", seed=3))["seed"] is None
+    # a build that could not be scanned (an AppImage) keeps its seed; its hooks are off and
+    # unlisted, not "absent" (FR6-1)
+    monkeypatch.setattr(features, "of", lambda b: {"flags": dict.fromkeys(features.FLAGS, False),
+                                                   "hooks": [], "scanned": False})
+    sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
+    assert sw["seed"] == 3 and sw["hooks"] is None
+    # no seed asked for: none passed, since an unscanned engine may predate -seed (FR7-6)
+    assert launcher._repeat_switches(LaunchRequest(binary="x"))["seed"] is None
+
+
+def test_a_build_whose_strings_are_hidden_is_reported_as_unscanned():
+    # QA FR6-1: a Linux release AppImage keeps its engine in a compressed squashfs
+    assert features.scan_bytes(b"\x7fELF compressed squashfs payload")["scanned"] is False
+    assert features.scan_bytes(b"\0-seed\0")["scanned"] is True
+    note = features.repeatability(3, [], {"flags": {}, "hooks": [], "scanned": False})["notes"]
+    assert any("could not be scanned" in n for n in note)
+    assert launcher._repeat_switches(LaunchRequest(binary="x", kind="qtfred")) == {
+        "seed": None, "hooks": [], "poll_events": False, "observe": 0}

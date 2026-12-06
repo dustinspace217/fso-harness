@@ -50,6 +50,8 @@ class FakeBridge:
         self.seen: list[int] = []
         self.cmds: list[str] = []          # command names in the order the fake took them
         self.calls: list[tuple[str, dict]] = []   # (name, args) in the same order
+        self.envelopes: list[dict] = []   # every command as written, hold included
+        self.frame = 0
         self._due: list[tuple[float, dict]] = []  # delayed replies: (monotonic due time, body)
         self._names: dict[str, str | None] = {}   # command file name -> its command, read once
         self.thread = threading.Thread(target=self._loop, daemon=True)
@@ -146,9 +148,13 @@ class FakeBridge:
             self.seen.append(cmd["seq"])
             self.cmds.append(cmd["cmd"])
             self.calls.append((cmd["cmd"], cmd.get("args", {})))
+            self.envelopes.append(cmd)
             body = self._reply(cmd)
             if body is None:
                 continue
+            # When the bridge took the command (fsoharness.lua H.claim): replies carry it.
+            body.setdefault("at", {"frame": self.frame, "t": None, "state": self.state,
+                                   "epoch": 0})
             wait = self.delay.get(cmd["cmd"], 0.0)
             if wait:
                 self._due.append((time.monotonic() + wait, body))
@@ -157,10 +163,10 @@ class FakeBridge:
 
     def _loop(self) -> None:
         """Write a heartbeat and answer pending commands every ~10 ms until stopped."""
-        frame = 0
         while not self.stop_flag.is_set():   # bounded by the test: __exit__ sets the flag
-            frame += 1
-            (self.dir / "ready.json").write_text(json.dumps({"state": self.state, "frame": frame}))
+            self.frame += 1
+            (self.dir / "ready.json").write_text(json.dumps({"state": self.state,
+                                                             "frame": self.frame}))
             self._take_all()
             now = time.monotonic()
             for due, body in [d for d in self._due if d[0] <= now]:

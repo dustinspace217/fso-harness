@@ -66,6 +66,69 @@ change mission state while the AI plays.
 Everything you send is journaled, so `replay` repeats the test on another build and `compare`
 runs the same scenario on two builds side by side (write the steps as a scenario file).
 
+## Watch a mission as it happens, and repeat a run
+
+The game does not wait while you think. Between two of your calls the mission can run for many
+seconds, so look at what happened rather than at a snapshot, and stop the clock when you need to.
+
+- **Step, don't sleep.** `advance` with `seconds` runs the mission that long in mission time and
+  then pauses it (it works from paused, too). Add `interrupts` to stop early on what matters:
+  `player_hit`, `player_hull_below:50`, `message`, `death` or `death:Alpha 2`, `arrive`,
+  `depart`, `goal`, `event`, `collision`; or `until_kind`/`until_value`, any `wait_for`
+  condition. The reply says why it stopped and what happened meanwhile (`event_counts`, the
+  first 30 `events`, the player's hull and shields) and gives a `cursor`. Not in multiplayer.
+- **What happened:** `events` from a cursor (pass the last reply's `next` as `since`). Deaths
+  name the killer ship and weapon class; damage comes summed per second; goal and event changes,
+  messages, arrivals and departures, contacts and state changes are there too, each with gameplay
+  frame `f` and mission time `t`. `kinds` filters. After the engine stops or crashes, `events`
+  reads the copy the bridge kept on disk (`from_files: true`, up to a mission second behind).
+- **Where you stand:** `sitrep`: hull, shields, energy, afterburner, ammo, target; hostiles in
+  range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
+  events. Cheaper than `state` for a fighter's-eye view.
+- **Who hurt whom:** `damage` (optionally `target`), totals for this run of the mission.
+  `available: false` means the build has no On Ship Damage hook (FSO before 2026-11-07).
+  To wait for a hit: `wait_for` kind `damage`, value `any` or comma-separated
+  `target=SHIP`, `attacker=SHIP`, `lethal=1|0` (a name containing a comma cannot be given);
+  met by the first matching hit after the call,
+  and `detail.hit` is that hit (works as `advance`'s `until_kind` too).
+- **How it ended:** `summary`: `termination` (running, player_died, mission_end),
+  goals, simulated seconds, seed.
+
+Deaths, arrivals, departures, subsystems, messages and damage come from engine hooks the build
+must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, "not in this
+build", "not listed by the harness", or why it failed. A release build is run unpacked
+(`--appimage-extract`) through its `AppRun`; fsoctl reads the engine that script starts to
+learn its seed flag and hooks. Known limits of an AppRun session, as before this feature: AppRun
+passes its arguments on unquoted, so a mod name (or an existing pilot's name) with a space
+reaches the engine split, and the release folder's own path must not hold a space; `--sound` is
+refused; `crash_report` finds no core dump. A packed AppImage cannot be read: its
+hooks stay off (no deaths, arrivals, departures, messages or damage; the interrupts and waits fed
+by them are refused) and it gets a seed only when you give one. Engines older than 23.0 have no
+-seed. Goal changes, event
+changes, contacts and state changes are polled and always there.
+
+**Repeating a run.** Every single-player game `launch` on a build that has `-seed` gets a seed
+(yours with `seed`, or a random one; `seed: 0` for none; qtFRED and multiplayer sessions get
+none) and reports it with `repeatability`: how far a rerun can match on this build and why
+not further. `replay` reuses the seed and, by default (`align: "time"`), holds each recorded
+gameplay action until the mission time it ran at. While a held action waits, every later command
+to that session waits behind it (the bridge takes commands in order), so avoid driving a session
+by hand during its replay. A replay that never restarts the mission where the recording did waits
+out its next entry's budget (up to about an hour) and then stops with a timeout. Two runs of one
+build with one seed still part
+eventually, because frame times come from the wall clock; `diverge <a> <b>` names the first
+mission second at which their states differ, and the ships that differ, from a per-second hash
+the bridge writes. `compare` reports the same under `trace`. Without a fixed timestep
+(`comparable: false`) each run samples its checkpoint at a different moment within the second, so
+moving ships differ from timing alone (two seed-4242 runs "differed" at second 2, sampled 26 ms
+apart): read such a result only as "the runs had parted by here", never as a bug.
+With -headless -fixed_dt (`comparable: true`), an early divergence between matched seeds is worth
+a look.
+
+A Lua script that makes random choices (the example pilot does) should not use `math.random`,
+which every loaded script shares and may reseed: give it a stream of its own seeded from the
+launch's seed (examples/pilot/pilot.lua `make_rng`).
+
 ## Fly a mission
 
 1. Read the mission's events and goals first: `state` lists them with their status.
