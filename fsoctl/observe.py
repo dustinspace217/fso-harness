@@ -43,12 +43,12 @@ _INTERRUPT = re.compile(r"(player_hit|message|death|arrive|depart|goal|event|col
                         r"|player_hull_below:\d{1,3}(\.\d+)?|death:[^\x00-\x1f\x7f]{1,64}")
 # Trace files the bridge writes (fsoharness.lua trace_frame): trace-NNNN.txt in its channel
 # folder, at most TRACE_FILES of them, one JSON checkpoint per line.
-TRACE_FILES = 720              # = the bridge's H.TRACE_MAX_CHUNKS
+TRACE_FILES = 240              # = the bridge's H.TRACE_MAX_CHUNKS
 _TRACE_FILE_CAP = 16 * 1024 * 1024
 # The bridge's on-disk copy of its event log (fsoharness.lua flush_evfile): events-NNNN.txt in
 # the channel folder, at most EVENT_FILES of them, one JSON record per line; read once the engine
 # is gone.
-EVENT_FILES = 500              # = the bridge's H.EVFILE_MAX_CHUNKS
+EVENT_FILES = 200              # = the bridge's H.EVFILE_MAX_CHUNKS
 _EVENT_FILE_CAP = 16 * 1024 * 1024
 _LIST_CAP = 50                 # ship names listed per difference
 TRACE_NOTE = ("checkpoints hash every ship's position (to 0.1 m), hull and shields (to 0.1) and "
@@ -339,6 +339,14 @@ def first_divergence(trace_a: list[dict], trace_b: list[dict]) -> dict:
     return out
 
 
+def _as_float(text: str | None) -> float | None:
+    """Return `text` as a number, or None when it is not one (so "0.016" equals "0.0160")."""
+    try:
+        return float(text) if text is not None else None
+    except ValueError:
+        return None
+
+
 def _fixed_dt(extra_args: list) -> str | None:
     """Return the value given after -fixed_dt in a session's extra engine arguments, or None."""
     args = [str(a) for a in extra_args or []]
@@ -365,13 +373,18 @@ def diverge(sid_a: str, sid_b: str) -> dict:
               for s in (sid_a, sid_b)]
     # exact only when both runs stepped the same fixed amount (QA FR2-7)
     steps = [_fixed_dt(session.load(s).extra_args) for s in (sid_a, sid_b)]
-    out["comparable"] = levels == ["fixed_step", "fixed_step"] and steps[0] == steps[1]
+    same_step = _as_float(steps[0]) is not None and _as_float(steps[0]) == _as_float(steps[1])
+    out["comparable"] = levels == ["fixed_step", "fixed_step"] and same_step
     first = out.get("first")
     if isinstance(first, dict) and isinstance(first.get("mission_time_a"), (int, float)) \
             and isinstance(first.get("mission_time_b"), (int, float)):
         first["sample_skew_sec"] = float(round(abs(first["mission_time_a"]
                                                    - first["mission_time_b"]), 3))
-    if not out["comparable"]:
+    if levels == ["fixed_step", "fixed_step"] and not same_step:
+        out["comparable_note"] = (f"both runs had a fixed timestep, but not the same one "
+                                  f"({steps[0]} / {steps[1]}): their seconds hold different "
+                                  "numbers of steps, so they cannot match exactly")
+    elif not out["comparable"]:
         out["comparable_note"] = (
             f"these runs had no fixed timestep (repeatability level {levels[0]} / {levels[1]}), "
             "so each sampled its checkpoints at a different moment within the second; a difference "

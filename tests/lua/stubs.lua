@@ -161,8 +161,15 @@ function M.install()
 				return M.handle({ read = function() return text end, close = function() end })
 			end
 			local buf = {}
+			-- write returns how many pieces it wrote and flush whether the data reached the disk,
+			-- as the engine's do (file.cpp); W.disk_full makes both say the disk is full
 			return M.handle({
-				write = function(_, s) buf[#buf + 1] = s end,
+				write = function(_, s)
+					if W.disk_full then return 0 end
+					buf[#buf + 1] = s
+					return 1
+				end,
+				flush = function() return not W.disk_full end,
 				close = function() d[name] = table.concat(buf) end,
 			})
 		end,

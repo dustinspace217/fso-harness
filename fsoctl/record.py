@@ -442,11 +442,13 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,
 
 def _released_late(sid: str) -> list:
     """Return the bridge's records of holds it released or dropped off their moment: run in a later
-    run of the mission than recorded (hold_released_late), or expired (hold_expired). Empty when
+    run of the mission than recorded (hold_released_late), released by their time with no popup up
+    (hold_released_by_time), or expired (hold_expired). Empty when
     the bridge has no event log; replay's own outcome does not depend on this read (QA FR1-4)."""
     from . import observe  # noqa: PLC0415 - observe -> channel -> this module
     try:
-        r = observe.events(sid, 0, 200, ["hold_released_late", "hold_expired"])
+        r = observe.events(sid, 0, 200, ["hold_released_late", "hold_expired",
+                                         "hold_released_by_time"])
     except HarnessError:
         return []
     return [{k: e.get(k) for k in ("k", "seq", "epoch", "run_epoch", "t")} for e in r["events"]]

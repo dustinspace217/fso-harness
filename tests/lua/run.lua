@@ -2161,6 +2161,75 @@ test("a_busy_advance_still_reports_the_open_second", function(W)
 	eq(#r.open_damage, 1, "the open second is still reported (FR2-5)")
 end)
 
+-- ---- QA round 6 (fix-round seat FR3) ------------------------------------------------------------
+test("a_full_disk_never_replaces_a_good_file", function(W)
+	local H = boot(W)
+	truthy(H.write_atomic("probe.txt", "good\n"), "a normal write succeeds")
+	W.disk_full = true
+	eq(H.write_atomic("probe.txt", "new\n"), false, "a write that cannot reach the disk fails (FR3-2)")
+	eq(cache(W)["probe.txt"], "good\n", "and the good file stays")
+	eq(cache(W)["probe.txt.tmp"], nil, "with no temp file left behind")
+	W.disk_full = nil
+end)
+
+test("a_failure_in_mid_chunk_keeps_what_the_chunk_already_saved", function(W)
+	local H = boot(W)
+	H.EVFILE_CHUNK = 3
+	H.log_event("message", { text = "saved-1" })
+	H.flush_evfile()
+	W.disk_full = true
+	for n = 1, 6 do H.log_event("message", { text = "lost-" .. n }) H.flush_evfile() end
+	W.disk_full = nil
+	truthy(H.evlog.counts.events_write_failed, "the loss happened and was logged")
+	truthy(#H.evfile.lines < 2 * H.EVFILE_CHUNK, "the copy stayed bounded")
+	H.flush_evfile()
+	has(cache(W)["events-0000.txt"], "saved-1", "the record saved before the failure survives (FR3-1)")
+	local on_disk = 0
+	for name, text in pairs(cache(W)) do
+		if string.match(name, "^events%-%d+%.txt$") then
+			for _ in string.gmatch(text, "[^\n]+") do on_disk = on_disk + 1 end
+		end
+	end
+	eq(H.evfile.written, on_disk, "events_on_disk counts what is on disk (FR3-6)")
+end)
+
+test("a_trace_loss_keeps_the_saved_checkpoints_and_counts_true", function(W)
+	local H = boot(W)
+	H.TRACE_CHUNK = 3
+	W.mission_time = 10
+	frames(H, 1)
+	eq(H.trace.saved_n, 1, "one checkpoint on disk")
+	W.disk_full = true
+	for k = 11, 16 do W.mission_time = k frames(H, 1) end
+	W.disk_full = nil
+	truthy(H.evlog.counts.trace_write_failed, "the loss happened and was logged")
+	eq(json.decode(H.trace.lines[1]).k, 10, "the saved checkpoint is kept (FR3-1)")
+	W.mission_time = 17
+	frames(H, 1)
+	local on_disk = 0
+	for _ in string.gmatch(cache(W)["trace-0000.txt"], "[^\n]+") do on_disk = on_disk + 1 end
+	has(cache(W)["trace-0000.txt"], '"k":10', "and still in the file after recovery")
+	eq(call(W, H, 1, "trace_status").result.checkpoints, on_disk, "checkpoints = lines on disk (FR3-6)")
+end)
+
+test("a_dialog_hold_released_by_its_time_is_logged", function(W)
+	local H = boot(W)
+	W.mission_time = 5.2
+	send_held(W, 1, "sync", { dialog = true, t = 5, epoch = 0 })
+	frames(H, 1)
+	truthy(reply(W, 1), "released by its time")
+	eq(H.evlog.counts.hold_released_by_time, 1, "and logged, since its popup may be late (FR3-3)")
+end)
+
+test("an_advance_with_no_open_damage_reports_null", function(W)
+	local H = boot(W)
+	send(W, 1, "advance", { seconds = 60, pause_after = false })
+	frames(H, 1)
+	call(W, H, 2, "advance_cancel", { seq = 1 })
+	frames(H, 1)
+	eq(reply(W, 1).result.open_damage, nil, "null, the shape the events reply uses (FR3-7)")
+end)
+
 test("advance_stops_when_the_hull_falls_below_the_floor", function(W)
 	local H = boot(W)
 	send(W, 1, "advance", { seconds = 60, interrupts = { "player_hull_below:40" },

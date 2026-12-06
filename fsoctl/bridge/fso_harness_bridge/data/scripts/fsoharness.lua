@@ -106,8 +106,16 @@ local function write_atomic(name, text)
 	local tmp = name .. ".tmp"
 	local f = cf.openFile(tmp, "w", H.DIR)
 	if not (f and f:isValid()) then return false end
-	f:write(text)
+	-- A full disk does not fail the open, only the write: f:write counts the pieces it wrote (one
+	-- here) and f:flush is false when the data could not reach the disk; close reports nothing
+	-- (file.cpp). Without these checks a truncated file was renamed over the good one and the
+	-- write reported success (QA FR3-2).
+	local wrote = f:write(text) == 1 and f:flush()
 	f:close()
+	if not wrote then
+		cf.deleteFile(tmp, H.DIR)
+		return false
+	end
 	cf.renameFile(tmp, name, H.DIR)
 	if cf.fileExists(tmp, H.DIR) then
 		cf.deleteFile(name, H.DIR)
@@ -1602,6 +1610,9 @@ function H.held_now(hold, f, t, e)
 		if e and H.run_epoch < e then return true end
 		if H.in_dialog then return false end
 		local past = t and H.state_name() == "GS_STATE_GAME_PLAY" and (now_t() or 0) >= t
+		-- released by its time with no popup up: logged, since the popup it answered may simply
+		-- not have come yet in this run (QA FR3-3); replay lists it under released_late
+		if past then H.log_event("hold_released_by_time", { t = t }) end
 		return not past
 	end
 	if H.in_dialog or H.state_name() ~= "GS_STATE_GAME_PLAY" then return true end
@@ -1624,12 +1635,12 @@ H.watchers = {}                -- functions called with each new record (advance
 -- (more only while a write keeps failing), each rewritten whole about once per mission second,
 -- at each game state change and when it fills (append mode is unsafe), at most
 -- EVFILE_MAX_CHUNKS files (then copying stops; `summary` says so in events_on_disk_full).
--- The current chunk is rewritten whole each second, so its size is the cost per second (QA
--- CR-15/SL-14); but every file here is also stat'ed by the per-frame command listing (measured on
--- a 26.3 build: 0.025 ms with a few files, 0.95 ms with 2,440; QA FR2-3). 200 x 500 balances the
--- two at the same 100,000-record capacity.
-H.EVFILE_CHUNK = 200
-H.EVFILE_MAX_CHUNKS = 500
+-- Fewer, larger files: every file here is stat'ed by the per-frame command listing (0.025 ms with
+-- a few files, 0.95 ms with 2,440), while rewriting the current chunk once a second costs almost
+-- nothing at any of these sizes (a 60-line trace chunk: 0.063 ms, a 20-line one 0.056 ms); all
+-- measured on a 26.3 build (QA FR2-3, FR3-4). Smaller chunks were tried in QA and cost more.
+H.EVFILE_CHUNK = 500
+H.EVFILE_MAX_CHUNKS = 200
 H.evfile = { lines = {}, chunk = 0, base = 0, dirty = false, full = false, written = 0 }
 
 -- Append one record of `kind` with `fields`, stamped with its index i, gameplay frame f and
@@ -1916,12 +1927,10 @@ end
 -- JSON object per line, TRACE_CHUNK per file, each file rewritten whole (append mode is unsafe),
 -- at most TRACE_MAX_CHUNKS files (then tracing stops and says so in `trace_status`).
 H.TRACE_EVERY_SEC = 1.0
--- 20 per file: each second rewrites the current file whole, so over a file's life it writes
--- about chunk/2 times its size (30x at 60, 10x at 20; QA CR-15/SL-14), while each file adds to
--- the per-frame command listing's cost (see H.EVFILE_CHUNK; QA FR2-3). 720 files keep the same
--- four hours of checkpoints. observe.TRACE_FILES must match H.TRACE_MAX_CHUNKS.
-H.TRACE_CHUNK = 20
-H.TRACE_MAX_CHUNKS = 720
+-- 60 per file, 240 files (four hours of checkpoints): see H.EVFILE_CHUNK for why fewer, larger
+-- files. observe.TRACE_FILES must match H.TRACE_MAX_CHUNKS.
+H.TRACE_CHUNK = 60
+H.TRACE_MAX_CHUNKS = 240
 H.trace = { n = 0, lines = {}, chunk = 0, last_k = nil, last_epoch = nil, full = false, saved = false,
             last = nil }
 
@@ -1971,11 +1980,14 @@ local function trace_frame()
 	-- a full chunk is left behind only once it is on disk; a failed write is retried next second,
 	-- and at twice the chunk size the trace moves on anyway and says so (QA FR1-6)
 	if #T.lines >= 2 * H.TRACE_CHUNK and not T.saved then
-		-- dropped, and the same file number is written next, so the readers see no gap (FR2-4)
-		H.log_event("trace_write_failed", { chunk = T.chunk, checkpoints = #T.lines })
-		T.n, T.lines = T.n - #T.lines, {}
+		-- the unsaved lines are dropped and the same file number is written next, so the readers
+		-- see no gap (FR2-4); the lines its last good write holds are kept (FR3-1)
+		local kept = T.saved_n or 0
+		H.log_event("trace_write_failed", { chunk = T.chunk, checkpoints = #T.lines - kept })
+		T.n = T.n - (#T.lines - kept)
+		for n = #T.lines, kept + 1, -1 do T.lines[n] = nil end
 	end
-	if #T.lines >= H.TRACE_CHUNK and T.saved then T.lines, T.chunk = {}, T.chunk + 1 end
+	if #T.lines >= H.TRACE_CHUNK and T.saved then T.lines, T.chunk, T.saved_n = {}, T.chunk + 1, 0 end
 	if T.chunk >= H.TRACE_MAX_CHUNKS then
 		T.full = true
 		H.log_event("trace_full", { checkpoints = T.n })
@@ -1984,6 +1996,7 @@ local function trace_frame()
 	T.lines[#T.lines + 1] = json.encode(cp)
 	T.n = T.n + 1
 	T.saved = write_atomic(string.format("trace-%04d.txt", T.chunk), table.concat(T.lines, "\n") .. "\n")
+	if T.saved then T.saved_n = #T.lines end      -- lines of this chunk on disk
 end
 
 -- Write the current events chunk if records were added since the last write; start the next chunk
@@ -1999,8 +2012,12 @@ function H.flush_evfile()
 		-- bound (QA FR1-6): at twice its size those records are dropped and the same chunk number is
 		-- written next, so the files stay numbered without a gap for the readers (QA FR2-4)
 		if #E.lines < 2 * H.EVFILE_CHUNK then return end
-		local lost = #E.lines
-		E.lines, E.dirty = {}, false
+		-- keep the records this chunk already has on disk (its last good write), drop the rest
+		-- (QA FR3-1: dropping them all let the next write erase what was saved)
+		local kept = E.written - E.base
+		local lost = #E.lines - kept
+		for n = #E.lines, kept + 1, -1 do E.lines[n] = nil end
+		E.dirty = false
 		H.log_event("events_write_failed", { chunk = E.chunk, records = lost })
 		return
 	end
@@ -2418,6 +2435,8 @@ local function advance_new(args, seq, seconds, cond)
 end
 
 local function advance_finish(A)
+	local od = H.open_damage()
+	A.open_damage = #od > 0 and od or json.null   -- the same shape the events reply uses
 	H.watchers[A] = nil
 	H.advancing = nil
 	local digest = H.read_events(A.start_cursor, 30)
@@ -2436,7 +2455,7 @@ local function advance_finish(A)
 		interrupt = A.hit or json.null, player = player_brief(),
 		event_counts = setmetatable(counts, { __jsontype = "object" }),
 		events = digest.events, events_truncated = digest.next < H.evlog.next,
-		damage_carried_in = A.carried, open_damage = H.open_damage(),
+		damage_carried_in = A.carried, open_damage = A.open_damage,
 		cursor = H.evlog.next })
 end
 

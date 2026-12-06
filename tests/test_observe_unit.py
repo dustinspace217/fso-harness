@@ -161,7 +161,10 @@ def obs(tmp_runtime, monkeypatch):
     """A running game session whose bridge calls are recorded and answered from `answers`
     (an exception in the list is raised instead)."""
     s = _s()
-    monkeypatch.setattr(game.launcher, "require_running", lambda sid: s)
+    def require_running(sid):
+        assert sid == s.id, f"called with session {sid!r}"   # kills id-dropping mutants
+        return s
+    monkeypatch.setattr(game.launcher, "require_running", require_running)
     monkeypatch.setattr(game.launcher, "alive", lambda sess: True)
     sent, answers, reaped = [], [], []
 
@@ -352,6 +355,7 @@ def test_first_divergence_aligns_by_run_and_second():
     c = [_cp(1, "x", {}, epoch=0), _cp(1, "y2", {"A": "1", "B": "1"}, epoch=1)]
     first = observe.first_divergence(a, c)["first"]
     assert (first["epoch"], first["only_in_b"]) == (1, ["B"])
+    assert first["goals_or_mission_differ"] is False          # a ship more is not a goal change
     d = [_cp(1, "x", {}, epoch=0, mission="other.fs2")]
     assert observe.first_divergence(a, d)["first"]["goals_or_mission_differ"] is True
 
@@ -376,6 +380,7 @@ def test_diverge_says_when_runs_without_a_fixed_step_cannot_be_compared_exactly(
     r = observe.diverge(a.id, b.id)
     assert r["comparable"] is False and "fixed_dt" in r["comparable_note"]
     assert r["first"]["sample_skew_sec"] == 0.026
+    assert (r["first"]["epoch"], r["first"]["second"]) == (0, 2)
     fixed = {"extra_args": ["-headless", "-fixed_dt", "0.016"]}
     c, d = _s(**fixed), _s(**fixed)
     _trace(c, [[_cp(2, "x", {"A": "1"})]])
@@ -384,6 +389,14 @@ def test_diverge_says_when_runs_without_a_fixed_step_cannot_be_compared_exactly(
         "flags": {"-headless": True, "-fixed_dt": True, "-seed": True}, "hooks": []})
     r2 = observe.diverge(c.id, d.id)
     assert r2["comparable"] is True and "comparable_note" not in r2
+    # the same step written differently is the same step; a different step is not (FR3-5)
+    e = _s(extra_args=["-headless", "-fixed_dt", "0.0160"])
+    _trace(e, [[_cp(2, "y", {"A": "2"})]])
+    assert observe.diverge(c.id, e.id)["comparable"] is True
+    f = _s(extra_args=["-headless", "-fixed_dt", "0.02"])
+    _trace(f, [[_cp(2, "y", {"A": "2"})]])
+    r3 = observe.diverge(c.id, f.id)
+    assert r3["comparable"] is False and "not the same one" in r3["comparable_note"]
 
 
 @pytest.mark.symlinks
@@ -507,3 +520,39 @@ def test_a_damage_wait_sends_its_filters_to_the_bridge(obs):
     answers.append({"met": True, "detail": {}, "frame": 1, "t": 1.0})
     game.wait_for(s.id, "damage", "target=Alpha 1,lethal=1", timeout=5)
     assert sent[0][0] == "wait" and sent[0][1]["value"] == {"target": "Alpha 1", "lethal": True}
+
+
+def test_events_from_files_reports_the_oldest_record_and_skips_malformed_ones(tmp_runtime,
+                                                                               monkeypatch):
+    # QA MU-2 (re-run): `first` and the skip of a record with no integer index were unpinned
+    s = _s()
+    good = [{"i": n, "k": "message"} for n in (5, 6, 7)]
+    _channel_file(s, "events-0000.txt", json.dumps({"i": "x", "k": "bad"}) + "\n"
+                  + json.dumps({"i": True, "k": "bad"}) + "\n"
+                  + "".join(json.dumps(r) + "\n" for r in good))
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    r = observe.events(s.id, 0, 50)
+    assert [e["i"] for e in r["events"]] == [5, 6, 7] and r["first"] == 5 and r["next"] == 8
+
+
+def test_a_refused_bridge_wait_is_raised_not_turned_into_polling(obs):
+    # QA MU-40: only "unknown command wait" (an older bridge) falls back to polling
+    s, sent, answers, _ = obs
+    answers.append(HarnessError(EXIT_REFUSED, "no event named Nope", "list events"))
+    with pytest.raises(HarnessError) as e:
+        game.wait_for(s.id, "event_true", "Nope", timeout=5)
+    assert e.value.code == EXIT_REFUSED and "Nope" in e.value.message
+    assert [c[0] for c in sent] == ["wait"]                 # no check polls after the refusal
+
+
+def test_replay_lists_the_holds_the_bridge_released_off_their_moment(monkeypatch):
+    # QA MU-37: the kinds asked for and the fields kept
+    asked = []
+
+    def events(sid, since, limit, kinds):
+        asked.append((sid, since, kinds))
+        return {"events": [{"i": 4, "k": "hold_expired", "seq": 9, "t": 3.0, "f": 7}]}
+    monkeypatch.setattr(observe, "events", events)
+    got = record._released_late("s1")
+    assert asked == [("s1", 0, ["hold_released_late", "hold_expired", "hold_released_by_time"])]
+    assert got == [{"k": "hold_expired", "seq": 9, "epoch": None, "run_epoch": None, "t": 3.0}]

@@ -233,10 +233,14 @@ def test_renderer_compare_warns_when_the_displays_differ(tmp_runtime, monkeypatc
     assert r["displays"] == ["xvfb", "weston"] and set(r["snapshots"]) == {"t"}
 
 
-def test_compare_gives_both_builds_one_seed_and_reports_the_trace(fake_runs):
+def test_compare_gives_both_builds_one_seed_and_reports_the_trace(fake_runs, monkeypatch):
     # QA TA-9: dropping shared_seed from compare() passed the unit tier
+    traced = []
+    monkeypatch.setattr(compare.observe, "trace_diff_or_error",
+                        lambda a, b: traced.append((a, b)) or {"diverged": False})
     fake_runs({"t": _state()}, {"t": _state()})
     r = _compare()
     a, b = fake_runs.launches
     assert isinstance(a.get("seed"), int) and a["seed"] >= 1 and a["seed"] == b["seed"]
-    assert "trace" in r
+    assert r["trace"] == {"diverged": False} and traced == [("sa000000", traced[0][1])]
+    assert traced[0][1] not in (None, "sa000000")             # the second run's id, not dropped
