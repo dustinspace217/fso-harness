@@ -32,9 +32,10 @@ Nothing is fetched or merged while a harness session runs: the code under a runn
 not change, and the bridge in the game folder is replaced at the next launch. Sessions are asked
 about twice, before anything and again right before the merge. LIMITS (README "Updating"): a
 launch that is still starting has no session yet and is not seen, neither is an idle MCP server,
-and on Windows only sessions of the same login and runtime folder are. git does not refuse a
-fast-forward in the middle of a rebase or a bisect (probed 2026-12-06: the commit moves under
-them), and this verb does not look for one.
+and on Windows only sessions of the same login and runtime folder are.
+
+A rebase or a bisect of the clone in progress is refused by this verb, because git does not
+refuse it: it fast-forwards under them (probed 2026-12-06).
 """
 import argparse
 import os
@@ -192,6 +193,7 @@ def _preflight(yes: bool) -> str:
         raise HarnessError(EXIT_USAGE, "git was not found on PATH",
                            "install git, then run `fsoctl update` again")
     _refuse_unless_clone_top(git)
+    _refuse_during_rebase_or_bisect(git)
     _refuse_while_sessions_run()
     return git
 
@@ -224,6 +226,41 @@ def _refuse_unless_clone_top(git: str) -> None:
                            "a ZIP download or an installed copy)")
 
 
+# What git keeps in its own folder while a rebase or a bisect is in progress (its status message
+# is built from the same names), and what to call each.
+_IN_PROGRESS = (("rebase-merge", "a rebase"), ("rebase-apply", "a rebase"),
+                ("BISECT_LOG", "a bisect"))
+
+
+def _refuse_during_rebase_or_bisect(git: str) -> None:
+    """Refuse (EXIT_REFUSED) while a rebase or a bisect of this clone is in progress.
+
+    WHY this verb looks, when it leaves local edits and a detached HEAD to git: git refuses
+    those when work would be lost, but it fast-forwards in the middle of a rebase or a bisect
+    with exit code 0 (probed 2026-12-06). The commit then moves out from under the operation,
+    and its later `bisect reset` or `rebase --abort` goes back to the old commit: an update
+    reported as done is undone without a word (owner, 2026-12-06, on refusing it: "Do it if
+    it's what is best"). WHY ask git where the files are: a linked worktree keeps its own
+    elsewhere (probed: a bisect in one worktree does not show in another). When git cannot say,
+    nothing is refused here: the clone test before this has shown git reads the folder, and
+    every later step still carries git's own words.
+    """
+    asked = _git(git, "rev-parse", *(arg for name, _ in _IN_PROGRESS
+                                     for arg in ("--git-path", name)))
+    places = asked.stdout.splitlines()
+    if asked.returncode != 0 or len(places) != len(_IN_PROGRESS):
+        return
+    # a path git prints is relative to the clone's top folder or absolute; join handles both
+    busy = sorted({what for (_, what), place in zip(_IN_PROGRESS, places, strict=True)
+                   if os.path.exists(os.path.join(REPO, place))})
+    if busy:
+        raise HarnessError(EXIT_REFUSED, f"{' and '.join(busy)} of this clone is in progress; "
+                           "your files and branch were left as they are",
+                           f"finish or abort it (`git status` in {REPO} says how), then run "
+                           "`fsoctl update` again. git would have moved the commit out from "
+                           "under it")
+
+
 def _head(git: str) -> str | None:
     """Return the clone's current commit id, or None when git cannot say."""
     done = _git(git, "rev-parse", "HEAD")
@@ -245,6 +282,7 @@ def _fast_forward(git: str, newest: str) -> None:
         raise HarnessError(EXIT_FAILED, f"git could not fetch release v{newest}: {_said(fetched)}",
                            'nothing was changed. Check the network, or see README "Updating"')
     _refuse_while_sessions_run()      # asked again: the fetch took a while
+    _refuse_during_rebase_or_bisect(git)
     merged = _git(git, *_MERGE, _RELEASE_REF)
     if merged.returncode != 0:
         raise HarnessError(EXIT_FAILED, "git could not fast-forward this clone to release "

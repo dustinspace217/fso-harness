@@ -31,8 +31,9 @@ _IDENTITY = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
 
 
-def git(folder: Path, *args: str) -> str:
-    """Run git in `folder` for a test's own setup and checks; returns its output."""
+def git(folder: Path, *args: str, expect: int = 0) -> str:
+    """Run git in `folder` for a test's own setup and checks; returns its output. `expect` is the
+    exit code the step must end with."""
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("GIT_") or k == "GIT_CONFIG_GLOBAL"} | _IDENTITY
     # signing off: a contributor's commit.gpgsign would make every commit here call gpg. The
@@ -41,7 +42,7 @@ def git(folder: Path, *args: str) -> str:
                            "-c", "tag.gpgsign=false", *args], env=env, stdin=subprocess.DEVNULL,
                           capture_output=True, encoding="utf-8", errors="replace", timeout=60,
                           check=False)
-    assert done.returncode == 0, (args, done.stdout, done.stderr)
+    assert done.returncode == expect, (args, done.stdout, done.stderr)
     return done.stdout.strip()
 
 
@@ -349,6 +350,72 @@ def test_a_shallow_clone_is_updated(world, tmp_path, monkeypatch):
     world.release("0.3.0")
     monkeypatch.setattr(selfupdate, "REPO", shallow)
     assert world.run("--yes")["updated"] is True and words(shallow / "f.txt") == ["two"]
+
+
+def _start(operation: str, folder: Path) -> None:
+    """Leave `folder` in the middle of a bisect, or of a rebase stopped by a failing step."""
+    if operation == "bisect":
+        git(folder, "bisect", "start")
+        git(folder, "bisect", "bad")
+        git(folder, "bisect", "good", "HEAD~1")
+    else:
+        git(folder, "rebase", "--exec", "false", "HEAD~1", expect=1)
+
+
+@pytest.mark.parametrize("operation", ["rebase", "bisect"])
+@pytest.mark.parametrize("where", ["clone", "worktree"])
+def test_a_rebase_or_bisect_in_progress_stops_it_before_anything_is_asked(world, tmp_path,
+                                                                         monkeypatch, operation,
+                                                                         where):
+    # git itself would fast-forward under either and exit 0
+    world.release("0.3.0")
+    folder = world.clone
+    if where == "worktree":             # a worktree keeps this state in a folder of its own
+        folder = tmp_path / "tree"
+        git(world.clone, "worktree", "add", "-q", "--detach", str(folder))
+        monkeypatch.setattr(selfupdate, "REPO", folder)
+    _start(operation, folder)
+    before = git(folder, "rev-parse", "HEAD")
+    with pytest.raises(HarnessError) as e:
+        world.run("--yes")
+    assert e.value.code == EXIT_REFUSED and f"a {operation} of this clone" in e.value.message
+    assert "git status" in e.value.hint and world.asked == []
+    assert git(folder, "rev-parse", "HEAD") == before
+    assert "refs/fso-harness" not in git(world.clone, "for-each-ref")      # nothing was fetched
+
+
+def test_a_bisect_in_another_worktree_does_not_stop_this_one(world, tmp_path):
+    world.release("0.3.0")
+    other = tmp_path / "other-tree"
+    git(world.clone, "worktree", "add", "-q", "--detach", str(other))
+    _start("bisect", other)
+    assert world.run("--yes")["updated"] is True and words(world.clone / "f.txt") == ["two"]
+
+
+def test_a_bisect_that_starts_during_the_fetch_stops_the_merge(world):
+    world.release("0.3.0")
+
+    def start_one():
+        _start("bisect", world.clone)
+        return []
+    world.sessions = [[], start_one]        # runs where sessions are asked about again
+    before = world.head()
+    with pytest.raises(HarnessError) as e:
+        world.run("--yes")
+    assert e.value.code == EXIT_REFUSED and "a bisect of this clone" in e.value.message
+    assert world.head() == before and world.asked == [1]
+
+
+def test_a_git_that_cannot_say_where_its_state_is_refuses_nothing_here(world, monkeypatch):
+    world.release("0.3.0")
+    real = selfupdate._git
+
+    def no_git_path(git_path, *a, **k):
+        if "--git-path" in a:
+            return subprocess.CompletedProcess(a, 129, "", "usage")
+        return real(git_path, *a, **k)
+    monkeypatch.setattr(selfupdate, "_git", no_git_path)
+    assert world.run("--yes")["updated"] is True
 
 
 def test_a_detached_head_is_moved_to_the_release(world):
