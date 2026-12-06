@@ -186,6 +186,7 @@ def test_runs_on_different_displays_are_not_identical():
 
 def test_compare_runs_default_to_xvfb(monkeypatch):
     seen = []
+    monkeypatch.setattr(compare.platform, "NAME", "linux")       # the pin is Linux-only
     monkeypatch.setattr(compare.launcher, "launch",
                         lambda req: seen.append(req.display) or {"id": "s1", "renderer": "opengl",
                                                                  "display_server": "xvfb"})
