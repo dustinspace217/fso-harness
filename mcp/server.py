@@ -61,33 +61,34 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # characters, so the first lines carry the most). Its job is the one thing agents miss most: a
 # mission can be tested by script, not by flying it (QA follow-up, Dustin 2026-10-12).
 INSTRUCTIONS = """\
-fso-harness drives the FreeSpace Open engine and the qtFRED mission editor headlessly for you:
+fso-harness drives the FreeSpace Open engine and the qtFRED mission editor headlessly:
 build an engine change, launch a mission, read and change game state, wait for events, compare
 builds or renderers, validate a mod, read a crash, edit a mission.
 
-The fast way to test a mission or a change is by SCRIPT, not by flying: launch with
+Fastest: test a mission or a change by SCRIPT, not by flying: launch with
 allow_eval=true and every skip_* flag, wait_for state GS_STATE_GAME_PLAY, autopilot on, time
 compression up, then use sexp (eval to ask, run to make anything happen that a mission event
-could) and lua (the build's own API, see api_docs) while wait_for pins goals, events and ship
-deaths. Prompts: /fso-harness:playtest_mission, test_engine_change, check_mod, compare_builds,
-read_crash, reproduce_multiplayer_bug. Recipes in docs/AGENT-GUIDE.md. Multiplayer: match_create,
-then launch with match + role (standalone|host|client).
+could) and lua (the build's API: api_docs) while wait_for pins goals, events and ship
+deaths. Watch: advance (run N s, pause, report), sitrep, events, summary. Launches take a
+seed; replay and diverge compare runs. Recipes: tool guide (guide watch) or
+/fso-harness:playtest_mission, test_engine_change, check_mod, compare_builds, read_crash,
+reproduce_multiplayer_bug. Multiplayer: match_create, then launch with match + role
+(standalone|host|client).
 
 Rules the tools enforce: lua, post_event and Lua-running sexps need allow_eval (audited); event
 and ship names must exist and may not contain " ! ( ); sexps are capped below 8000 bytes;
 qtFRED only edits a copy of a mission; write mods into a scratch_mod, never the game folder.
 Every call returns JSON; on failure read message and hint. Exit codes: 5 timeout (the message
-says whether the command ran), 6 engine gone (crash_report), 7 refused, 8 Lua error, 9 the work
+says if it ran), 6 engine gone (crash_report), 7 refused, 8 Lua error, 9 the work
 failed. Always stop sessions you started.
 
-Lua that cannot crash the engine (a bad name or argument aborts it; pcall does NOT catch that):
-the lua tool refuses unknown library functions (ba.x, mn.x...) and colon calls on the no-self
-control_info functions (call ci.useButtonControl(-1, "X") with a dot) when api_docs is cached
-for the build (reply field lua_check). It cannot see handle types:
+Lua can crash the engine (a bad name or argument aborts it; pcall does NOT catch that):
+the lua tool refuses unknown library functions (ba.x...) and colon calls on the no-self
+control_info functions (use a dot: ci.useButtonControl(-1, "X")) when api_docs is cached
+(reply field lua_check). It cannot see handle types:
 compare handles with getSignature(), read ship-only fields only after getBreedName() == "Ship"
 (a Target or HomingObject can be a missile), and check handle methods in api_docs scripting.lua.
-Flying the player from Lua: docs/AGENT-GUIDE.md "Fly a mission" (keep time compression at 100
-while a controller flies)."""
+Flying from Lua: guide fly (time compression 100 while a controller flies)."""
 
 mcp = MCPServer("fso-harness", instructions=INSTRUCTIONS)
 
@@ -206,6 +207,7 @@ def _pos(*values) -> list[str]:
 GUIDE = REPO / "docs" / "AGENT-GUIDE.md"
 PROMPTS = {
     "playtest_mission": "Playtest a mission with scripts",
+    "watch_mission": "Watch a mission as it happens, and repeat a run",
     "test_engine_change": "Test an engine code change",
     "check_mod": "Write and check a mission or a table in a scratch mod",
     "compare_builds": "Compare a branch with master",

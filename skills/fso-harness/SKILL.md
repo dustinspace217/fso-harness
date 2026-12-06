@@ -27,10 +27,16 @@ A mission or an engine change is tested fastest from outside the cockpit:
 `replay` repeats a session's actions on another build; `compare` runs a scenario file on two
 builds side by side; `renderer_compare` on OpenGL and Vulkan.
 
+To watch a mission as it runs: `advance` runs it for N seconds (or until a condition), pauses
+and reports what happened; `sitrep` is one compact picture; `events` reads the log from a
+cursor; `summary` gives the run's totals. A launch takes a seed, so `replay` can rerun it and
+`diverge` names the first second two runs part.
+
 ## Other recipes
 
-In the MCP server they are commands: `/fso-harness:test_engine_change`, `check_mod`,
-`compare_builds`, `read_crash`, `reproduce_multiplayer_bug`. The full text is
+In the MCP server they are commands: `/fso-harness:playtest_mission`, `watch_mission`,
+`test_engine_change`, `check_mod`, `compare_builds`, `read_crash`, `reproduce_multiplayer_bug`,
+`fly_mission`; the `guide` tool returns the same text to an agent (`guide watch`). The full text is
 `docs/AGENT-GUIDE.md` in the harness repo. Multiplayer: `match_create`, then `launch` with
 `match` and `role` (`standalone`, `host`, `client`) into that private network, which nothing on
 the LAN or the internet can reach; `match_remove` ends it.
