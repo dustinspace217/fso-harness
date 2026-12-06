@@ -15,9 +15,12 @@ import sys
 import threading
 from collections.abc import Callable
 
+from . import update
 from .errors import EXIT_ENGINE, EXIT_FAILED, EXIT_OK, EXIT_USAGE, HarnessError
 
-VERSION = "0.1.0"
+# Kept equal to pyproject.toml's version by tests/test_cli.py. A release is: bump both, tag
+# vX.Y.Z, publish a GitHub release (README "Releasing"); update.py compares against that tag.
+VERSION = "0.2.0"
 VERBS: dict[str, tuple[str, Callable, Callable]] = {}
 # Modules that register verbs, imported once by main(). A new verb module goes in this list.
 _VERB_MODULES = ("launcher", "xinput", "logs", "game", "record", "build", "scratch", "vp", "fred",
@@ -35,8 +38,13 @@ def register(name: str, help_text: str, configure: Callable[[argparse.ArgumentPa
 
 @register("version", "print the harness version", lambda p: None)
 def _version(args: argparse.Namespace) -> dict:
-    """Return the harness version."""
-    return {"version": VERSION}
+    """Return the harness version, and the newer release when one exists (update.latest: it
+    asks GitHub at most once a day and never fails this verb)."""
+    out = {"version": VERSION}
+    newest = update.latest(VERSION)
+    if newest:
+        out.update(latest=newest, update=update.text(VERSION, newest))
+    return out
 
 
 def _load_verb_modules() -> None:

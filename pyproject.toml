@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fso-harness"
-version = "0.1.0"
+version = "0.2.0"
 description = "Headless automation harness for FreeSpace Open, built for AI agents"
 requires-python = ">=3.12"
 license = {text = "Unlicense"}

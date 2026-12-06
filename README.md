@@ -116,6 +116,32 @@ bash mcp/register.sh             # registers it with Claude Code at user scope (
   from files (Claude Code: copy the folder to `~/.claude/skills/`; Codex and others read the same
   format).
 
+## Updating
+
+`fsoctl version`, and at most one launch a day, say when a newer release exists ("fso-harness
+X.Y.Z is available"). Nothing installs itself. To update a clone:
+
+```
+git -C /path/to/fso-harness pull --ff-only
+bash mcp/setup.sh                # Windows: mcp\setup.ps1. Needed when the release notes say the
+                                 # MCP server's pinned package changed; harmless otherwise.
+```
+
+Stop harness sessions first: the bridge in the game folder is replaced at the next launch, and
+that is refused while a session runs. If you installed a copy with `uv tool install .`, run it
+again from the updated clone. Restart Claude Code sessions so they load the new server.
+
+What the check does: at most once every 24 hours, one HTTPS request to
+`api.github.com/repos/dustinspace217/fso-harness/releases/latest`. It carries no credentials and
+nothing about you, your machine or your sessions (GitHub sees the request's address, as with any
+web request). The answer is kept in the harness's state folder (`update-check.json`); a failed
+check is silent and is not retried for a day. `FSO_HARNESS_NO_UPDATE_CHECK=1` turns it off. An
+agent sees the notice in a launch reply's `warnings`; no tool lets it update the harness.
+
+Releasing (maintainer): bump `VERSION` in `fsoctl/cli.py` and `version` in `pyproject.toml` (a
+test keeps them equal), merge, tag `vX.Y.Z` on `main` and publish a GitHub release for the tag.
+The notice compares against the latest release's tag.
+
 ## Windows
 
 Game sessions run on Windows 10 and 11. What follows was measured on Windows 11 in a virtual

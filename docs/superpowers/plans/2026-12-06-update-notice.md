@@ -1,10 +1,10 @@
 # Update notice and `fsoctl update` (2026-12-06)
 
 ## Status (updated 2026-12-06)
-Phase: 1 of 1 (design written; scope audit before code)
-Done: prior-art check, design
-Next: Architect scope audit, then build, QA (ELEVATED: fsoctl's first network request), PR
-Blocked: nothing
+Phase: 1 of 1 (parts 1 and 2 built; part 3 held as a Proposal to Dustin)
+Done: prior-art check, design, Architect scope audit (FLAG-TO-USER), the version tie, fsoctl/update.py, the notice in `fsoctl version` and in launch warnings, docs, unit tests (2161 passed)
+Next: QA (ELEVATED: fsoctl's first network request), PR; first release tag v0.2.0 after the merge
+Blocked: part 3 (`fsoctl update`) waits for Dustin's answer
 
 ## Goal (quoted)
 Dustin, 2026-12-06: "What would it take to add an auto-update function for other folks who download
@@ -75,4 +75,16 @@ Architect scope audit before code. Then full QA, ELEVATED tier: code-reviewer, t
 security-auditor (network code), mutation pass on fsoctl/update.py.
 
 ## Deviations
-(none yet)
+- **Part 3 not built, held as a Proposal (scope-change, 2026-12-06).** The Architect scope audit
+  returned FLAG-TO-USER: parts 1 and 2 cover "Notification, not silent update"; none of what part 3
+  adds has a reported gap (git's own fast-forward already refuses to overwrite local edits, the
+  bridge refresh already refuses while a session runs, every clone tracks main), and it trips three
+  scope alarms (Windows git through the platform layer, code that first runs for real on other
+  people's machines, a list of protective refusals). Dustin approved part 3 as part of the idea, so
+  dropping it is his call: asked as a Proposal; until he answers the plan's part 3 stands unbuilt.
+  Effect on function: the notice points at README "Updating" (two commands) instead of
+  `fsoctl update`.
+- **The launch notice shows once per check, not on every launch (other; from the audit).** A
+  launch's warnings carry real alarms. `fsoctl version` shows it every time.
+- **The notice is fetched outside launch's error handling, behind a blanket guard (other; from the
+  audit).** A bug in an optional notice must not cost the caller a session's id.

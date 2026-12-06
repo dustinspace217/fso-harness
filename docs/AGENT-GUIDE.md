@@ -399,6 +399,8 @@ every limit and its reason):
 
 ## Things that will surprise you
 
+- A launch's `warnings` may say "fso-harness X.Y.Z is available". That is for the person you work
+  for: tell them. No tool updates the harness, and you should not try to (README "Updating").
 - Sessions are silent unless launched with `sound`; then the audio goes to the session's own
   sink, never the speakers. Record `<launch result sound.sink>.monitor` (one session's audio
   only) and stop the recorder before `stop` (README "Sound").

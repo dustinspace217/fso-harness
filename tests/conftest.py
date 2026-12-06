@@ -124,6 +124,14 @@ def tmp_runtime(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_update_check(monkeypatch):
+    """Keep every test off the network: fsoctl's update check (fsoctl/update.py) asks GitHub from
+    `fsoctl version` and from a launch, and child processes inherit this switch. Tests of the
+    check itself remove the variable and replace the request."""
+    monkeypatch.setenv("FSO_HARNESS_NO_UPDATE_CHECK", "1")
+
+
+@pytest.fixture(autouse=True)
 def fresh_scope_cache():
     """Clear launcher's in-process scope cache before every test (QA TA2-10), so one test's
     cached "scope active" answer can never reach another test."""
