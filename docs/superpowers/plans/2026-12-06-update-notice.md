@@ -1,10 +1,10 @@
 # Update notice and `fsoctl update` (2026-12-06)
 
 ## Status (updated 2026-12-06)
-Phase: 1 of 1 (parts 1 and 2 built and through their first review; part 3 held as a Proposal to Dustin)
+Phase: 1 of 2 (parts 1 and 2, the notice, through review; part 3, `fsoctl update`, is phase 2: Dustin "Build it")
 Done: design, scope audit, the notice, Phase A of QA (code review, tests, security) and the fix round answering it (unit tier 2184 passed)
-Next: cross-examination, the whole-PR read, PR; first release tag v0.2.0 after the merge
-Blocked: part 3 (`fsoctl update`) waits for Dustin's answer
+Next: the whole-PR read, PR and merge of the notice; then part 3 (design seat, build, review, PR); release v0.2.0 after both
+Blocked: nothing
 
 ## Goal (quoted)
 Dustin, 2026-12-06: "What would it take to add an auto-update function for other folks who download
@@ -75,7 +75,10 @@ Architect scope audit before code. Then full QA, ELEVATED tier: code-reviewer, t
 security-auditor (network code), mutation pass on fsoctl/update.py.
 
 ## Deviations
-- **Part 3 not built, held as a Proposal (scope-change, 2026-12-06).** The Architect scope audit
+- **Part 3 will be built, as a second PR (Dustin, 2026-12-06, to the Proposal to leave it out:
+  "Build it").** The notice (parts 1 and 2) merges first; `fsoctl update` follows with a design
+  seat before code and its own review; the first release, v0.2.0, is cut after both.
+- **Part 3 was first held as a Proposal (scope-change, 2026-12-06; superseded by the line above).** The Architect scope audit
   returned FLAG-TO-USER: parts 1 and 2 cover "Notification, not silent update"; none of what part 3
   adds has a reported gap (git's own fast-forward already refuses to overwrite local edits, the
   bridge refresh already refuses while a session runs, every clone tracks main), and it trips three
@@ -89,7 +92,7 @@ security-auditor (network code), mutation pass on fsoctl/update.py.
 - **The check moved out of launch() into the `fsoctl launch` verb (behavioral-change; QA Phase A,
   three seats).** As first built it ran inside launcher.launch after the session was ready: a
   Ctrl-C or stop request during the network wait left the engine running with no reply, and the
-  six verbs that launch internally (validate, compare, renderer_compare, frame_stats, api_docs,
+  verbs that launch internally (validate, compare, renderer_compare, frame_stats, api_docs,
   fred_open, replay) asked GitHub and used up the day's notice in replies nobody reads. Now the
   verb asks before a session exists and records "shown" after the reply is built (file work only).
 - **The attempt is recorded before GitHub is asked (behavioral-change; mutation pass and QA).**
@@ -106,3 +109,12 @@ security-auditor (network code), mutation pass on fsoctl/update.py.
   does not pass the shell's environment to the server, so mcp/register.sh and register.ps1 store
   FSO_HARNESS_NO_UPDATE_CHECK when it is set.
 - **The notice says who acts (other; security seat):** "An agent reports this and does not update."
+- **Left alone, with the reason (QA of the notice).** Two commands started in the same instant can
+  both ask (no lock; one extra request). A withdrawn release stays announced until a newer one
+  exists (GitHub's "no release" answer cannot be told from a failed check, and a failed check
+  keeps what is known). A link that always needs more than 4 s never hears of a release through
+  the notice. The Windows busy-file retry the session records use is not used for the cache (a
+  lost write is one more request or one missing notice). `_load`/`_save` repeat features.py's
+  cache helpers; the regular-file check and the bool guard in `_fresh` are more than the goal
+  strictly needs and stay because they are tested and inert. register.ps1's stored list has no
+  test (as before this change).

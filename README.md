@@ -118,7 +118,7 @@ bash mcp/register.sh             # registers it with Claude Code at user scope (
 
 ## Updating
 
-`fsoctl version`, and at most one `fsoctl launch` a day, say when a newer release exists
+`fsoctl version`, and about one `fsoctl launch` a day, say when a newer release exists
 ("fso-harness X.Y.Z is available"). Nothing installs itself, and no tool lets an agent update the
 harness: updating is yours to do. In a clone:
 
@@ -136,15 +136,18 @@ again from the updated clone. Restart Claude Code sessions so they load the new 
 What the check does: at most once every 24 hours, one HTTPS request to
 `api.github.com/repos/dustinspace217/fso-harness/releases/latest`. It carries no credentials and
 nothing about you, your machine or your sessions. GitHub sees the request's address and time, as
-with any web request, and it goes through a proxy if your system or environment sets one. The
+with any web request, and it goes through a proxy when the usual proxy variables name one (on
+Windows and macOS also the system's proxy setting). The
 attempt is written to the harness's state folder (`update-check.json`) before the request is made;
 when it cannot be written, nothing is asked. A check waits 4 seconds at the very most, a failed
-one is silent and is not repeated for a day. Only `fsoctl version` and `fsoctl launch` check; the
+one is silent and is not repeated for a day (so a link that always needs longer never hears of a
+release; `fsoctl version` on another day, or the releases page, will). Two commands started in the
+same instant can both ask, and launches that overlap can each show the notice. Only `fsoctl version` and `fsoctl launch` check; the
 verbs that launch for their own purposes (validate, compare, replay ...) do not.
 
 To turn it off, set `FSO_HARNESS_NO_UPDATE_CHECK` (to anything) and, for agent-driven sessions,
-run `mcp/register.sh` again with it set: Claude Code does not pass your shell's environment to the
-server, so the registration has to carry it.
+run `mcp/register.sh` (Windows: `mcp\register.ps1`) again with it set: the server gets Claude
+Code's environment, not that of the shell you type in, so the registration has to carry it.
 
 Releasing (maintainer): bump `VERSION` in `fsoctl/cli.py` and `version` in `pyproject.toml` (a
 test keeps them equal), merge, tag `vX.Y.Z` on `main` and publish a GitHub release for the tag.

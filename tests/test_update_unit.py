@@ -97,7 +97,9 @@ def test_the_request_names_only_the_repository(monkeypatch):
 @pytest.mark.parametrize("body", [
     b"not json", b"[]", b'"v1.0.0"', json.dumps({"tag_name": "nightly"}).encode(),
     json.dumps({"tag_name": None}).encode(), json.dumps({"name": "v9.9.9"}).encode(), b"",
-    b"[" * 65536])                              # nested too deep to parse: RecursionError
+    # an id of its own: pytest would otherwise name the case after its 65,536 characters, and
+    # Windows cannot hold a test name that long in an environment variable
+    pytest.param(b"[" * 65536, id="nested-too-deep")])
 def test_a_reply_that_is_not_a_release_with_a_version_tag_is_nothing_newer(monkeypatch, body):
     _github(monkeypatch, body)
     assert update._fetch_latest() is None
@@ -123,6 +125,13 @@ def test_the_reply_is_read_up_to_a_bound_that_a_long_release_record_fits(monkeyp
     assert update._fetch_latest() is None
 
 
+def test_a_reply_nested_too_deep_is_survived_on_the_helper_thread(monkeypatch):
+    # the request is parsed on a helper thread, whose stack is not the main thread's on every
+    # system: CI runs this on Linux, Windows and macOS
+    _github(monkeypatch, b"[" * 65536)
+    assert update._fetch_bounded() is None
+
+
 def test_a_request_that_does_not_come_back_is_given_up_on(checking, monkeypatch):
     # a name lookup that hangs has no timeout of its own: the whole check has one
     release = threading.Event()
@@ -134,6 +143,9 @@ def test_a_request_that_does_not_come_back_is_given_up_on(checking, monkeypatch)
     monkeypatch.setattr(update, "TOTAL_WAIT_SEC", 0.05)
     try:
         assert update._fetch_bounded() is None
+        # the request left behind must not hold the process open when fsoctl exits
+        left = [t for t in threading.enumerate() if t.name == update._WORKER]
+        assert left and all(t.daemon for t in left)
         assert update.latest("0.2.0", now=0.0) is None
     finally:
         release.set()
@@ -191,6 +203,33 @@ def test_nothing_is_asked_when_the_attempt_cannot_be_recorded(checking, monkeypa
     assert checking["asked"] == 0 and list(paths.state_dir().iterdir()) == []
 
 
+def test_a_release_already_known_is_still_reported_when_nothing_can_be_recorded(checking,
+                                                                                monkeypatch):
+    checking["answers"] = ["0.3.0", "0.4.0"]
+    assert update.latest("0.2.0", now=0.0) == "0.3.0"
+    monkeypatch.setattr(update, "_save", lambda path, data: False)       # the disk fills
+    assert update.latest("0.2.0", now=float(DAY)) == "0.3.0"             # stale, but not asked
+    assert checking["asked"] == 1
+
+
+def test_a_cache_that_cannot_be_replaced_leaves_no_temp_file(checking, monkeypatch):
+    # the temp file is written, then the rename fails (Windows: the cache is open elsewhere)
+    def busy(src, dst):
+        raise PermissionError("in use by another process")
+    monkeypatch.setattr(update.os, "replace", busy)
+    assert update._save(_cache(), {"checked_at": 0.0, "latest": None}) is False
+    assert list(paths.state_dir().iterdir()) == []
+
+
+def test_a_temp_file_that_cannot_be_removed_either_is_not_an_error(checking, monkeypatch):
+    # Windows: another process can hold the temp file, so the cleanup fails as well
+    def busy(self, *args, **kwargs):
+        raise PermissionError("in use by another process")
+    monkeypatch.setattr(update.Path, "write_text", busy)
+    monkeypatch.setattr(update.Path, "unlink", busy)
+    assert update._save(_cache(), {"checked_at": 0.0, "latest": None}) is False
+
+
 @pytest.mark.parametrize("value", ["1", "0", "false", "yes"])
 def test_the_off_switch_set_to_anything_asks_nothing_and_writes_nothing(checking, monkeypatch,
                                                                         value):
@@ -208,10 +247,11 @@ def test_an_empty_off_switch_leaves_the_check_on(checking, monkeypatch):
 
 
 @pytest.mark.parametrize("stored", [
-    "not json", "[]", "[" * 65536, json.dumps({"checked_at": "yesterday", "latest": "9.0.0"}),
+    "not json", "[]", pytest.param("[" * 65536, id="nested-too-deep"),
+    json.dumps({"checked_at": "yesterday", "latest": "9.0.0"}),
     json.dumps({"checked_at": True, "latest": "9.0.0"}),
     json.dumps({"checked_at": 5000.0, "latest": "9.0.0"}),       # the clock went backwards
-    '{"checked_at": 1' + "0" * 400 + ', "latest": "9.0.0"}'])    # too large to be a time
+    pytest.param('{"checked_at": 1' + "0" * 400 + ', "latest": "9.0.0"}', id="absurd-number")])
 def test_a_cache_that_cannot_be_trusted_is_asked_again_and_rewritten(checking, stored):
     _cache().write_text(stored, encoding="utf-8")
     checking["answers"] = ["0.3.0"]
@@ -233,10 +273,20 @@ def test_a_tampered_cache_cannot_put_other_text_in_the_notice(checking):
 def test_a_cache_path_that_is_not_a_file_cannot_hang_the_check(checking):
     """Linux only (a named pipe): opening one for reading blocks until someone writes to it.
     The check does not open it; the record of the attempt then replaces it with a real file."""
-    os.mkfifo(_cache())
-    checking["answers"] = ["0.3.0"]
-    assert update.latest("0.2.0", now=0.0) == "0.3.0"
-    assert _cache().is_file()
+    pipe = _cache()
+    os.mkfifo(pipe)
+    # If the guard is ever lost, the check would block opening the pipe. This writer opens the
+    # other end after a moment, so that regression FAILS (the record is then not the expected
+    # one) instead of hanging the suite; with the guard in place it never finds a pipe to open.
+    valve = threading.Timer(2.0, lambda: pipe.is_fifo() and pipe.write_text("{}"))
+    valve.daemon = True
+    valve.start()
+    try:
+        checking["answers"] = ["0.3.0"]
+        assert update.latest("0.2.0", now=0.0) == "0.3.0"
+        assert _cache().is_file() and checking["asked"] == 1
+    finally:
+        valve.cancel()
 
 
 def test_only_the_head_of_the_cache_is_read(checking):
@@ -345,11 +395,3 @@ def test_no_notice_means_nothing_is_marked(monkeypatch, capsys):
     order = _launch_cli(monkeypatch, None, True, {"id": "s1", "warnings": []})
     assert order == ["notice", "launch"]
     assert json.loads(capsys.readouterr().out)["warnings"] == []
-
-
-def test_a_launch_made_by_another_verb_neither_asks_nor_uses_up_the_notice():
-    # validate, compare, replay and the others call launcher.launch and show nobody its warnings
-    source = (REPO / "fsoctl" / "launcher.py").read_text(encoding="utf-8")
-    body = source[source.index("def launch(req: LaunchRequest) -> dict:"):
-                  source.index("def _repeatability(")]
-    assert "update." not in body

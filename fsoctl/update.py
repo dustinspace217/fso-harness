@@ -3,8 +3,10 @@
 At most once a day, one HTTPS request asks GitHub for the latest release tag of the harness
 repository. The request carries no credentials and no parameters: nothing about the user, the
 machine or the session is sent. The attempt is written to the state folder before the request
-is made, and nothing is asked when it cannot be written, so "at most once a day" holds whatever
-the disk or the network does. A check holds its caller up for TOTAL_WAIT_SEC at the very most.
+is made, and nothing is asked when it cannot be written, so a full disk, a failed check or a
+killed process cannot make it ask more often. (Two commands started in the same instant can
+both ask: there is no lock, only that order.) A check holds its caller up for TOTAL_WAIT_SEC at
+the very most.
 FSO_HARNESS_NO_UPDATE_CHECK set to anything turns the check off altogether.
 
 The one promise of this module: an optional notice never fails or cancels the command that
@@ -34,12 +36,13 @@ _CHECK_EVERY_SEC = 24 * 3600     # how long one answer (or one failure) is kept
 _STEP_TIMEOUT_SEC = 2.0          # each network step (connect, TLS, one read) on its own
 # The longest a check holds up `fsoctl version` or `fsoctl launch`, whatever the network does. A
 # name lookup has no timeout of its own and a reply can arrive in slow pieces, so the request
-# runs on a helper thread and is given up on after this long (mcp/server.py adds it to the
-# launch budget; tests/mcp_check.py checks that).
+# runs on a helper thread and is given up on after this long (mcp/server.py lists it in the
+# launch budget).
 TOTAL_WAIT_SEC = 4.0
 _READ_MAX = 1 << 20              # bytes of the reply read at most; a release record with long
                                  # notes and many attached files stays far below this
 _CACHE = "update-check.json"
+_WORKER = "fso-harness-update-check"     # the helper thread's name (tests find it by this)
 _CACHE_READ_MAX = 4096           # bytes of the cache read at most (the record is about 100)
 # The only shape of version this module accepts, from the network, from the cache or from the
 # caller: the tag name is the one thing read from GitHub's reply, and it ends up in a message
@@ -97,7 +100,8 @@ def _fetch_bounded() -> str | None:
     def work() -> None:
         box.append(_quiet(_fetch_latest))
 
-    worker = threading.Thread(target=work, daemon=True)
+    # daemon: a request that never comes back must not keep the process alive at exit either
+    worker = threading.Thread(target=work, name=_WORKER, daemon=True)
     worker.start()
     worker.join(TOTAL_WAIT_SEC)
     return box[0] if box else None
@@ -157,15 +161,16 @@ def _checked(current: str, now: float | None) -> tuple[dict, str | None] | None:
     cache = _load(path)
     if not _fresh(cache.get("checked_at"), now):
         # The attempt is recorded BEFORE GitHub is asked, and nothing is asked when it cannot be
-        # recorded: "at most once a day" then holds on a full disk too, and of two launches at
-        # the same moment the second finds the first one's record. What an earlier check found
-        # is kept when this one fails, so one failed check does not hide a known release.
+        # recorded: a full disk then cannot turn every command into a request, and a second
+        # launch started while the first is still asking finds the first one's record. What an
+        # earlier check found is kept: when this check fails, and when the attempt cannot be
+        # recorded at all (the stale record then stands as it is).
         known = _plain(cache.get("latest"))
-        cache = {"checked_at": now, "latest": known}
-        if not _save(path, cache):
-            return None
-        cache["latest"] = _fetch_bounded() or known
-        _ = _save(path, cache)      # a lost answer only means no news until tomorrow's check
+        attempt = {"checked_at": now, "latest": known}
+        if _save(path, attempt):
+            attempt["latest"] = _fetch_bounded() or known
+            _ = _save(path, attempt)    # a lost answer only means no news until tomorrow's check
+            cache = attempt
     newest = parse(cache.get("latest"))
     newer = ".".join(str(n) for n in newest) if newest and newest > mine else None
     return cache, newer

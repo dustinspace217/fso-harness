@@ -32,5 +32,6 @@ claude mcp remove --scope user fso-harness >/dev/null 2>&1 || true
 # is read as one more KEY=value and rejected ("Invalid environment variable format").
 claude mcp add --scope user fso-harness "${envargs[@]}" -- "${HERE}/.venv/bin/python" "${HERE}/server.py"
 echo "registered with FS2PATH=${FS2PATH} FSO_BIN=${FSO_BIN}" \
-	"${FSO_BIN_DEBUG:+FSO_BIN_DEBUG=${FSO_BIN_DEBUG}} ${QTFRED_BIN:+QTFRED_BIN=${QTFRED_BIN}}"
+	"${FSO_BIN_DEBUG:+FSO_BIN_DEBUG=${FSO_BIN_DEBUG}} ${QTFRED_BIN:+QTFRED_BIN=${QTFRED_BIN}}" \
+	"${FSO_HARNESS_NO_UPDATE_CHECK:+FSO_HARNESS_NO_UPDATE_CHECK=${FSO_HARNESS_NO_UPDATE_CHECK}}"
 echo "Restart Claude Code to pick it up; check with: claude mcp list"

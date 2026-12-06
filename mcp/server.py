@@ -338,8 +338,8 @@ def guide(section: str | None = None) -> str:
 @mcp.tool()
 def version() -> str:
     """The harness version this server runs (compare with bridge_info's version from status).
-    At most once a day it asks GitHub whether a newer release exists; then `latest` and `update`
-    are in the reply. Report that to the user; no tool updates the harness."""
+    When a newer release is known, `latest` and `update` are in the reply (GitHub is asked at
+    most about once a day). Report that to the user; no tool updates the harness."""
     return _ctl("version", timeout=30)
 
 
