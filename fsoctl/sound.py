@@ -37,7 +37,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import paths, session
+from . import features, paths, session
 from .errors import EXIT_LAUNCH, HarnessError
 
 PREFIX = "fsoh_"
@@ -170,7 +170,9 @@ def _openal_lib(binary: str) -> str:
     library's devices (verified 2026-10-15: build-vk resolves to the copy beside the binary).
     """
     try:
-        out = subprocess.run(["ldd", binary], capture_output=True, text=True, check=False,
+        # the engine AppRun starts, not the script: ldd of a script lists nothing (QA FR10-5)
+        engine = str(features.engine_file(Path(binary)))
+        out = subprocess.run(["ldd", engine], capture_output=True, text=True, check=False,
                              timeout=_PACTL_TIMEOUT).stdout
     except (OSError, subprocess.TimeoutExpired) as e:
         raise HarnessError(EXIT_LAUNCH, f"ldd {binary} failed: {e}",

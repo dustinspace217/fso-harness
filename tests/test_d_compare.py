@@ -1,7 +1,7 @@
 """Group D fix-wave tests for compare's verdict (QA SF-12, TA-9)."""
 import pytest
 
-from fsoctl import compare, session
+from fsoctl import compare, features, session
 from fsoctl.errors import EXIT_LAUNCH, HarnessError
 
 
@@ -256,11 +256,15 @@ def test_compare_reports_both_runs_repeatability_and_warns_when_they_differ(fake
                                 {"repeatability": {"level": "unseeded", "notes": []}}
                                 )["repeatability_warning"].startswith("the runs repeat differently")
     # same level, one build unscanned (hooks off): the case FR8-2 named (FR9-1)
-    seeded = {"level": "seeded", "notes": ["frame times ..."]}
-    packed = {"level": "seeded", "notes": ["frame times ...", "the build could not be scanned"]}
+    # built by features.repeatability, so a change of its wording breaks this test (FR10-7)
+    feats = {"flags": dict.fromkeys(features.FLAGS, True), "hooks": [], "scanned": True}
+    seeded = features.repeatability(7, [], feats)
+    packed = features.repeatability(7, [], {**feats, "scanned": False})
+    assert seeded["level"] == packed["level"]
     assert "could not be scanned" in compare._repeat_pair(
         {"repeatability": seeded}, {"repeatability": packed})["repeatability_warning"]
     # notes that differ in a flag neither launch used are not a warning (FR9-5)
-    other = {"level": "seeded", "notes": ["frame times ...", "this build has no -headless"]}
+    no_headless = {**feats["flags"], "-headless": False}
+    other = features.repeatability(7, [], {**feats, "flags": no_headless})
     assert "repeatability_warning" not in compare._repeat_pair({"repeatability": seeded},
                                                                {"repeatability": other})

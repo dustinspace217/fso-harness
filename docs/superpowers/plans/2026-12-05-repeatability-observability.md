@@ -143,5 +143,5 @@ Discussions. Phase 3 gets its own full QA.
 ### Resolved
 | ID | Severity | Title | Resolved by |
 |---|---|---|---|
-| DEF-Q-03 | MEDIUM | AppImage engines cannot be scanned | round 13: release builds run unpacked (AppRun), and fsoctl scans the engine AppRun starts; a packed AppImage does not run under the harness at all |
-| DEF-Q-04 | MEDIUM | Default seed on unscanned builds | round 13: obsolete with DEF-Q-03 (Dustin, 2026-12-06: "I want you to be able to continue using the harness as you have been") |
+| DEF-Q-03 | MEDIUM | AppImage engines cannot be scanned | 08c8e0f (scan the engine AppRun starts) and round 14 (crash, sound and docs use it too; AppRun's unquoted arguments refused): release builds run unpacked through AppRun, the way they have been run here |
+| DEF-Q-04 | MEDIUM | Default seed on unscanned builds | 08c8e0f: the harness's release path (an unpacked AppRun) is scanned, so it keeps its seed (Dustin, 2026-12-06: "I want you to be able to continue using the harness as you have been"). Accepted residual: a packed AppImage, which runs only with `--network real` where FUSE works, stays unscanned and gets a seed only when one is given |

@@ -8,11 +8,12 @@ and the last bridge heartbeat. A debug engine build gives far better backtraces 
 import argparse
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import time
 
-from . import channel, launcher, logs, platform, session
+from . import channel, features, launcher, logs, platform, session
 from .cli import register
 from .errors import HarnessError
 from .platform import scope
@@ -137,7 +138,7 @@ def _find_core(sess: session.Session, sig: str | None) -> dict | None:
     deadline = time.monotonic() + (_CORE_WAIT if sig in _CORE_SIGNALS else 0)
     while True:   # bounded by the deadline
         core = parse_coredumpctl(_coredumps_json(sess.created), sess.engine_pid,
-                                 exe=os.path.realpath(sess.binary),
+                                 exe=os.path.realpath(features.engine_file(Path(sess.binary))),
                                  exited_at=(sess.exit_info or {}).get("at"))
         if core or time.monotonic() >= deadline:
             return core

@@ -2398,7 +2398,7 @@ test("a_damage_condition_without_the_damage_hook_is_refused_by_the_bridge", func
 	local r = call(W, H, 1, "advance", { seconds = 30, ["until"] = { kind = "damage", value = {} } })
 	truthy(not r.ok, "refused, whatever sent it (FR9-3)"); has(r.error, "On Ship Damage", "names it")
 	local w = call(W, H, 2, "wait", { kind = "damage", value = {} })
-	truthy(not w.ok, "the bridge wait too")
+	truthy(not w.ok, "the bridge wait too"); has(w.error, "On Ship Damage", "and says why (FR10-7)")
 end)
 
 test("advance_stops_when_the_hull_falls_below_the_floor", function(W)

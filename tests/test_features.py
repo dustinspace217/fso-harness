@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from fsoctl import features, observe
+from tests.release_layout import release
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -84,3 +85,24 @@ def test_the_interrupt_hook_maps_agree():
     bridge = {k: tuple(re.findall(r'"(On [^"]+)"', v))
               for k, v in re.findall(r"(\w+) = \{([^}]*)\}", block)}
     assert bridge == observe._INTERRUPT_HOOKS
+
+
+def test_the_exec_line_picks_the_engine_and_only_an_apprun_gets_the_bin_guess(tmp_path):
+    """QA FR10-3: with two engines in bin/ the exec line decides; without one, only a script
+    named AppRun may guess the single engine beside it (another wrapper may run some other
+    engine), and an unsearchable bin/ reads as the script, not a traceback (FR10-8)."""
+    apprun, engine = release(tmp_path / "r")
+    (engine.parent / "fs2_open_25_0_1_x64_SSE2-FASTDBG").write_bytes(b"\0")
+    assert features.engine_file(apprun) == engine                  # the exec line, not a guess
+    apprun.write_text("#!/bin/sh\nrun it\n")
+    assert features.engine_file(apprun) == apprun                  # two engines: no guess
+    wrapper, _ = release(tmp_path / "w", apprun="#!/bin/sh\nexec gdb --args $@\n",
+                            name="run-fso.sh")
+    assert features.engine_file(wrapper) == wrapper                # not an AppRun: no guess
+    locked, _ = release(tmp_path / "l")
+    (tmp_path / "l" / "bin").chmod(0)
+    try:
+        assert features.engine_file(locked) == locked
+        assert features.of(str(locked))["scanned"] is False
+    finally:
+        (tmp_path / "l" / "bin").chmod(0o755)

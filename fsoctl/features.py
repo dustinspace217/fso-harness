@@ -98,20 +98,25 @@ def engine_file(binary: Path) -> Path:
     """Return the file to scan for `binary`: itself, or, when it is the launcher script of an
     unpacked release (AppRun, which runs bin/fs2_open_* beside it with the same arguments), the
     engine that script starts. The script holds none of the engine's strings, so scanning it
-    would find nothing. A script whose engine cannot be found is returned as it is (and then reads
-    as unscanned)."""
+    would find nothing. The process that runs is that engine too (AppRun execs it), so crash and
+    sound lookups use this file as well. A script whose engine cannot be found is returned as it
+    is (and then reads as unscanned)."""
     try:
         with open(binary, "rb") as f:
             head = f.read(_LAUNCHER_READ_MAX)
+        if not head.startswith(b"#!"):
+            return binary
+        here = binary.resolve().parent
+        m = _APPRUN_EXEC.search(head.decode("utf-8", errors="replace"))
+        if m and (here / m.group(1)).is_file():
+            return here / m.group(1)
+        # only a file named AppRun gets the guess: another wrapper script may run some other
+        # engine, and a wrong scan hands the bridge hooks that engine lacks (QA FR10-3)
+        if binary.name != "AppRun" or not (here / "bin").is_dir():
+            return binary
+        found = sorted((here / "bin").glob("fs2_open_*"))
     except OSError:
         return binary
-    if not head.startswith(b"#!"):
-        return binary
-    here = binary.resolve().parent
-    m = _APPRUN_EXEC.search(head.decode("utf-8", errors="replace"))
-    if m and (here / m.group(1)).is_file():
-        return here / m.group(1)
-    found = sorted((here / "bin").glob("fs2_open_*")) if (here / "bin").is_dir() else []
     return found[0] if len(found) == 1 else binary
 
 

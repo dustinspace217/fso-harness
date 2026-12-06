@@ -7,6 +7,7 @@ import pytest
 
 from fsoctl import build, docs, fred, launcher, record, scenario, scope, session, vp, xinput
 from fsoctl.errors import EXIT_FAILED, EXIT_NOT_FOUND, EXIT_USAGE, HarnessError
+from tests.release_layout import release
 from tests.test_vp import write_vp
 
 # A stand-in engine binary: the launcher only needs an executable file to exist.
@@ -146,6 +147,14 @@ def test_docs_key_changes_with_fs2path(fs2, tmp_path, monkeypatch):
     (other / "ModA").mkdir(parents=True)
     monkeypatch.setenv("FS2PATH", str(other))
     assert docs.cache_dir(exe, ["ModA"]) != first
+
+
+def test_docs_key_follows_the_engine_an_apprun_starts(fs2, tmp_path):
+    # QA FR10-6: two releases with the same AppRun text but different engines are two builds
+    a, _ = release(tmp_path / "a", engine=b"engine one")
+    b, _ = release(tmp_path / "b", engine=b"engine two")
+    assert a.read_bytes() == b.read_bytes()
+    assert docs.cache_dir(str(a), ["ModA"]) != docs.cache_dir(str(b), ["ModA"])
 
 
 @pytest.mark.parametrize("change", ["table size", "new script", "vp", "table mtime"])

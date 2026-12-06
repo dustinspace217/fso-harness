@@ -671,6 +671,23 @@ def _check_binary(binary: str) -> None:
                            "check --binary, $FSO_BIN or $QTFRED_BIN")
 
 
+def _check_launcher_args(req: LaunchRequest) -> None:
+    """Refuse (EXIT_USAGE) a value with a space or a glob character when the binary is a release's
+    AppRun: it passes its arguments on unquoted ($@), so the shell splits and expands them before
+    the engine sees them (QA FR10-2)."""
+    if features.engine_file(Path(req.binary)) == Path(req.binary):
+        return
+    values = [req.pilot_name, req.mission or "", req.game_name or "", *req.mods, *req.extra_args]
+    if req.kind == "qtfred":
+        values.append(str(paths.fs2path()))
+    bad = [v for v in values if any(c.isspace() or c in "*?[" for c in v)]
+    if bad:
+        raise HarnessError(EXIT_USAGE, f"{bad[0]!r} has a space or * ? [, which this AppRun "
+                           "splits or expands before the engine sees it (it passes $@ unquoted)",
+                           "rename it, or give the engine in the release's bin/ folder with "
+                           "LD_LIBRARY_PATH set to its lib/ folder")
+
+
 def _check_extra_args(req: LaunchRequest) -> None:
     """Refuse (EXIT_USAGE) extra engine arguments that would escape the session (contract C10).
 
@@ -1016,6 +1033,7 @@ def _validate(req: LaunchRequest) -> None:
     _check_binary(req.binary)
     _check_folders(req)
     _check_extra_args(req)
+    _check_launcher_args(req)
     _check_mission_name(req)
     # Role first (QA CR-9): it checks --match/--role pairing before anything reads the match,
     # which the network check does for a match session.
