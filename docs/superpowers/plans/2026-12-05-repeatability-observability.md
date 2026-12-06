@@ -66,6 +66,6 @@ Discussions. Phase 3 gets its own full QA.
   engine's `engine` library is userdata (probed: "userdata / function"), so no hook installed on a real
   engine and the damage ledger, deaths, arrivals and departures never logged. Fixed; the Lua test stub is
   now userdata too, so the old check fails 8 tests.
-- Engine tier failure test_sandbox_engine (the sandbox shows /home and /home/dustin, not .ssh or .cache)
+- Engine tier failure test_sandbox_engine (the sandbox shows /home and the home folder, but not .ssh or .cache)
   fails the same way on main: pre-existing, TRACKED; likely the parent folders of an engine binary that
   lives under /home. To check during QA.
