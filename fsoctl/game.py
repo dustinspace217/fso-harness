@@ -412,8 +412,8 @@ def _poll_once(sid: str, kind: str, value: Any, log: dict | None) -> tuple[bool,
 def damage_condition(value: Any) -> dict:
     """Turn a `damage` wait value into the bridge's condition.
 
-    Receives the value: "any" (or empty) for any hit, or comma-separated
-    filters target=SHIP, attacker=SHIP, lethal=1|0. Returns the filters as a dict; the bridge counts
+    Receives the value: "any" (or empty) for any hit, or comma-separated filters target=SHIP,
+    attacker=SHIP, lethal=1|0. Returns the filters as a dict; the bridge counts
     from the hit it has seen last when it takes the command (H.claim_cond), so no session counter
     is sent (a replayed command would carry the recording's). The bridge compares the names itself
     (no sexp is built from them). Raises EXIT_USAGE on an unknown or malformed filter. A session

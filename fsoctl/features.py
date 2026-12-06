@@ -99,8 +99,8 @@ def engine_file(binary: Path) -> Path:
     engine that script starts. The script holds none of the engine's strings, so scanning it
     would find nothing. Used for the feature scan only: crash_report, --sound and the api_docs
     cache still go by the launched path (their gaps for an AppRun session: fso-harness DEF-Q-05).
-    A script without that exec line, or whose engine cannot be found or read, is returned as it
-    is (and then reads as unscanned): another wrapper may start some other engine."""
+    A script without that exec line, or whose named engine is not there, is returned as it is
+    (and then reads as unscanned): another wrapper may start some other engine."""
     try:
         with open(binary, "rb") as f:
             head = f.read(_LAUNCHER_READ_MAX)

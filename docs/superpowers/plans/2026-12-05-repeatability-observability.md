@@ -116,9 +116,10 @@ Discussions. Phase 3 gets its own full QA.
   recognisable exec line is no longer scanned through that engine (it reads as unscanned: hooks off,
   a seed only when given), since such a script may start some other engine.
 
-- **Cleanup PR for issue #18 (scope-change, 2026-12-06).** Issue #18 lists six items; an Architect
-  scope audit before any code returned FLAG-TO-USER: two are pure redundancy, two change behaviour
-  on configurations never run here. Built: the Python hook pre-checks are deleted (the bridge
+- **Cleanup PR for issue #18 (scope-change, 2026-12-06).** The PR is partial by the head's choice
+  and does not close issue #18. Of the issue's items, an Architect scope audit before any code
+  returned FLAG-TO-USER: two are pure redundancy and one is a small defect (built here), two change
+  behaviour on configurations never run here (not built), and the small items stay listed. Built: the Python hook pre-checks are deleted (the bridge
   refuses the same requests itself, for every sender); the bin/ guess in features.engine_file and
   its test helper are deleted (a script without the AppRun exec line reads as unscanned); and a
   requested --seed that the launch does not pass is named in the launch warnings (FB-7). Not built,
@@ -133,7 +134,9 @@ Discussions. Phase 3 gets its own full QA.
   come first, and the hint is "see bridge_info" instead of the Python hints; (2) an AppRun with no
   recognised exec line and exactly one engine in bin/ now reads as unscanned (the nine engine
   AppRuns on this machine all carry the exec line); (3) a new line in the launch warnings when a requested seed is
-  not passed. game.damage_condition lost its unused session argument. Accepted residual, tracked
+  not passed; (4) two comment-only edits change the bridge's content hash, so the first launch after
+  this lands reinstalls the bridge, which is refused while any harness session is still running.
+  game.damage_condition lost its unused session argument. Accepted residual, tracked
   in issue #20: the bridge's `check` command (the polling fallback of wait_for) does not refuse a
   damage condition without the hook; no session this fsoctl launches reaches that fallback.
 
@@ -197,6 +200,15 @@ Discussions. Phase 3 gets its own full QA.
   UPDATE (cleanup PR): the Python pre-checks, the bin/ guess with its helper, and the dropped-seed
   warning are done there. Still open under this ID, with no need shown yet: the unscanned handling
   and the events cap marker (see Deviations); revisit only if either causes a real problem.
+- **DEF-Q-07** · found by CR-2 and TA-7 (converged; review of the cleanup PR) · decided at 714974b ·
+  defer target: indefinite (issue #20) · LOW · The bridge refuses a damage condition without the On
+  Ship Damage hook in H.claim_cond, which `wait` and `advance` call; the `check` command (the polling
+  fallback of wait_for) does not, so on that path a hook-less damage wait would poll to a timeout
+  (exit 5) where it used to be refused by the deleted Python check. Why deferred: no session this
+  fsoctl launches reaches the fallback (launch writes `hooks` and `observe` together; a launch against
+  an out-of-date bridge is refused), and the fix is bridge behaviour, outside a deletion-only PR. Fix
+  direction: put the hook test in the damage check itself. Revisit when the polling fallback or the
+  observe level changes. Obsolete if the fallback is removed.
 
 ## Deferments register
 | ID | Severity | Title | Defer target | Status |
@@ -205,6 +217,7 @@ Discussions. Phase 3 gets its own full QA.
 | DEF-Q-02 | LOW | Trace runs in every session though only fixed-step runs compare | Phase 3 | open |
 | DEF-Q-05 | MEDIUM | AppRun sessions: crash_report core match, --sound, unquoted arguments, docs cache key, qtFRED AppRun | own PR, indefinite (#17) | open |
 | DEF-Q-06 | LOW | Unscanned handling and events cap marker could be simpler (the rest of the cleanup is done) | indefinite (#18) | open |
+| DEF-Q-07 | LOW | Bridge `check` does not refuse a hook-less damage condition (unreachable fallback) | indefinite (#20) | open |
 
 ### Resolved
 | ID | Severity | Title | Resolved by |

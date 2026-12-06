@@ -328,6 +328,8 @@ def test_launch_reports_refresh_bridge_errors_and_unknown_renderer(tmp_runtime, 
     assert any(w.startswith("renderer unknown") for w in r["warnings"])
     sess = session.load(r["id"])
     assert sess.runtime_sec == 1800 and sess.memory_max.endswith("K")
+    r2 = launcher.launch(LaunchRequest(binary="/bin/true"))
+    assert r2["bridge_refreshed"] is False
 
 
 def test_launch_names_a_requested_seed_it_did_not_pass(tmp_runtime, fs2, scopes, monkeypatch):
@@ -342,8 +344,6 @@ def test_launch_names_a_requested_seed_it_did_not_pass(tmp_runtime, fs2, scopes,
     r = launcher.launch(LaunchRequest(binary="/bin/true", seed=7))
     assert session.load(r["id"]).switches["seed"] is None
     assert any(w.startswith("--seed 7 was not passed") for w in r["warnings"])
-    r2 = launcher.launch(LaunchRequest(binary="/bin/true"))
-    assert r2["bridge_refreshed"] is False
 
 
 def test_qtfred_readiness_timeout_is_a_timeout(tmp_runtime, monkeypatch):

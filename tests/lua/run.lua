@@ -2435,6 +2435,13 @@ test("the_message_interrupt_is_accepted_with_either_of_its_two_hooks", function(
 	truthy(H.advancing, "the HUD hook alone is enough")
 end)
 
+test("the_message_interrupt_is_accepted_with_its_first_hook_alone", function(W)
+	local H = boot(W, { hooks = { "On Message Received" } })
+	send(W, 1, "advance", { seconds = 5, interrupts = { "message" } })
+	frames(H, 1)
+	truthy(H.advancing, "the message hook alone is enough")
+end)
+
 test("advance_stops_when_the_hull_falls_below_the_floor", function(W)
 	local H = boot(W)
 	send(W, 1, "advance", { seconds = 60, interrupts = { "player_hull_below:40" },
