@@ -245,3 +245,13 @@ def test_compare_gives_both_builds_one_seed_and_reports_the_trace(fake_runs, mon
     assert isinstance(a.get("seed"), int) and a["seed"] >= 1 and a["seed"] == b["seed"]
     assert r["trace"] == {"diverged": False} and traced == [("sa000000", traced[0][1])]
     assert traced[0][1] not in (None, "sa000000")             # the second run's id, not dropped
+
+
+def test_compare_reports_both_runs_repeatability_and_warns_when_they_differ(fake_runs):
+    # QA FR8-2: an unscanned AppImage beside an unpacked build repeats differently
+    fake_runs({"t": _state()}, {"t": _state()})
+    r = _compare()
+    assert set(r["repeatability"]) == {"a", "b"} and "repeatability_warning" not in r
+    assert compare._repeat_pair({"repeatability": {"level": "seeded", "notes": []}},
+                                {"repeatability": {"level": "unseeded", "notes": []}}
+                                )["repeatability_warning"].startswith("the runs repeat differently")

@@ -2363,20 +2363,6 @@ test("the_off_gameplay_flush_runs_at_most_once_a_second", function(W)
 end)
 
 -- ---- QA round 11 (fix-round seat FR7) -----------------------------------------------------------
-test("a_hold_for_a_run_that_never_begins_is_dropped_after_its_wait", function(W)
-	local H = boot(W)
-	wall_clock(W)
-	send_held(W, 1, "sync", { t = 5, epoch = 1, epoch_wait_sec = 120, deadline_sec = 3600 })
-	frames(H, 1)
-	W.clock = 200
-	frames(H, 1)
-	eq(reply(W, 1), nil, "still waiting for its run within the wait")
-	W.clock = 230
-	frames(H, 1)
-	has(reply(W, 1).error, "never began", "dropped once its run is overdue, not after an hour (FR7-3)")
-	time = nil
-end)
-
 test("the_last_record_is_retried_off_gameplay_too", function(W)
 	local H = boot(W)
 	wall_clock(W)
@@ -2394,6 +2380,17 @@ test("the_last_record_is_retried_off_gameplay_too", function(W)
 	frames(H, 1)
 	has(cache(W)["events-0001.txt"] or "", "events_on_disk_full", "the paused-frame flush retries it (FR7-7)")
 	time = nil
+end)
+
+-- ---- QA round 12 (fix-round seat FR8) -----------------------------------------------------------
+test("an_interrupt_whose_hook_is_not_installed_is_refused_by_the_bridge", function(W)
+	local H = boot(W, { hooks = { "On Ship Damage" } })     -- On Ship Death Started not installed
+	local r = call(W, H, 1, "advance", { seconds = 5, interrupts = { "death" } })
+	truthy(not r.ok, "refused, whatever sent it (FR8-4)"); has(r.error, "On Ship Death Started", "names it")
+	eq(H.advancing, nil, "nothing started")
+	send(W, 2, "advance", { seconds = 5, interrupts = { "player_hit" } })
+	frames(H, 1)
+	truthy(H.advancing, "an interrupt whose hook is installed is accepted")
 end)
 
 test("advance_stops_when_the_hull_falls_below_the_floor", function(W)

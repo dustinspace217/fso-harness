@@ -1607,14 +1607,7 @@ function H.held(name)
 	local now = H.now_real()
 	H.hold_seen[name] = H.hold_seen[name] or now
 	local dl = tonumber(cmd.hold.deadline_sec)
-	-- a hold for a later run whose run has not begun within epoch_wait_sec: that run is not
-	-- coming (the replay did not restart as the recording did), so it is dropped like an expired
-	-- one instead of blocking the channel for its whole budget (QA FR7-3)
-	local ew = tonumber(cmd.hold.epoch_wait_sec)
 	local why = "held command expired in the bridge (its caller is gone)"
-	if ew and e and H.run_epoch < e and now - H.hold_seen[name] > ew then
-		dl, why = 0, "held command dropped: the mission run it belongs to never began"
-	end
 	if dl and now - H.hold_seen[name] > dl then
 		-- claimed by rename first, as run_command does: if the file cannot be taken (busy, or
 		-- withdrawn this instant) nothing is replied, so "nothing ran" is never said of a command
@@ -2405,6 +2398,10 @@ end
 H.ADVANCE_RESUME_FRAMES = 60   -- frames allowed for a posted resume or pause to take effect
 H.advancing = nil
 
+H.INTERRUPT_HOOKS = { player_hit = { "On Ship Damage" }, death = { "On Ship Death Started" },
+                      arrive = { "On Ship Arrive" }, depart = { "On Ship Depart" },
+                      message = { "On Message Received", "On HUD Message Received" } }
+
 local function interrupt_matcher(list)
 	local rules = {}
 	for _, it in ipairs(type(list) == "table" and list or {}) do
@@ -2421,6 +2418,19 @@ local function interrupt_matcher(list)
 		end
 		if r.name == "player_hull_below" and not tonumber(r.arg) then
 			H.raise("player_hull_below needs a percentage", "e.g. player_hull_below:50")
+		end
+		-- an interrupt fed by an engine hook can only fire if that hook is installed here: this
+		-- bridge's own status is the authority, whatever sent the advance (a replay re-sends it
+		-- without fsoctl's check; an install can fail) (QA FR7-1, FR8-4)
+		local need = H.INTERRUPT_HOOKS[r.name]
+		if need then
+			local live = false
+			for _, h in ipairs(need) do if H.hooks_status[h] == "installed" then live = true end end
+			if not live then
+				H.raise("the " .. r.name .. " interrupt needs the " .. table.concat(need, " or ")
+				        .. " hook, which is not installed here (" .. tostring(H.hooks_status[need[1]]) .. ")",
+				        "see bridge_info; use player_hull_below:N or a wait_for condition instead")
+			end
 		end
 	end
 	local function match_rec(rec)

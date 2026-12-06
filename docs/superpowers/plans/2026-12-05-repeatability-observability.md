@@ -126,9 +126,18 @@ Discussions. Phase 3 gets its own full QA.
   with the runtime's offset, or the runtime's --appimage-extract into the cache), cached by the
   AppImage's key. Obsolete if the harness only ever launches unpacked engines.
 
+- **DEF-Q-04** · found by FR8-3 · decided at round 12 · defer target: Dustin's call · MEDIUM · On a
+  build fsoctl cannot scan (a Linux release AppImage), round 11 passes -seed only when the caller
+  gives one, because an engine older than 23.0 packed as an AppImage lacks -seed and would stop on
+  a dialog. Cost on users: a plain launch of a current AppImage (the default Linux build) is now
+  unseeded by default, so its runs do not repeat. compare and replay still pass a seed (they make
+  it explicit). Options: keep the seed by default and rely on the documented 23.0 floor (round 10),
+  or keep round 11's rule. Obsolete if DEF-Q-03 (scanning inside AppImages) lands.
+
 ## Deferments register
 | ID | Severity | Title | Defer target | Status |
 |---|---|---|---|---|
 | DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14) | open |
 | DEF-Q-02 | LOW | Trace runs in every session though only fixed-step runs compare | Phase 3 | open |
 | DEF-Q-03 | MEDIUM | AppImage engines cannot be scanned: hooks off on release AppImages | indefinite | open |
+| DEF-Q-04 | MEDIUM | Default seed on unscanned (AppImage) builds: round 10 or round 11 rule | Dustin's call | open |

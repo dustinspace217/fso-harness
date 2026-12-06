@@ -146,13 +146,14 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
             if not isinstance(i, int) or isinstance(i, bool):
                 continue
             first = i if first is None else min(first, i)
-            # the cap's marker anywhere: every record after it was not kept, whatever the window
-            # (QA FR7-5)
-            if rec.get("k") == "events_on_disk_full":
-                gap = True
             if i >= since and len(out) >= limit:
                 full = True
                 break
+            # the cap's marker before or in this page: the records after it were not kept, so a
+            # page at or past it is short (QA FR7-5; checked after the limit so a marker past the
+            # page does not mark this page, FR8-6)
+            if rec.get("k") == "events_on_disk_full":
+                gap = True
             # a gap counts when a missing number (prev+1 .. i-1) is in the caller's window, and
             # only for records within this page (QA FR6-7, FR7-5)
             if prev is not None and i != prev + 1 and i - 1 >= since:

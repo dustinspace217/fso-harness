@@ -241,7 +241,6 @@ def _wait_state(sess: session.Session, want: str | None) -> None:
 
 _X_KINDS = frozenset({"keys", "click", "drag", "scroll", "move"})
 _HOLD_SLACK_SEC = 30.0         # on top of the hold's own budget: loading, a slow frame
-_EPOCH_WAIT_SEC = 120.0        # a later run's entry: its run must begin within this (a load)
 _HOLD_MAX_SEC = 3600.0         # the most a single hold may wait
 _MIN_FPS = 5.0                 # frames per second assumed when a frame hold is budgeted
 
@@ -271,10 +270,6 @@ def _hold_for(sess: session.Session, ent: dict, align: str) -> tuple[dict, float
         and hb["run_epoch"] < at["epoch"]
     if later_run:
         hb = {**hb, "mission_time": 0.0, "run_frames": 0}
-        # its run must begin soon (the restart the recording made comes from an entry already
-        # sent); if it never does, the bridge drops the hold after this instead of waiting out a
-        # budget sized for the whole run (QA FR7-3)
-        hold["epoch_wait_sec"] = _EPOCH_WAIT_SEC
     if align == "time" and isinstance(at.get("t"), (int, float)):
         hold["t"] = at["t"]
         now = hb.get("mission_time")

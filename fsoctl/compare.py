@@ -16,6 +16,7 @@ import re
 import secrets
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from . import launcher, observe, platform, scenario, session
 from .cli import register
@@ -226,6 +227,20 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
             "not_identical_because": why, "only_in_a": only_a, "only_in_b": only_b}
 
 
+def _repeat_pair(a: dict, b: dict) -> dict:
+    """Return {"repeatability": {"a", "b"}} plus a warning when the two runs repeat differently
+    (an unscanned AppImage beside an unpacked build: different Lua seeding and event coverage),
+    so a difference that comes from that is not read as the builds' (QA FR8-2)."""
+    ra, rb = a.get("repeatability"), b.get("repeatability")
+    out: dict[str, Any] = {"repeatability": {"a": ra, "b": rb}}
+    if isinstance(ra, dict) and isinstance(rb, dict) and ra.get("level") != rb.get("level"):
+        out["repeatability_warning"] = (f"the runs repeat differently ({ra.get('level')} / "
+                                        f"{rb.get('level')}); see each run's notes")
+    elif isinstance(ra, dict) and isinstance(rb, dict) and ra.get("notes") != rb.get("notes"):
+        out["repeatability_warning"] = "the runs' repeatability notes differ; see each run's notes"
+    return out
+
+
 def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
             tol: dict | None = None) -> dict:
     """Run the scenario on build A, then build B; return per-snapshot state and image diffs.
@@ -243,7 +258,7 @@ def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
     # Where the two runs' states first parted, from the bridge's per-second trace: a pointer
     # for reading the snapshot differences, not part of the verdict (two builds may differ).
     return {"a": a["id"], "b": b["id"], "snapshots": snaps, **_verdict(a, b, snaps, tol),
-            "trace": observe.trace_diff_or_error(a["id"], b["id"])}
+            "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b)}
 
 
 def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = None) -> dict:
@@ -259,7 +274,7 @@ def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = 
     displays = [a.get("display_server"), b.get("display_server")]
     out = {"opengl": a["id"], "vulkan": b["id"], "renderers": [a["renderer"], b["renderer"]],
            "displays": displays, "snapshots": snaps,
-           "trace": observe.trace_diff_or_error(a["id"], b["id"])}
+           "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b)}
     if displays[0] != displays[1]:
         # QA XFA-6: a GPU-versus-software difference must not read as a renderer difference.
         out["warnings"] = [f"the runs used different displays (opengl: {displays[0]}, vulkan: "

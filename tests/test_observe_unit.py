@@ -109,13 +109,10 @@ def test_hold_for_each_alignment(tmp_runtime):
     # an entry from a later run than the heartbeat's is sized from that run's start (FR6-3)
     _heartbeat(s, state=GP, gameplay_frames=100, mission_time=10.0, run_epoch=1)
     later = {"at": {"frame": 160, "t": 14.0, "state": GP, "epoch": 2}}
-    # (and its run must begin within a load's time, or the bridge drops it: FR7-3)
-    assert record._hold_for(s, later, "time") == ({"t": 14.0, "epoch": 2, "epoch_wait_sec": 120.0},
-                                                  14 * 10 + 30)
+    assert record._hold_for(s, later, "time") == ({"t": 14.0, "epoch": 2}, 14 * 10 + 30)
     later_f = {"at": {"frame": 900, "run_frame": 25, "t": 14.0, "state": GP, "epoch": 2}}
     _heartbeat(s, state=GP, gameplay_frames=800, mission_time=10.0, run_epoch=1, run_frames=700)
-    assert record._hold_for(s, later_f, "frame") == ({"run_frame": 25, "epoch": 2,
-                                                      "epoch_wait_sec": 120.0}, 25 / 5 + 30)
+    assert record._hold_for(s, later_f, "frame") == ({"run_frame": 25, "epoch": 2}, 25 / 5 + 30)
     # a key or click stamped from the heartbeat keeps its time too: its flag can be stale (FR1-7)
     key = {"at": {**ent["at"], "dialog": True, "approx": True}}
     assert record._hold_for(s, key, "time") == ({"dialog": True, "t": 14.0, "epoch": 1},
@@ -647,3 +644,27 @@ def test_a_cut_off_copy_reads_as_dropped_for_every_window(tmp_runtime, monkeypat
                                                   for n in (1, 2, 3, 5)))
     assert observe.events(u.id, since=4)["dropped"] is True
     assert observe.events(u.id, since=5)["dropped"] is False
+
+
+def test_the_cap_marker_past_the_page_does_not_mark_the_page(tmp_runtime, monkeypatch):
+    # QA FR8-6: a marker beyond the page is not this page's loss; a gap beyond it neither
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    s = _s()
+    _channel_file(s, "events-0000.txt", "".join(json.dumps({"i": n, "k": "m"}) + "\n"
+                                                  for n in (1, 2, 3, 5))
+                  + json.dumps({"i": 6, "k": "events_on_disk_full"}) + "\n")
+    assert observe.events(s.id, 0, 3)["dropped"] is False
+    assert observe.events(s.id, 4, 50)["dropped"] is True
+
+
+def test_interrupt_hooks_pass_sessions_without_a_list_and_accept_either_message_hook(obs):
+    # QA FR8-8: no "hooks" key is a session from before the list (unknown, so passed); message
+    # needs either of its two hooks, not both
+    s, sent, answers, _ = obs
+    s.switches.pop("hooks", None)
+    answers.append({"stopped_because": "time"})
+    observe.advance(s.id, observe.Advance(seconds=5, interrupts=["death"]))
+    s.switches["hooks"] = ["On HUD Message Received"]
+    answers.append({"stopped_because": "time"})
+    observe.advance(s.id, observe.Advance(seconds=5, interrupts=["message"]))
+    assert [c[0] for c in sent] == ["advance", "advance"]
