@@ -148,6 +148,7 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
     finally:
         launcher.stop(r["id"])
     return {"id": r["id"], "renderer": r["renderer"], "display_server": r.get("display_server"),
+            "repeatability": r.get("repeatability"),
             "snapshots": snaps}
 
 

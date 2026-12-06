@@ -25,6 +25,7 @@ import argparse
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from . import channel, game, launcher, paths, session
@@ -49,6 +50,7 @@ _TRACE_FILE_CAP = 16 * 1024 * 1024
 # the channel folder, at most EVENT_FILES of them, one JSON record per line; read once the engine
 # is gone.
 EVENT_FILES = 200              # = the bridge's H.EVFILE_MAX_CHUNKS
+EVENT_CHUNK = 500              # = the bridge's H.EVFILE_CHUNK (records in each full file)
 _EVENT_FILE_CAP = 16 * 1024 * 1024
 _LIST_CAP = 50                 # ship names listed per difference
 TRACE_NOTE = ("checkpoints hash every ship's position (to 0.1 m), hull and shields (to 0.1) and "
@@ -90,6 +92,21 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
     return game.call(sid, "events", args, timeout=_READ_TIMEOUT)
 
 
+def _events_file_lines(sid: str, base: Path, n: int) -> list[str] | None:
+    """Return events-NNNN.txt's lines, or None when the file does not exist. Read through safefs
+    (the engine wrote it); a link or non-file there is refused."""
+    try:
+        data, _ = safefs.read(base, f"{paths.CHANNEL_REL}/events-{n:04d}.txt",
+                              cap=_EVENT_FILE_CAP)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise HarnessError(EXIT_REFUSED, f"session {sid}: events file {n} is unusable: {e}",
+                           "a link or non-file where the bridge writes its events; treat the "
+                           "build as suspect") from None
+    return data.decode("utf-8", errors="replace").splitlines()
+
+
 def events_from_files(sid: str, since: int = 0, limit: int = 200,
                       kinds: list[str] | None = None) -> dict:
     """Return the event records a stopped or crashed session's bridge wrote to disk, in the shape
@@ -109,19 +126,18 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
     full = False
     gap = False          # a record number skipped (a lost chunk), or the copy was cut off
     prev = None
+    prev_lines = 0       # lines in the last file read
     for n in range(EVENT_FILES):
         if full:                        # limit reached: the later files are not read (TA-18)
             break
-        try:
-            data, _ = safefs.read(base, f"{paths.CHANNEL_REL}/events-{n:04d}.txt",
-                                  cap=_EVENT_FILE_CAP)
-        except FileNotFoundError:
+        lines = _events_file_lines(sid, base, n)
+        if lines is None:
+            # the next-to-last file is full but the last never appeared: the copy reached its cap
+            # and its "stops here" record never landed (the engine ended first; QA FR7-4)
+            gap = gap or (n == EVENT_FILES - 1 and prev_lines >= EVENT_CHUNK)
             break
-        except OSError as e:
-            raise HarnessError(EXIT_REFUSED, f"session {sid}: events file {n} is unusable: {e}",
-                               "a link or non-file where the bridge writes its events; treat the "
-                               "build as suspect") from None
-        for line in data.decode("utf-8", errors="replace").splitlines():
+        prev_lines = len(lines)
+        for line in lines:
             try:
                 rec = json.loads(line)
             except channel.BAD_JSON:
@@ -130,17 +146,20 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
             if not isinstance(i, int) or isinstance(i, bool):
                 continue
             first = i if first is None else min(first, i)
-            # judged over the caller's window only, like the live log's dropped (QA FR6-7): a gap
-            # counts when a missing number (prev+1 .. i-1) is at or after `since`
-            if (prev is not None and i != prev + 1 and i - 1 >= since) \
-                    or (i >= since and rec.get("k") == "events_on_disk_full"):
+            # the cap's marker anywhere: every record after it was not kept, whatever the window
+            # (QA FR7-5)
+            if rec.get("k") == "events_on_disk_full":
+                gap = True
+            if i >= since and len(out) >= limit:
+                full = True
+                break
+            # a gap counts when a missing number (prev+1 .. i-1) is in the caller's window, and
+            # only for records within this page (QA FR6-7, FR7-5)
+            if prev is not None and i != prev + 1 and i - 1 >= since:
                 gap = True
             prev = i
             if i < since:
                 continue
-            if len(out) >= limit:
-                full = True
-                break
             last_i = i
             if want is None or rec.get("k") in want:
                 out.append(rec)
@@ -244,6 +263,34 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
                         "wall time; pass a larger timeout", details=err.details)
 
 
+# The engine hooks an interrupt is fed by: without them it can never fire (QA FR7-1).
+_INTERRUPT_HOOKS = {"player_hit": ("On Ship Damage",), "death": ("On Ship Death Started",),
+                    "arrive": ("On Ship Arrive",), "depart": ("On Ship Depart",),
+                    "message": ("On Message Received", "On HUD Message Received")}
+
+
+def _check_interrupt_hooks(sess: session.Session, interrupts: list[str]) -> None:
+    """Refuse (EXIT_REFUSED) an interrupt whose engine hooks are off in this session: the build
+    lacks them, or it could not be scanned (an AppImage), so the hooks were never subscribed.
+    Without this an advance would run to its time and say nothing happened (QA FR7-1)."""
+    if "hooks" not in sess.switches:          # a session from before the hook list: unknown
+        return
+    hooks = sess.switches.get("hooks")
+    for it in interrupts:
+        name = it.split(":", 1)[0]
+        need = _INTERRUPT_HOOKS.get(name)
+        if not need:
+            continue
+        if hooks is None:
+            raise HarnessError(EXIT_REFUSED, f"the {name} interrupt needs engine hooks that are "
+                               "off in this session (the build could not be scanned, e.g. an "
+                               "AppImage)", "launch an unpacked engine binary")
+        if not any(h in hooks for h in need):
+            raise HarnessError(EXIT_REFUSED, f"the {name} interrupt needs the {' or '.join(need)} "
+                               "hook, which this build does not have",
+                               "use player_hull_below:N or a wait_for condition instead")
+
+
 def advance(sid: str, req: Advance) -> dict:
     """Run the mission as `req` says, then pause it. Returns why it stopped, the time it ran,
     the player's hull and shields, counts of what happened by kind, the first 30 events and the
@@ -264,12 +311,7 @@ def advance(sid: str, req: Advance) -> dict:
                            "split a longer run into several advances")
     args: dict[str, Any] = {"pause_after": req.pause_after,
                             "interrupts": check_interrupts(list(req.interrupts))}
-    hooks = sess.switches.get("hooks")
-    if "player_hit" in args["interrupts"] and (
-            ("hooks" in sess.switches and hooks is None)          # unscanned build: hooks off
-            or (isinstance(hooks, list) and "On Ship Damage" not in hooks)):
-        raise HarnessError(EXIT_REFUSED, "player_hit needs the On Ship Damage hook, which this "
-                           "build does not have", "use player_hull_below:N instead")
+    _check_interrupt_hooks(sess, args["interrupts"])
     if req.seconds is not None:
         args["seconds"] = req.seconds
     if req.until_kind is not None:

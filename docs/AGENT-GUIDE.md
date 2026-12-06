@@ -96,7 +96,11 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
 
 Deaths, arrivals, departures, subsystems, messages and damage come from engine hooks the build
 must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, "not in this
-build", or why it failed. Goal changes, event
+build", "not listed by the harness", or why it failed. A Linux release AppImage keeps its engine
+compressed, so fsoctl cannot scan it: its hooks stay off (no deaths, arrivals, departures,
+messages or damage, and the interrupts and waits fed by them are refused), and it gets a seed only
+when you give one. Launch the unpacked engine binary for the full set. Engines older than 23.0
+have no -seed. Goal changes, event
 changes, contacts and state changes are polled and always there.
 
 **Repeating a run.** Every single-player game `launch` on a build that has `-seed` gets a seed

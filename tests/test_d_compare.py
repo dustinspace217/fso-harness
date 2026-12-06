@@ -195,7 +195,8 @@ def test_compare_runs_default_to_xvfb(monkeypatch):
     monkeypatch.setattr(compare.scenario, "run", lambda sid, steps: {"t": "snap"})
     monkeypatch.setattr(compare.launcher, "stop", lambda sid: None)
     assert compare._run_once("/a", {}, [], "opengl") == {
-        "id": "s1", "renderer": "opengl", "display_server": "xvfb", "snapshots": {"t": "snap"}}
+        "id": "s1", "renderer": "opengl", "display_server": "xvfb", "repeatability": None,
+        "snapshots": {"t": "snap"}}
     compare._run_once("/a", {"display": "auto"}, [], "opengl")
     monkeypatch.setattr(compare.platform, "NAME", "windows")     # QA XFA-1/XFK-1
     compare._run_once("/a", {}, [], "opengl")

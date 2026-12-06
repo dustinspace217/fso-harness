@@ -109,7 +109,13 @@ def test_hold_for_each_alignment(tmp_runtime):
     # an entry from a later run than the heartbeat's is sized from that run's start (FR6-3)
     _heartbeat(s, state=GP, gameplay_frames=100, mission_time=10.0, run_epoch=1)
     later = {"at": {"frame": 160, "t": 14.0, "state": GP, "epoch": 2}}
-    assert record._hold_for(s, later, "time") == ({"t": 14.0, "epoch": 2}, 14 * 10 + 30)
+    # (and its run must begin within a load's time, or the bridge drops it: FR7-3)
+    assert record._hold_for(s, later, "time") == ({"t": 14.0, "epoch": 2, "epoch_wait_sec": 120.0},
+                                                  14 * 10 + 30)
+    later_f = {"at": {"frame": 900, "run_frame": 25, "t": 14.0, "state": GP, "epoch": 2}}
+    _heartbeat(s, state=GP, gameplay_frames=800, mission_time=10.0, run_epoch=1, run_frames=700)
+    assert record._hold_for(s, later_f, "frame") == ({"run_frame": 25, "epoch": 2,
+                                                      "epoch_wait_sec": 120.0}, 25 / 5 + 30)
     # a key or click stamped from the heartbeat keeps its time too: its flag can be stale (FR1-7)
     key = {"at": {**ent["at"], "dialog": True, "approx": True}}
     assert record._hold_for(s, key, "time") == ({"dialog": True, "t": 14.0, "epoch": 1},
@@ -601,3 +607,43 @@ def test_a_damage_wait_is_refused_when_the_builds_hooks_are_off(monkeypatch):
         game.damage_condition("s1", "any")
     assert e.value.code == EXIT_REFUSED and "could not be scanned" in e.value.message
     assert calls == []
+
+
+@pytest.mark.parametrize("interrupt", ["death", "death:Alpha 2", "arrive", "depart", "message",
+                                       "player_hit"])
+def test_an_interrupt_whose_hooks_are_off_is_refused(obs, interrupt):
+    # QA FR7-1: with its hooks off an interrupt never fires and the advance would say nothing
+    s, sent, _, _ = obs
+    s.switches["hooks"] = None                           # an unscanned build (an AppImage)
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=5, interrupts=[interrupt]))
+    assert e.value.code == EXIT_REFUSED and "could not be scanned" in e.value.message
+    s.switches["hooks"] = ["On Ship Damage"]             # a build that lacks the hook
+    if interrupt != "player_hit":
+        with pytest.raises(HarnessError) as e:
+            observe.advance(s.id, observe.Advance(seconds=5, interrupts=[interrupt]))
+        assert "does not have" in e.value.message
+    assert sent == []
+
+
+def test_a_cut_off_copy_reads_as_dropped_for_every_window(tmp_runtime, monkeypatch):
+    # QA FR7-4: full next-to-last file, no last file (the marker never landed)
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    monkeypatch.setattr(observe, "EVENT_FILES", 3)
+    monkeypatch.setattr(observe, "EVENT_CHUNK", 2)
+    s = _s()
+    _channel_file(s, "events-0000.txt", "".join(json.dumps({"i": n, "k": "m"}) + "\n"
+                                                  for n in (1, 2)))
+    _channel_file(s, "events-0001.txt", "".join(json.dumps({"i": n, "k": "m"}) + "\n"
+                                                  for n in (3, 4)))
+    assert observe.events(s.id)["dropped"] is True
+    # QA FR7-5: the marker before the window still means later records were not kept
+    t = _s()
+    _channel_file(t, "events-0000.txt", json.dumps({"i": 1, "k": "events_on_disk_full"}) + "\n")
+    assert observe.events(t.id, since=2)["dropped"] is True
+    # the window edge: a missing record exactly at `since` counts
+    u = _s()
+    _channel_file(u, "events-0000.txt", "".join(json.dumps({"i": n, "k": "m"}) + "\n"
+                                                  for n in (1, 2, 3, 5)))
+    assert observe.events(u.id, since=4)["dropped"] is True
+    assert observe.events(u.id, since=5)["dropped"] is False

@@ -147,7 +147,10 @@ def repeatability(seed: int | None, extra_args: list[str], feats: dict,
                      "random table, table random ranges or a few shuffles")
     if feats.get("scanned") is False:
         notes.append("the build could not be scanned (an AppImage keeps its engine compressed), so "
-                     "its optional engine hooks are off: no deaths, arrivals or damage in events")
+                     "its optional engine hooks are off: no deaths, arrivals, departures, messages "
+                     "or damage in events or as advance interrupts, Lua's math.random is not "
+                     "reseeded per mission, a restart early in a mission can go unnoticed, and "
+                     "summary has no termination; a seed is passed only when you give one")
     elif not (flags.get("-headless") and flags.get("-fixed_dt")):
         notes.append("this build has no -headless/-fixed_dt (FSO PR #7897)")
     return {"level": level, "seed": seed if not multiplayer else None, "notes": notes}

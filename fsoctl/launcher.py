@@ -1122,7 +1122,12 @@ def _repeat_switches(req: LaunchRequest) -> dict:
     # AppImage) keeps the seed: every supported engine has -seed (QA FR6-1); its hook list is left
     # out, so the bridge says "not listed by the harness" instead of "not in this build".
     scanned = feats.get("scanned", True)
-    seed = resolve_seed(req) if feats["flags"].get("-seed") or not scanned else None
+    # unscanned: -seed only when the caller asked for one; an engine older than 23.0 (no -seed)
+    # packed as an AppImage would otherwise stop on an unknown-flag dialog (QA FR7-6)
+    if feats["flags"].get("-seed") or (not scanned and req.seed is not None):
+        seed = resolve_seed(req)
+    else:
+        seed = None
     return {"seed": seed, "hooks": feats["hooks"] if scanned else None,
             # The bridge compares mission event states once per mission second for the event
             # log (two sexp evaluations per event, at most 100 events).

@@ -152,6 +152,8 @@ def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
                                                    "hooks": [], "scanned": False})
     sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
     assert sw["seed"] == 3 and sw["hooks"] is None
+    # no seed asked for: none passed, since an unscanned engine may predate -seed (FR7-6)
+    assert launcher._repeat_switches(LaunchRequest(binary="x"))["seed"] is None
 
 
 def test_a_build_whose_strings_are_hidden_is_reported_as_unscanned():

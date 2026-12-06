@@ -28,7 +28,9 @@ def test_fsoctl_reads_as_many_files_as_the_bridge_may_write():
     lua = (REPO / "fsoctl/bridge/fso_harness_bridge/data/scripts/fsoharness.lua").read_text()
     trace = int(re.search(r"^H\.TRACE_MAX_CHUNKS = (\d+)", lua, re.M).group(1))
     events = int(re.search(r"^H\.EVFILE_MAX_CHUNKS = (\d+)", lua, re.M).group(1))
-    assert (trace, events) == (observe.TRACE_FILES, observe.EVENT_FILES)
+    chunk = int(re.search(r"^H\.EVFILE_CHUNK = (\d+)", lua, re.M).group(1))
+    assert (trace, events, chunk) == (observe.TRACE_FILES, observe.EVENT_FILES,
+                                      observe.EVENT_CHUNK)
 
 
 def test_the_cache_answer_is_not_reused_once_fsoctl_looks_for_other_names(tmp_runtime, tmp_path,
@@ -41,3 +43,13 @@ def test_the_cache_answer_is_not_reused_once_fsoctl_looks_for_other_names(tmp_ru
     assert features.of(str(exe))["hooks"] == ["On Ship Damage"]
     monkeypatch.setattr(features, "HOOKS", ("On Ship Damage", "On Load Complete"))
     assert features.of(str(exe))["hooks"] == ["On Ship Damage", "On Load Complete"]
+
+
+def test_a_change_of_cache_format_rescans_cached_builds(tmp_runtime, tmp_path, monkeypatch):
+    """A cached answer in an older shape (no "scanned") must not be reused: an AppImage cached as
+    all-absent would keep losing its seed (QA FR6-1, FR7-7)."""
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"\0-seed\0")
+    first = features._key(exe)
+    monkeypatch.setattr(features, "_FORMAT", "1")
+    assert features._key(exe) != first

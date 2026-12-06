@@ -1607,6 +1607,14 @@ function H.held(name)
 	local now = H.now_real()
 	H.hold_seen[name] = H.hold_seen[name] or now
 	local dl = tonumber(cmd.hold.deadline_sec)
+	-- a hold for a later run whose run has not begun within epoch_wait_sec: that run is not
+	-- coming (the replay did not restart as the recording did), so it is dropped like an expired
+	-- one instead of blocking the channel for its whole budget (QA FR7-3)
+	local ew = tonumber(cmd.hold.epoch_wait_sec)
+	local why = "held command expired in the bridge (its caller is gone)"
+	if ew and e and H.run_epoch < e and now - H.hold_seen[name] > ew then
+		dl, why = 0, "held command dropped: the mission run it belongs to never began"
+	end
 	if dl and now - H.hold_seen[name] > dl then
 		-- claimed by rename first, as run_command does: if the file cannot be taken (busy, or
 		-- withdrawn this instant) nothing is replied, so "nothing ran" is never said of a command
@@ -1618,8 +1626,7 @@ function H.held(name)
 		H.hold_seen[name] = nil
 		H.log_event("hold_expired", { seq = cmd.seq or json.null })
 		if tonumber(cmd.seq) then
-			H.reply(tonumber(cmd.seq), false, "held command expired in the bridge (its caller is gone)",
-			        "nothing ran", "refused")
+			H.reply(tonumber(cmd.seq), false, why, "nothing ran", "refused")
 		end
 		return "dropped"
 	end
@@ -1898,7 +1905,8 @@ function H.install_hooks()
 	for name, fn in pairs(H.HOOK_FNS) do
 		if not have[name] then
 			-- with no list, the bridge does not know what the build has: it says so
-			H.hooks_status[name] = listed and "not in this build" or "not listed by the harness"
+			H.hooks_status[name] = listed and "not in this build"
+				or "not listed by the harness (a build it could not scan, e.g. an AppImage)"
 		-- the engine's `engine` library is userdata, not a table (probed on a 26.3 build), so only
 		-- the function is checked
 		elseif engine == nil or type(engine.addHook) ~= "function" then

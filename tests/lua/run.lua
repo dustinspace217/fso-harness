@@ -1410,7 +1410,7 @@ test("hooks_are_subscribed_only_when_the_build_has_them", function(W)
 	cache(W)["switches.txt"] = nil
 	local H2 = boot(W)
 	eq(next(W.hooks_added), nil, "no list, no subscriptions")
-	eq(H2.hooks_status["On Ship Damage"], "not listed by the harness", "and it does not blame the build")
+	has(H2.hooks_status["On Ship Damage"], "not listed by the harness", "and it does not blame the build")
 end)
 
 test("a_failing_addhook_is_reported_not_raised", function(W)
@@ -2359,6 +2359,40 @@ test("the_off_gameplay_flush_runs_at_most_once_a_second", function(W)
 	W.clock = 102.6
 	frames(H, 1)
 	has(cache(W)["events-0000.txt"], "two", "then on the next second")
+	time = nil
+end)
+
+-- ---- QA round 11 (fix-round seat FR7) -----------------------------------------------------------
+test("a_hold_for_a_run_that_never_begins_is_dropped_after_its_wait", function(W)
+	local H = boot(W)
+	wall_clock(W)
+	send_held(W, 1, "sync", { t = 5, epoch = 1, epoch_wait_sec = 120, deadline_sec = 3600 })
+	frames(H, 1)
+	W.clock = 200
+	frames(H, 1)
+	eq(reply(W, 1), nil, "still waiting for its run within the wait")
+	W.clock = 230
+	frames(H, 1)
+	has(reply(W, 1).error, "never began", "dropped once its run is overdue, not after an hour (FR7-3)")
+	time = nil
+end)
+
+test("the_last_record_is_retried_off_gameplay_too", function(W)
+	local H = boot(W)
+	wall_clock(W)
+	H.EVFILE_CHUNK, H.EVFILE_MAX_CHUNKS = 2, 2
+	local real_open = cf.openFile
+	cf.openFile = function(name, mode, path)
+		if name == "events-0001.txt.tmp" then return nil end
+		return real_open(name, mode, path)
+	end
+	for n = 1, 3 do H.log_event("message", { text = "m" .. n }) end
+	truthy(H.evfile.final_pending, "the marker did not land")
+	cf.openFile = real_open
+	W.state = "GS_STATE_GAME_PAUSED"
+	W.clock = 102
+	frames(H, 1)
+	has(cache(W)["events-0001.txt"] or "", "events_on_disk_full", "the paused-frame flush retries it (FR7-7)")
 	time = nil
 end)
 
