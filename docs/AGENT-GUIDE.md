@@ -99,8 +99,9 @@ must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, 
 build", "not listed by the harness", or why it failed. A release build is run unpacked
 (`--appimage-extract`) through its `AppRun`; fsoctl reads the engine that script starts to
 learn its seed flag and hooks. Known limits of an AppRun session, as before this feature: AppRun
-passes its arguments on unquoted, so a pilot or mod name with a space reaches the engine split;
-`--sound` is refused; `crash_report` finds no core dump. A packed AppImage cannot be read: its
+passes its arguments on unquoted, so a mod name (or an existing pilot's name) with a space
+reaches the engine split, and the release folder's own path must not hold a space; `--sound` is
+refused; `crash_report` finds no core dump. A packed AppImage cannot be read: its
 hooks stay off (no deaths, arrivals, departures, messages or damage; the interrupts and waits fed
 by them are refused) and it gets a seed only when you give one. Engines older than 23.0 have no
 -seed. Goal changes, event

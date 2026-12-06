@@ -11,7 +11,7 @@ count; a compiler that merged the name into the tail of a longer string would ma
 absent, which only costs a feature, never a session.
 
 The scan reads the file once per (path, size, modification time) and keeps the answer in
-<runtime root>/engine-features.json, so a launch of a known build costs one stat.
+<runtime root>/engine-features.json, so a known build's image is not scanned again.
 """
 import hashlib
 import json
@@ -95,7 +95,7 @@ _APPRUN_EXEC = re.compile(r'exec\s+"?\$\{?HERE\}?"?/(bin/fs2_open_[^\s"]+)')
 
 def engine_file(binary: Path) -> Path:
     """Return the file to scan for `binary`: itself, or, when it is the launcher script of an
-    unpacked release (AppRun, which runs bin/fs2_open_* beside it with the same arguments), the
+    unpacked release (AppRun, which sets LD_LIBRARY_PATH and runs bin/fs2_open_* beside it), the
     engine that script starts. The script holds none of the engine's strings, so scanning it
     would find nothing. Used for the feature scan only: crash_report, --sound and the api_docs
     cache still go by the launched path (their gaps for an AppRun session: fso-harness DEF-Q-05).

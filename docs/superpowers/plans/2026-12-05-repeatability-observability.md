@@ -2,8 +2,8 @@
 
 ## Status (updated 2026-12-06)
 Phase: 2 of 4 (harness additions), in QA
-Done: Phase 1; Phase 2 built; QA rounds 1-15 local (pushed head is still 2154e24, pre-QA). Round 15 took round 14's AppRun extras back out (DEF-Q-05)
-Next: disposition the Fable seat's read of rounds 9-14; one fix-round seat on the last round; engine tier on the final commit; receipt; push
+Done: Phase 1; Phase 2 built; QA rounds 1-16 (round 15 took round 14's AppRun extras back out, DEF-Q-05; round 16 is test, comment and doc fixes only)
+Next: push PR #1 and watch CI (Windows job included); after it merges, the cleanup PR for issue #18 (DEF-Q-06); then Phase 3
 Blocked: nothing
 
 ## Goal (quoted)
@@ -103,12 +103,18 @@ Discussions. Phase 3 gets its own full QA.
   lines as pushed; fourteen fix rounds added +752. Rounds 10-14 answered a reviewer's inference that
   packed AppImages are a harness use case (Dustin: "I have never been asked or thought about appimage
   releases in the context of this harness"), then extended an AppRun fix to crash_report, --sound, the
-  api_docs cache and argument checks, which predate this PR. Round 15 keeps one thing from that line:
-  the feature scan reads the engine a release's AppRun starts (so a release run the usual way gets
-  the seed and hooks). The four round-14 extensions are reverted and tracked as DEF-Q-05. Rule for the
-  remaining rounds: code only for a defect in a feature this PR adds; anything else is recorded, not
-  built. Effect on function: an AppRun session's crash_report, --sound and argument handling behave as
-  they did before this PR.
+  api_docs cache and argument checks, which predate this PR. Round 15 (84a5e08) reverts those four
+  round-14 extensions and tracks them as DEF-Q-05. What stays from that line of work: the feature
+  scan reads the engine a release's AppRun starts (08c8e0f; a release run the usual way gets the seed
+  and hooks), with round 14's two hardenings of that lookup; and the rounds 10-12 handling of a file
+  the scan cannot read (hooks left out, a seed only when one is given, the Python-side refusals,
+  compare's warning, the repeatability note), which is reviewed and now applies only to a packed
+  AppImage or a wrapper script (its simplification is DEF-Q-06). Rule for the remaining rounds: code
+  only for a defect in a feature this PR adds; anything else is recorded, not built. Effect on
+  function: an AppRun session's crash_report, --sound and argument handling behave as they did before
+  this PR; and against 08c8e0f, a wrapper script NOT named AppRun with one engine in bin/ and no
+  recognisable exec line is no longer scanned through that engine (it reads as unscanned: hooks off,
+  a seed only when given), since such a script may start some other engine.
 
 ## Appendix: Deferments originated in Phases 1-2 (QA of PR #1)
 - **DEF-Q-01** · found by CR-15 and SL-14 (converged), sharpened by FR2-3/FR3-4 · decided at 8e1c787 ·
@@ -145,7 +151,7 @@ Discussions. Phase 3 gets its own full QA.
   it explicit). Options: keep the seed by default and rely on the documented 23.0 floor (round 10),
   or keep round 11's rule. Obsolete if DEF-Q-03 (scanning inside AppImages) lands.
 - **DEF-Q-05** · found by FR10-1/-2/-5/-6 and FR11-1..-6 (fix-round seats after rounds 13 and 14) ·
-  decided at round 15 · defer target: its own PR (indefinite) · MEDIUM · For a session started through
+  decided at 84a5e08 · defer target: its own PR (indefinite; issue #17) · MEDIUM · For a session started through
   an unpacked release's AppRun (all pre-existing): crash_report never finds the core dump (the dump
   records the engine's path, the session the script's); --sound is refused (ldd of a script); AppRun
   passes $@ unquoted, so a value with a space is split, and its own path may not hold a space; the
@@ -156,8 +162,18 @@ Discussions. Phase 3 gets its own full QA.
   engine loads the bundled 1.23.1). Fix direction: record the engine identity (resolved engine path
   and the loader environment the script sets) in the session at launch; crash, sound and docs read
   it; refuse or quote arguments by what the script does with $@. Detection today: --sound refuses
-  loudly; crash_report returns core None; the guide names all three. Obsolete if release builds stop
-  being run through AppRun.
+  loudly; crash_report returns core None; the guide names the argument, path, sound and crash limits
+  (the docs cache key and qtFRED's AppRun have no signal). Obsolete if release builds stop being run
+  through AppRun.
+- **DEF-Q-06** · found by FB-3, FB-4, FB-6, FB-7, FB-8 (Fable seat on rounds 9-14) and FR12-4/-5/-6 ·
+  decided at round 16 · defer target: one cleanup PR after PR #1 merges (issue #18; Dustin, 2026-12-06,
+  to "after this PR merges, one cleanup PR for issue #18": "Agreed") · LOW · Code that later fix
+  rounds made redundant, all correct as written: the Python hook pre-checks (the bridge refuses the
+  same requests); the unscanned tri-state; the events cap marker (ready.json's events_next answers
+  it); the bin/ guess in features.engine_file, its name gate and its test helper; a requested seed
+  that is not passed is not named in warnings. Why deferred: deleting it inside PR #1 opens new
+  diffs to review in a PR whose fix rounds kept adding surface. Signal: the map-parity test fails if
+  the two hook maps drift. Obsolete when #18 is done.
 
 ## Deferments register
 | ID | Severity | Title | Defer target | Status |
@@ -165,9 +181,10 @@ Discussions. Phase 3 gets its own full QA.
 | DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14) | open |
 | DEF-Q-02 | LOW | Trace runs in every session though only fixed-step runs compare | Phase 3 | open |
 | DEF-Q-05 | MEDIUM | AppRun sessions: crash_report core match, --sound, unquoted arguments, docs cache key, qtFRED AppRun | own PR, indefinite (#17) | open |
+| DEF-Q-06 | LOW | Cleanup of code made redundant by later fix rounds | cleanup PR after PR #1 merges (#18) | open |
 
 ### Resolved
 | ID | Severity | Title | Resolved by |
 |---|---|---|---|
 | DEF-Q-03 | MEDIUM | AppImage engines cannot be scanned | 08c8e0f: the feature scan reads the engine a release's AppRun starts; release builds run unpacked through AppRun, the way they have been run here. The other AppRun gaps are DEF-Q-05 |
-| DEF-Q-04 | MEDIUM | Default seed on unscanned builds | 08c8e0f: the harness's release path (an unpacked AppRun) is scanned, so it keeps its seed (Dustin, 2026-12-06: "I want you to be able to continue using the harness as you have been"). Accepted residual: a packed AppImage stays unscanned and gets a seed only when one is given |
+| DEF-Q-04 | MEDIUM | Default seed on unscanned builds | 08c8e0f: the harness's release path (an unpacked AppRun) is scanned, so it keeps its seed (Dustin, 2026-12-06: "I want you to be able to continue using the harness as you have been"). Accepted residual: a packed AppImage stays unscanned and gets a seed only when one is given (Dustin, same day: "I have never been asked or thought about appimage releases in the context of this harness") |

@@ -1,7 +1,10 @@
 """Consistency between fsoctl and the bridge: hook names, and the bridge's file caps that fsoctl
 reads up to."""
+import os
 import re
 from pathlib import Path
+
+import pytest
 
 from fsoctl import features, observe
 from tests.release_layout import release
@@ -91,15 +94,24 @@ def test_the_exec_line_picks_the_engine_and_only_an_apprun_gets_the_bin_guess(tm
                                                                               tmp_path):
     """QA FR10-3: with two engines in bin/ the exec line decides; without one, only a script
     named AppRun may guess the single engine beside it (another wrapper may run some other
-    engine), and an unsearchable bin/ reads as the script, not a traceback (FR10-8)."""
+    engine)."""
     apprun, engine = release(tmp_path / "r")
     (engine.parent / "fs2_open_25_0_1_x64_SSE2-FASTDBG").write_bytes(b"\0")
     assert features.engine_file(apprun) == engine                  # the exec line, not a guess
     apprun.write_text("#!/bin/sh\nrun it\n")
     assert features.engine_file(apprun) == apprun                  # two engines: no guess
     wrapper, _ = release(tmp_path / "w", apprun="#!/bin/sh\nexec gdb --args $@\n",
-                            name="run-fso.sh")
+                         name="run-fso.sh")
     assert features.engine_file(wrapper) == wrapper                # not an AppRun: no guess
+
+
+@pytest.mark.linux
+def test_an_unsearchable_bin_reads_as_the_script_not_a_traceback(tmp_runtime, tmp_path):
+    """QA FR10-8. Linux only: the case is made with a POSIX folder mode, which Windows does not
+    honour (FR12-1); skipped for root, who ignores it. On Python 3.14+ pathlib swallows the
+    error itself, so this pins the function's own handling on 3.12/3.13 (CI)."""
+    if os.geteuid() == 0:
+        pytest.skip("root ignores folder permissions")
     locked, _ = release(tmp_path / "l")
     (tmp_path / "l" / "bin").chmod(0)
     try:
