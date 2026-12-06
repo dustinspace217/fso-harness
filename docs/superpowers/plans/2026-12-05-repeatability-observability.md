@@ -3,7 +3,7 @@
 ## Status (updated 2026-12-05)
 Phase: 2 of 4 (harness additions)
 Done: Phase 1; Phase 2 built (damage wait, events on disk, Lua seed, reply-poll backoff, bridge_info verb), unit tier 2042 passed / 0 failed
-Next: full HIGH-RISK QA of phases 1-2
+Next: QA of phases 1-2 in progress (Discussion #16, issues #2-#15): fix rounds 1-4 done; then the whole-PR seat, regression set, receipt, push
 Blocked: nothing
 
 ## Goal (quoted)
@@ -88,3 +88,30 @@ Discussions. Phase 3 gets its own full QA.
   per-second totals, which would meet a wait up to a second late.
 - Stopped sessions: `events` reads the bridge's on-disk copy when the engine is gone, flagged
   `from_files`; the copy lags the live log by up to one mission second.
+- QA (2026-12-06): one fix-round seat reviewed rounds 2 and 3 together instead of one each (round 2
+  was committed while round 1's seat was running).
+- QA decision on #2: diverge reports `comparable: false` and the sampling skew without a fixed step,
+  instead of extrapolating positions (runs without a fixed step part for real within seconds anyway;
+  Phase 3's fixed step makes the hash exact).
+- QA finding FR1-1, probed: ba.getRealFrametime summed 189.75 s in 10.10 s of real time while paused;
+  bridge deadlines use time.getCurrentTime instead.
+- QA round 2 shrank the trace and events chunks to cut per-second rewrites; round 6 reverted it after
+  measuring (a 60-line chunk rewrite 0.063 ms vs 0.056 ms for 20 lines; the per-frame command listing
+  0.025 ms with a few files vs 0.95 ms with 2,440): fewer, larger files cost less.
+
+## Appendix: Deferments originated in Phases 1-2 (QA of PR #1)
+- **DEF-Q-01** · found by CR-15 and SL-14 (converged), sharpened by FR2-3/FR3-4 · decided at 8e1c787 ·
+  defer target: indefinite (issue #14) · MEDIUM · The bridge lists its channel folder every frame to
+  find command files, and the folder also holds the trace and events chunks, so each chunk file adds a
+  stat per frame (0.95 ms per frame at 2,440 files on a 26.3 build; at the caps of 240 + 200 files
+  about 0.2 ms); diverge also loads whole traces into memory. Why deferred: the measured cost at the
+  caps is small next to a frame, and the root fix moves files the bridge and fsoctl both depend on.
+  Fix direction: output chunks in a folder the per-frame listing does not scan, or poll for the next
+  expected command file by name; stream diverge. Obsolete when the channel layout changes or the
+  bridge stops listing per frame. Signal: the listing probe in the QA folder, frame_stats with
+  poll_events on vs off.
+
+## Deferments register
+| ID | Severity | Title | Defer target | Status |
+|---|---|---|---|---|
+| DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14) | open |
