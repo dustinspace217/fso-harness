@@ -274,7 +274,7 @@ assert said["ok"] is False and "SIGTERM" not in said["hint"] and "list" in said[
 # ---- guidance the server carries: instructions at session start, prompts as /commands --------
 ins = server.mcp.instructions
 assert ins and len(ins) <= 2048, len(ins or "")            # Claude Code truncates longer text
-for word in ("allow_eval", "sexp", "wait_for", "lua", "scratch_mod"):
+for word in ("allow_eval", "sexp", "wait_for", "lua", "scratch_mod", "advance", "watch_mission"):
     assert word in ins, word
 prompts = {p.name: p for p in asyncio.run(server.mcp.list_prompts())}
 assert set(prompts) == set(server.PROMPTS), set(prompts) ^ set(server.PROMPTS)
