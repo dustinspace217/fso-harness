@@ -1,9 +1,9 @@
 # Update notice and `fsoctl update` (2026-12-06)
 
 ## Status (updated 2026-12-06)
-Phase: 2 of 2 (`fsoctl update`, merged as b3ccd53); a follow-up closes its one open question
-Done: both phases with their QA; the owner's answer on issue #25 ("Do it if it's what is best"); the refusal during a rebase or bisect, with tests
-Next: review of the follow-up, PR, CI, merge; then cut release v0.2.0
+Phase: complete (2 of 2, plus the follow-up for issue #25)
+Done: the notice (#24), `fsoctl update` (#27), the refusal during a rebase, bisect or revert (#28); release v0.2.0 cut on 29a61ee and the real command run against it
+Next: nothing in this plan; issue #26 (two Windows points) waits for a Windows machine
 Blocked: nothing
 
 ## Goal (quoted)
