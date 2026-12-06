@@ -12,8 +12,8 @@ sys.platform itself:
 Where a caller's own logic differs by OS (which command line, which words in a hint, whether
 to retry), it asks a capability flag below when the difference is a property of the OS
 (GROUP_TIME_LIMIT, BUSY_FILES_REFUSE, GROUPS_PER_LOGIN, PREFS_PATH_ASCII_ONLY), or
-platform.NAME when it is one of a kind. NAME is read in launcher.py, build.py and
-compare.py; a new OS (Plan D) has to visit each of those and each flag.
+platform.NAME when it is one of a kind. NAME is read in launcher.py, build.py, compare.py,
+record.py and selfupdate.py; a new OS (Plan D) has to visit each of those and each flag.
 
 WHY modules picked at import and not classes or a registry: every facility already is a module
 of plain functions on Linux (scope.py, safefs.py, runner.py). Keeping that shape means the

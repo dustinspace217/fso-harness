@@ -121,6 +121,8 @@ CASES = {
 parser = cli.build_parser()
 tool_names = {t.name for t in asyncio.run(server.mcp.list_tools())}
 covered = {("list" if k == "list_sessions" else k) for k in CASES}
+# `fsoctl update` changes the harness's own code and is a person's decision: never a tool.
+assert not [n for n in tool_names if "update" in n], "the MCP server must not offer an update tool"
 assert covered == tool_names, (f"untested tools: {tool_names - covered}; "
                                f"stale: {covered - tool_names}")
 for fn_name, kwargs in CASES.items():

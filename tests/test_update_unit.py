@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import threading
+import time
 import urllib.error
 from pathlib import Path
 
@@ -395,3 +396,43 @@ def test_no_notice_means_nothing_is_marked(monkeypatch, capsys):
     order = _launch_cli(monkeypatch, None, True, {"id": "s1", "warnings": []})
     assert order == ["notice", "launch"]
     assert json.loads(capsys.readouterr().out)["warnings"] == []
+
+
+def test_update_asks_now_whatever_the_cache_or_the_off_switch_says(tmp_runtime, monkeypatch):
+    # conftest has the off switch set; `fsoctl update` is a person asking, so it does not apply
+    assert os.environ[update.OFF_ENV]
+    calls = _github(monkeypatch, json.dumps({"tag_name": "v9.9.9"}).encode())
+    assert update.newest_release() == "9.9.9" and not _cache().exists()
+    # a person who asked is given longer than the passing notice, per step and in all
+    assert calls[0][1] == update.ASKED_STEP_SEC > update._STEP_TIMEOUT_SEC
+    waits = []
+    real = update._fetch_bounded
+    monkeypatch.setattr(update, "_fetch_bounded",
+                        lambda total, fetch: waits.append(total) or real(total, fetch))
+    assert update.newest_release() == "9.9.9"
+    assert waits == [update.ASKED_WAIT_SEC] and update.ASKED_WAIT_SEC > update.TOTAL_WAIT_SEC
+
+    # and the longer wait is the one that is waited: a request that hangs is given up on after
+    # it, not after the notice's limit
+    monkeypatch.setattr(update, "_fetch_bounded", real)
+    monkeypatch.setattr(update, "ASKED_WAIT_SEC", 0.05)
+    monkeypatch.setattr(update, "TOTAL_WAIT_SEC", 30.0)
+    release = threading.Event()
+    monkeypatch.setattr(update, "_fetch_latest", lambda step: release.wait(20.0) and "9.9.9")
+    try:
+        began = time.monotonic()
+        assert update.newest_release() is None and time.monotonic() - began < 10.0
+    finally:
+        release.set()
+        for left in [t for t in threading.enumerate() if t.name == update._WORKER]:
+            left.join(5.0)          # gone before the stand-ins above are taken away again
+
+    def cannot_start(*budget):
+        raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(update, "_fetch_bounded", cannot_start)
+    assert update.newest_release() is None                  # the module's promise: never raises
+
+
+def test_the_notice_names_a_command_that_exists():
+    cli._load_verb_modules()
+    assert "`fsoctl update`" in update.text("0.2.0", "0.3.0") and "update" in cli.VERBS

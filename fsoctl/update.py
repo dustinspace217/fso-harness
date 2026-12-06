@@ -12,6 +12,10 @@ FSO_HARNESS_NO_UPDATE_CHECK set to anything turns the check off altogether.
 The one promise of this module: an optional notice never fails or cancels the command that
 asked. Every public function returns "nothing" on any error (see _quiet).
 
+One function stands outside "once a day" and the off switch: newest_release() asks GitHub every
+time it is called, for `fsoctl update` (selfupdate.py), where a person has asked. It installs
+nothing either; fetching the release is that verb's work.
+
 WHY a notice and not an updater (owner, 2026-12-06: "Notification, not silent update"): the
 harness starts engines, runs Lua and is driven by agents. Code that installed itself would let
 whoever can push to the repository run code on every user's machine, and replacing the code
@@ -39,6 +43,11 @@ _STEP_TIMEOUT_SEC = 2.0          # each network step (connect, TLS, one read) on
 # runs on a helper thread and is given up on after this long (mcp/server.py lists it in the
 # launch budget).
 TOTAL_WAIT_SEC = 4.0
+# The same two limits for `fsoctl update` (newest_release): there a person has asked and is
+# waiting on purpose, and the fetch that follows is given two minutes, so a slow link (a VPN, a
+# satellite hop) must not fail at the first step.
+ASKED_STEP_SEC = 10.0
+ASKED_WAIT_SEC = 20.0
 _READ_MAX = 1 << 20              # bytes of the reply read at most; a release record with long
                                  # notes and many attached files stays far below this
 _CACHE = "update-check.json"
@@ -63,8 +72,9 @@ def _plain(version: object) -> str | None:
     return ".".join(str(n) for n in got) if got else None
 
 
-def _fetch_latest() -> str | None:
-    """Ask GitHub for the latest release and return its version as "X.Y.Z", or None.
+def _fetch_latest(step: float = _STEP_TIMEOUT_SEC) -> str | None:
+    """Ask GitHub for the latest release and return its version as "X.Y.Z", or None. `step` is
+    the limit for each network step.
 
     None covers every way this can fail (offline, a timeout, a rate limit, a reply that is not
     the expected JSON, a tag that is not a version): a failed check must look exactly like
@@ -78,7 +88,7 @@ def _fetch_latest() -> str | None:
     req = urllib.request.Request(RELEASES_URL, headers={
         "Accept": "application/vnd.github+json", "User-Agent": "fso-harness-update-check"})
     try:
-        with urllib.request.urlopen(req, timeout=_STEP_TIMEOUT_SEC) as resp:
+        with urllib.request.urlopen(req, timeout=step) as resp:
             data = json.loads(resp.read(_READ_MAX))
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
         # OSError: no network, DNS, TLS, a timeout, an HTTP error status (urllib's errors are
@@ -88,8 +98,10 @@ def _fetch_latest() -> str | None:
     return _plain(data.get("tag_name")) if isinstance(data, dict) else None
 
 
-def _fetch_bounded() -> str | None:
-    """Run _fetch_latest on a helper thread and wait TOTAL_WAIT_SEC at most for it.
+def _fetch_bounded(total: float | None = None,
+                   fetch: Callable[[], str | None] | None = None) -> str | None:
+    """Run the request (`fetch`, by default _fetch_latest) on a helper thread and wait `total`
+    seconds at most for it (by default TOTAL_WAIT_SEC, read at call time).
 
     WHY a thread: the socket timeout bounds each step, not the whole request, and a name lookup
     is not bounded at all. A request still running after the wait is left behind (a daemon
@@ -98,12 +110,12 @@ def _fetch_bounded() -> str | None:
     box: list[str | None] = []
 
     def work() -> None:
-        box.append(_quiet(_fetch_latest))
+        box.append(_quiet(fetch or _fetch_latest))
 
     # daemon: a request that never comes back must not keep the process alive at exit either
     worker = threading.Thread(target=work, name=_WORKER, daemon=True)
     worker.start()
-    worker.join(TOTAL_WAIT_SEC)
+    worker.join(TOTAL_WAIT_SEC if total is None else total)
     return box[0] if box else None
 
 
@@ -202,11 +214,19 @@ def latest(current: str, now: float | None = None) -> str | None:
     return got[1] if got else None
 
 
+def newest_release() -> str | None:
+    """Ask GitHub now for the latest release ("X.Y.Z"), whatever the cache or the off switch
+    says: for `fsoctl update` (selfupdate.py), where a person has asked. Waits ASKED_WAIT_SEC
+    at most, with ASKED_STEP_SEC for each network step; None on any failure."""
+    return _quiet(_fetch_bounded, ASKED_WAIT_SEC, lambda: _fetch_latest(ASKED_STEP_SEC))
+
+
 def text(current: str, newest: str) -> str:
     """The one line shown, to a person or to an agent reading a launch reply. It says who acts on
     it: the guide tells agents the same, but an agent may never have loaded the guide."""
     return (f"fso-harness {newest} is available (this is {current}). For the person running the "
-            "harness: README \"Updating\" says how. An agent reports this and does not update.")
+            "harness: `fsoctl update` in a terminal (README \"Updating\"). An agent reports this "
+            "and does not update.")
 
 
 def launch_notice(current: str, now: float | None = None) -> str | None:

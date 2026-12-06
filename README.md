@@ -10,7 +10,8 @@ display that never touches your desktop, inside resource limits.
 It has two faces that do the same things:
 
 - `fsoctl`, a command-line tool (Python standard library only), and
-- an MCP server (`mcp/server.py`) exposing every `fsoctl` command as a tool.
+- an MCP server (`mcp/server.py`) exposing every `fsoctl` command as a tool, except
+  `fsoctl update`, which is for a person (see [Updating](#updating)).
 
 Linux, and Windows for game sessions (see [Windows](#windows) for what works there and what
 does not yet). License: [Unlicense](LICENSE), matching FSO's newer code.
@@ -119,19 +120,45 @@ bash mcp/register.sh             # registers it with Claude Code at user scope (
 ## Updating
 
 `fsoctl version`, and about one `fsoctl launch` a day, say when a newer release exists
-("fso-harness X.Y.Z is available"). Nothing installs itself, and no tool lets an agent update the
-harness: updating is yours to do. In a clone:
+("fso-harness X.Y.Z is available"). Nothing installs itself. To update a clone, stop your harness
+sessions and run, in a terminal:
 
 ```
-cd /path/to/fso-harness
+fsoctl update
+```
+
+It asks GitHub which release is the latest, fetches that one tag from the harness's repository
+(over HTTPS, with no credentials needed, whatever remotes your clone has) and fast-forwards the
+clone to it. That never loses work: git refuses when a local edit or an untracked file (ignored
+ones included) would be overwritten or your branch has commits of its own, and keeps edits to
+files the release does not touch. It refuses while a harness session runs (it looks twice, but
+cannot see a launch that is still starting, an idle MCP server, nor, on Windows, a session of
+another login or runtime folder: do not start one while it runs). Do not run it in
+the middle of a rebase or a bisect of the clone: git moves the commit out from under them and
+does not refuse. The command itself
+runs nothing from the new code: when it is done it tells you to restart Claude Code sessions (an
+MCP server that is still running would start the new code on its next tool call) and whether to
+run `bash mcp/setup.sh` (Windows: `powershell -ExecutionPolicy Bypass -File mcp\setup.ps1`)
+again. The bridge in the game folder is
+replaced at the next launch. It is git that does the work, so your own git configuration and
+hooks apply as for any git command (fixed for its own run: no auto-stash, no squash, git's own
+credential prompts off, and a limit on a stalled download). It needs git 2.27 or newer. One ref
+stays behind in the clone, `refs/fso-harness/release`, pointing at the last release fetched.
+
+`fsoctl update` is for a person. It is not an MCP tool, and when it is not run at a terminal (a
+cron job, most agent shells, or its output piped somewhere) it refuses unless given `--yes`. That
+stops an agent from running it by reflex; it is not a lock, since anything that can run commands
+can pass the flag. An agent should pass it only when you asked it to update. Not available on
+macOS yet, and not for a copy installed with `uv tool install .` (update the clone and install
+again). By hand, the same thing is:
+
+```
+cd /path/to/fso-harness          # stop harness sessions first
 git pull --ff-only               # the tip of the branch you track, which may be past the release
-bash mcp/setup.sh                # Windows: mcp\setup.ps1. Reinstalls the MCP server's pinned
-                                 # package; needed when the release notes say the pin changed.
+bash mcp/setup.sh                # reinstalls the MCP server's pinned package. Windows:
+                                 # powershell -ExecutionPolicy Bypass -File mcp\setup.ps1
+                                 # then restart Claude Code sessions: they load the new server
 ```
-
-Stop harness sessions first: the bridge in the game folder is replaced at the next launch, and
-that is refused while a session runs. If you installed a copy with `uv tool install .`, run it
-again from the updated clone. Restart Claude Code sessions so they load the new server.
 
 What the check does: at most once every 24 hours, one HTTPS request to
 `api.github.com/repos/dustinspace217/fso-harness/releases/latest`. It carries no credentials and
@@ -143,7 +170,8 @@ when it cannot be written, nothing is asked. A check waits 4 seconds at the very
 one is silent and is not repeated for a day (so a link that always needs longer never hears of a
 release; `fsoctl version` on another day, or the releases page, will). Two commands started in the
 same instant can both ask, and launches that overlap can each show the notice. Only `fsoctl version` and `fsoctl launch` check; the
-verbs that launch for their own purposes (validate, compare, replay ...) do not.
+verbs that launch for their own purposes (validate, compare, replay ...) do not. `fsoctl update`
+asks GitHub each time it is run, whatever the switch below says: there a person has asked.
 
 To turn it off, set `FSO_HARNESS_NO_UPDATE_CHECK` (to anything) and, for agent-driven sessions,
 run `mcp/register.sh` (Windows: `mcp\register.ps1`) again with it set: the server gets Claude
@@ -151,7 +179,12 @@ Code's environment, not that of the shell you type in, so the registration has t
 
 Releasing (maintainer): bump `VERSION` in `fsoctl/cli.py` and `version` in `pyproject.toml` (a
 test keeps them equal), merge, tag `vX.Y.Z` on `main` and publish a GitHub release for the tag.
-The notice compares against the latest release's tag.
+The notice compares against the latest release's tag. The tag must be exactly `v` + `VERSION`
+and sit on the commit that carries the bump: `fsoctl update` fetches `refs/tags/vX.Y.Z` by that
+name, and the copies already installed are the ones that do the fetching: a tag with the wrong
+name blocks `fsoctl update` for everyone until the right tag is added or a correctly cut release
+replaces it, and a tag on a commit without the bump leaves updated copies announcing that
+release for good.
 
 ## Windows
 

@@ -1,10 +1,10 @@
 # Update notice and `fsoctl update` (2026-12-06)
 
 ## Status (updated 2026-12-06)
-Phase: 1 of 2 (parts 1 and 2, the notice, through review; part 3, `fsoctl update`, is phase 2: Dustin "Build it")
-Done: design, scope audit, the notice, Phase A of QA (code review, tests, security) and the fix round answering it (unit tier 2184 passed)
-Next: the whole-PR read, PR and merge of the notice; then part 3 (design seat, build, review, PR); release v0.2.0 after both
-Blocked: nothing
+Phase: 2 of 2 (`fsoctl update`; phase 1, the notice, merged as 64fb375)
+Done: phase 1 with its QA; for phase 2 the design, a design seat (BUILD WITH CHANGES), Dustin's three rulings, the command, its tests against real git repositories, the review (three seats, a mutation run, cross-examination), a cross-family pass (three other model families), five fix rounds (the first four each read by one seat) and one seat on the whole PR
+Next: PR, CI on three systems, merge; the release v0.2.0 waits on Dustin's answer to issue #25
+Blocked: the release only (issue #25: refuse during a rebase or bisect, or not)
 
 ## Goal (quoted)
 Dustin, 2026-12-06: "What would it take to add an auto-update function for other folks who download
@@ -74,7 +74,92 @@ the release tag instead of whatever main holds, and one command instead of two.
 Architect scope audit before code. Then full QA, ELEVATED tier: code-reviewer, test-analyzer and
 security-auditor (network code), mutation pass on fsoctl/update.py.
 
+## Phase 2 as built: `fsoctl update` (fsoctl/selfupdate.py)
+Source of truth: GitHub's latest release tag says what is newest (asked fresh, update.newest_release);
+the code comes only from the harness's own repository address, one tag, fast-forward only; nothing
+from the new code is run. Order: refuse what can be refused (macOS, no terminal without --yes, no
+git, not the top folder of a clone, sessions running), ask GitHub, fetch `refs/tags/vB` from the fixed HTTPS address into
+a ref of its own (`refs/fso-harness/release`) with --no-tags, ask about sessions again,
+`git merge --ff-only --no-overwrite-ignore --no-autostash --no-squash` of that ref, check that
+the clone is at the release, then report (whether the commit moved, whether mcp/setup.*
+changed, what is left to do) with code that a git which cannot answer does not fail. Every git call: full path, fixed arguments, no stdin, no prompts, the caller's
+GIT_DIR-style variables removed, a timeout (exit 5). Probe 2026-12-06: the fetch-one-tag and
+fast-forward steps work for a lightweight and an annotated tag; a missing tag fails cleanly; an
+overlapping local edit makes git refuse and leaves the file.
+
 ## Deviations
+- **Phase 2, three changes to plan part 3, each put to Dustin as a Proposal and approved
+  (2026-12-06: "Yes to all").** (1) The code is fetched from the harness's own GitHub address, not
+  from whichever remote of the clone points there: no URL matching, no ssh keys or passwords, the
+  same for every clone; someone on a fork is updated from the harness's repository if their branch
+  can fast-forward. (2) No refusal for local edits or a detached HEAD: git's fast-forward already
+  refuses to overwrite an edit and carries the others along. (3) Without a terminal the command
+  refuses unless `--yes` is given; there is no y/N prompt.
+- **Phase 2, from the design seat (other):** fetch only the one tag (`--tags` would take every tag
+  and can fail on an unrelated local one); sessions are asked about again right before the merge;
+  macOS is refused by name (sessions cannot be told apart there yet); a part-way merge is answered
+  with "run `git status`"; the reply's `updated` comes from the commit before and after.
+- **Phase 2, from the review (behavioral-change, all inside this command; nothing merged before
+  them).** (1) The release is fetched into a ref of its own and that ref is merged: another fetch
+  in the clone between the two steps made the merge take a different commit (reproduced by the
+  security seat; two seats found it). (2) `--no-overwrite-ignore` on the merge: without it git
+  replaced, without a word, a file the user had told git to ignore when a release started
+  tracking that path (probed). (3) "At a terminal" means stdin AND stdout are terminals: what a
+  null stdin looks like differs by system, and the code-review seat reads Windows as calling it a
+  terminal; a real-process test runs on all three CI systems. Cost: `fsoctl update | tee` needs
+  --yes. (4) The refusal's hint no longer names --yes: the hint is what an agent tries next, and
+  the agents that see it are the ones that ran the command unasked. --yes stays in --help and
+  the README. (5) The clone test asks git (work tree and prefix) instead of looking for a `.git`
+  entry, so a copy sitting inside another repository is refused, and git's own reason is shown
+  when it cannot read the folder. (6) A session check that
+  cannot be answered, and a git that cannot be started, are this command's own errors saying
+  nothing was changed. (7) git is given its own stall limit for the transfer. (8) A clone that
+  already holds the release is answered "nothing was moved", with no steps to follow. (9) The
+  reply's steps are one text, a step per line, restart first, addressed to the person. (10)
+  `merge.autoStash` is switched off for the merge: with it on in the user's configuration git
+  stashed an overlapping edit, fast-forwarded and left conflict markers with exit code 0
+  (probed).
+- **Phase 2, a fix of the first fix round (other).** That round widened the list of variables
+  removed from git's environment to git's whole "local" list, which also dropped configuration a
+  container or wrapper passes that way (a proxy, safe.directory). Two reviewers caught it; the
+  three configuration variables stay now. Its first clone test compared a path printed by git
+  and reported every git failure as "not a clone"; replaced as in (5).
+- **Phase 2, known limits (accepted; in the module, the README or an error's hint, except the
+  last, which is recorded here only).** A launch that is
+  still starting, and an idle MCP server, are not seen by the session check. The terminal rule
+  is a speed bump, not a lock. The user's own git configuration and hooks apply. A merge killed
+  at its 60 s limit can leave the clone part-way (the hint says to run `git status`). The
+  integrity of the code rests on git's HTTPS connection to GitHub; there is no signature check.
+  On Windows, input and output both sent to the null device may still count as a terminal
+  (read from the C runtime's rule by two seats; not run).
+- **Phase 2, from the cross-family pass (behavioral-change).** One of its reviewers found, and probes
+  confirmed, that `branch.<name>.mergeOptions` on the harness clone's branch got past the
+  first auto-stash fix (`--autostash`: conflict markers, exit code 0) and that `--squash`
+  there wrote the release into the files and left the branch behind, answered "nothing was
+  moved". The merge now carries `--no-autostash --no-squash`, and the `-c merge.autoStash`
+  setting of the second fix round is gone (the flag covers both). Cost: git 2.27 or newer; an
+  older git refuses the flag by name and the files and the branch stay as they were. Reading
+  that fix, the same reviewer then predicted a third setting of the same kind and a probe confirmed it
+  (`--strategy=ours` there: a merge commit that keeps the old files, exit code 0). So the
+  command no longer trusts git's exit code alone: after the merge it checks that the clone's
+  commit is the release's, or did not move and already contains it, and fails loudly
+  otherwise (when git can say; a git that cannot answer does not fail a finished update). Its finding that tag pruning settings
+  could delete local tags did not reproduce on git 2.56.1 (rejected, ledger row). The tests
+  now run with an empty file in place of the developer's global git configuration. From the
+  other two: the reply names the folder for the setup step and gives the Windows command
+  that works under the default execution policy; `fsoctl update` gives GitHub 20 s (10 s a
+  step) where the passing notice gives 4 s; git is told not to open a login window
+  (`credential.interactive=false`); the test for "nothing is imported after the merge" watches
+  the import itself.
+- **Phase 2, open with Dustin (a Proposal, not built).** Two of its reviewers each found, and a probe
+  confirmed, that git fast-forwards in the middle of a paused rebase or a bisect of the clone:
+  the commit moves under them, and `bisect reset` or `rebase --abort` then undoes an update
+  that was reported done. The README says not to do it. Refusing it would be a new refusal
+  beside ruling 2 ("no refusal for local edits or a detached HEAD"), whose reason (git already
+  refuses) does not cover this state: his call.
+- **Phase 2, tracked for later (issues).** Windows: Python's timeout does not end git's helper
+  processes, so a stalled fetch can outlast its limit (four seats); whether a null device
+  counts as a terminal there (two seats).
 - **Part 3 will be built, as a second PR (Dustin, 2026-12-06, to the Proposal to leave it out:
   "Build it").** The notice (parts 1 and 2) merges first; `fsoctl update` follows with a design
   seat before code and its own review; the first release, v0.2.0, is cut after both.
@@ -118,3 +203,17 @@ security-auditor (network code), mutation pass on fsoctl/update.py.
   cache helpers; the regular-file check and the bool guard in `_fresh` are more than the goal
   strictly needs and stay because they are tested and inert. register.ps1's stored list has no
   test (as before this change).
+
+## Appendix: Deferments originated in Phase 2 (`fsoctl update`)
+- **DEF-U-01** (found by two reviewers of the cross-family pass; decided in the third fix round; defer
+  target: Dustin's ruling, before release v0.2.0; MEDIUM). Deferred: refusing `fsoctl update`
+  while a rebase or bisect of the clone is in progress. Why: a new refusal beside ruling 2,
+  whose reason does not cover this state. Signal: README "Updating" warns; issue #25 holds the
+  probe and three options. Fix direction: ask git for the state files before the fetch and
+  before the merge. Obsolete if: he rules for the README sentence only.
+- **DEF-U-02** (found by the code-review seat and all three reviewers of the cross-family pass; decided at
+  9321dba; defer target: the next work with a Windows machine in the loop; LOW). Deferred: a
+  job object so the time limit ends git's helper processes on Windows, and the probe of
+  whether a null device counts as a terminal there. Why: neither could be run during this
+  review. Signal: issue #26 holds both probes. Fix direction: `win_scope.run`'s kill-on-close
+  job; `GetConsoleMode` if the probe says so. Obsolete if: the probes show neither happens.
