@@ -88,7 +88,8 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
 - **Who hurt whom:** `damage` (optionally `target`), totals for this run of the mission.
   `available: false` means the build has no On Ship Damage hook (FSO before 2026-11-07).
   To wait for a hit: `wait_for` kind `damage`, value `any` or comma-separated
-  `target=SHIP`, `attacker=SHIP`, `lethal=1|0`; met by the first matching hit after the call,
+  `target=SHIP`, `attacker=SHIP`, `lethal=1|0` (a name containing a comma cannot be given);
+  met by the first matching hit after the call,
   and `detail.hit` is that hit (works as `advance`'s `until_kind` too).
 - **How it ended:** `summary`: `termination` (running, player_died, mission_end),
   goals, simulated seconds, seed.

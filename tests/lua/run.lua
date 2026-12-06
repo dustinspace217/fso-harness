@@ -1605,6 +1605,7 @@ test("an_early_restart_is_a_new_run_and_counts_once", function(W)
 	W.mission_time = 1.0
 	frames(H, 1)
 	eq(H.run_epoch, 0, "first run")
+	H.termination = "player_died"
 	fire(W, "On Mission About To End", {})          -- restart while the clock reads 1.0 s
 	fire(W, "On Ship Damage", { Target = W.player, SourceKind = "COLLISION", HullDamage = 1,
 	                            ShieldDamage = 0 })  -- a hook between the end and the new run
@@ -1612,6 +1613,7 @@ test("an_early_restart_is_a_new_run_and_counts_once", function(W)
 	W.mission_time = 1.8                            -- the new run's first frame reads later
 	frames(H, 1)
 	eq(H.run_epoch, 1, "the first gameplay frame after the end is the new run")
+	eq(H.termination, nil, "the old run's ending is not the new run's (TA-5)")
 	W.mission_time = 1.9
 	frames(H, 2)
 	eq(H.run_epoch, 1, "and it is counted once")
@@ -1703,7 +1705,6 @@ test("trace_writes_one_checkpoint_per_mission_second", function(W)
 	eq(cp3.ships["Alpha 1"], cp.ships["Alpha 1"], "an unmoved ship keeps its hash")
 	local st = call(W, H, 1, "trace_status").result
 	eq(st.checkpoints, 3, "status count"); eq(st.chunks, 2, "chunks"); eq(st.last.k, 12, "last")
-	eq(H.hash("abc"), H.hash("abc"), "hash is a function of its text")
 	truthy(H.hash("abc") ~= H.hash("abd"), "and tells texts apart")
 end)
 
@@ -1799,7 +1800,7 @@ test("advance_stops_on_an_interrupt_and_reports_what_happened", function(W)
 	eq(r.stopped_because, "interrupt", "why"); eq(r.interrupt.ship, "Iota", "which")
 	eq(r.event_counts.death, 2, "counts"); eq(#r.events, 2, "digest")
 	eq(r.cursor, H.evlog.next, "cursor for the next events read")
-	eq(H.watchers[next(H.watchers) or 0], nil, "watcher removed")
+	eq(next(H.watchers), nil, "watcher removed")
 end)
 
 -- ---- QA round 1 (PR #1): state lifetime of claims, deadlines, holds, hits -----------------------

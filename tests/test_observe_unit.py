@@ -495,3 +495,12 @@ def test_a_linked_events_file_is_refused(tmp_runtime, tmp_path, monkeypatch):
     with pytest.raises(HarnessError) as e:
         observe.events(s.id)
     assert e.value.code == EXIT_REFUSED
+
+
+def test_a_damage_wait_sends_its_filters_to_the_bridge(obs):
+    # QA MU-13: wait_for must send the parsed filters, not drop them
+    s, sent, answers, _ = obs
+    s.switches["hooks"] = ["On Ship Damage"]
+    answers.append({"met": True, "detail": {}, "frame": 1, "t": 1.0})
+    game.wait_for(s.id, "damage", "target=Alpha 1,lethal=1", timeout=5)
+    assert sent[0][0] == "wait" and sent[0][1]["value"] == {"target": "Alpha 1", "lethal": True}
