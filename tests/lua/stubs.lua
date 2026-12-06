@@ -161,15 +161,21 @@ function M.install()
 				return M.handle({ read = function() return text end, close = function() end })
 			end
 			local buf = {}
-			-- write returns how many pieces it wrote and flush whether the data reached the disk,
-			-- as the engine's do (file.cpp); W.disk_full makes both say the disk is full
+			-- write returns how many pieces it wrote, flush whether buffered data reached the disk,
+			-- and seek() the bytes taken, as the engine's do (file.cpp). The failure modes, one each:
+			-- W.disk_full (nothing fits: write 0), W.flush_fail (the flush fails), W.disk_short (a
+			-- large write fills the disk partway: write still counts it, only half is taken)
+			local taken = 0
 			return M.handle({
 				write = function(_, s)
 					if W.disk_full then return 0 end
+					if W.disk_short then s = string.sub(s, 1, math.floor(#s / 2)) end
 					buf[#buf + 1] = s
+					taken = taken + #s
 					return 1
 				end,
-				flush = function() return not W.disk_full end,
+				flush = function() return not W.flush_fail end,
+				seek = function() return taken end,
 				close = function() d[name] = table.concat(buf) end,
 			})
 		end,

@@ -380,7 +380,11 @@ def diverge(sid_a: str, sid_b: str) -> dict:
             and isinstance(first.get("mission_time_b"), (int, float)):
         first["sample_skew_sec"] = float(round(abs(first["mission_time_a"]
                                                    - first["mission_time_b"]), 3))
-    if levels == ["fixed_step", "fixed_step"] and not same_step:
+    if levels == ["fixed_step", "fixed_step"] and None in (_as_float(steps[0]),
+                                                           _as_float(steps[1])):
+        out["comparable_note"] = (f"-fixed_dt was given without a numeric step ({steps[0]} / "
+                                  f"{steps[1]}), so the runs' steps cannot be compared")
+    elif levels == ["fixed_step", "fixed_step"] and not same_step:
         out["comparable_note"] = (f"both runs had a fixed timestep, but not the same one "
                                   f"({steps[0]} / {steps[1]}): their seconds hold different "
                                   "numbers of steps, so they cannot match exactly")

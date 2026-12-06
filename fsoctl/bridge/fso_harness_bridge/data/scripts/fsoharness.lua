@@ -107,10 +107,12 @@ local function write_atomic(name, text)
 	local f = cf.openFile(tmp, "w", H.DIR)
 	if not (f and f:isValid()) then return false end
 	-- A full disk does not fail the open, only the write: f:write counts the pieces it wrote (one
-	-- here) and f:flush is false when the data could not reach the disk; close reports nothing
-	-- (file.cpp). Without these checks a truncated file was renamed over the good one and the
-	-- write reported success (QA FR3-2).
-	local wrote = f:write(text) == 1 and f:flush()
+	-- here, even when only part of the text fit), f:flush is false when buffered data could not
+	-- reach the disk, and f:seek() is the bytes the write actually took (cftell), which catches a
+	-- disk that fills partway through a large write; close reports nothing (file.cpp). Without
+	-- these checks a truncated file was renamed over the good one and reported success (QA FR3-2,
+	-- FR4-1).
+	local wrote = f:write(text) == 1 and f:flush() and f:seek() == #text
 	f:close()
 	if not wrote then
 		cf.deleteFile(tmp, H.DIR)
@@ -1600,7 +1602,14 @@ function H.held(name)
 		return false
 	end
 	local held = H.held_now(cmd.hold, f, t, e)
-	if not held then H.hold_seen[name] = nil end
+	if not held then
+		H.hold_seen[name] = nil
+		if cmd.hold.dialog == true and not H.in_dialog then
+			-- a dialog hold released by its time with no popup up: logged with its command, since
+			-- the popup it answered may simply not have come yet in this run (QA FR3-3, FR4-2)
+			H.log_event("hold_released_by_time", { seq = cmd.seq or json.null, hold_t = t or json.null })
+		end
+	end
 	return held
 end
 
@@ -1612,7 +1621,6 @@ function H.held_now(hold, f, t, e)
 		local past = t and H.state_name() == "GS_STATE_GAME_PLAY" and (now_t() or 0) >= t
 		-- released by its time with no popup up: logged, since the popup it answered may simply
 		-- not have come yet in this run (QA FR3-3); replay lists it under released_late
-		if past then H.log_event("hold_released_by_time", { t = t }) end
 		return not past
 	end
 	if H.in_dialog or H.state_name() ~= "GS_STATE_GAME_PLAY" then return true end

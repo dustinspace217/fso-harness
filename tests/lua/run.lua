@@ -2165,11 +2165,14 @@ end)
 test("a_full_disk_never_replaces_a_good_file", function(W)
 	local H = boot(W)
 	truthy(H.write_atomic("probe.txt", "good\n"), "a normal write succeeds")
-	W.disk_full = true
-	eq(H.write_atomic("probe.txt", "new\n"), false, "a write that cannot reach the disk fails (FR3-2)")
-	eq(cache(W)["probe.txt"], "good\n", "and the good file stays")
-	eq(cache(W)["probe.txt.tmp"], nil, "with no temp file left behind")
-	W.disk_full = nil
+	-- each check on its own (FR4-3): nothing fits, the flush fails, the disk fills partway
+	for _, mode in ipairs({ "disk_full", "flush_fail", "disk_short" }) do
+		W[mode] = true
+		eq(H.write_atomic("probe.txt", "a longer new text\n"), false, mode .. ": the write fails")
+		eq(cache(W)["probe.txt"], "good\n", mode .. ": the good file stays")
+		eq(cache(W)["probe.txt.tmp"], nil, mode .. ": no temp file left behind")
+		W[mode] = nil
+	end
 end)
 
 test("a_failure_in_mid_chunk_keeps_what_the_chunk_already_saved", function(W)
@@ -2219,6 +2222,8 @@ test("a_dialog_hold_released_by_its_time_is_logged", function(W)
 	frames(H, 1)
 	truthy(reply(W, 1), "released by its time")
 	eq(H.evlog.counts.hold_released_by_time, 1, "and logged, since its popup may be late (FR3-3)")
+	local rec = H.read_events(0, 100, { "hold_released_by_time" }).events[1]
+	eq(rec.seq, 1, "naming the command (FR4-2)"); eq(rec.hold_t, 5, "and its recorded time")
 end)
 
 test("an_advance_with_no_open_damage_reports_null", function(W)

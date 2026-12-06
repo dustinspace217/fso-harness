@@ -397,6 +397,10 @@ def test_diverge_says_when_runs_without_a_fixed_step_cannot_be_compared_exactly(
     _trace(f, [[_cp(2, "y", {"A": "2"})]])
     r3 = observe.diverge(c.id, f.id)
     assert r3["comparable"] is False and "not the same one" in r3["comparable_note"]
+    g = _s(extra_args=["-headless", "-fixed_dt"])               # no step given (FR4-4)
+    _trace(g, [[_cp(2, "y", {"A": "2"})]])
+    r4 = observe.diverge(c.id, g.id)
+    assert r4["comparable"] is False and "without a numeric step" in r4["comparable_note"]
 
 
 @pytest.mark.symlinks
