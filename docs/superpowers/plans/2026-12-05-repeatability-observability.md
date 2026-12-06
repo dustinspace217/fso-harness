@@ -164,7 +164,7 @@ Discussions. Phase 3 gets its own full QA.
 |---|---|---|---|---|
 | DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14) | open |
 | DEF-Q-02 | LOW | Trace runs in every session though only fixed-step runs compare | Phase 3 | open |
-| DEF-Q-05 | MEDIUM | AppRun sessions: crash_report core match, --sound, unquoted arguments, docs cache key, qtFRED AppRun | own PR, indefinite | open |
+| DEF-Q-05 | MEDIUM | AppRun sessions: crash_report core match, --sound, unquoted arguments, docs cache key, qtFRED AppRun | own PR, indefinite (#17) | open |
 
 ### Resolved
 | ID | Severity | Title | Resolved by |
