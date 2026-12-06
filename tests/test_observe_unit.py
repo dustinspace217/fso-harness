@@ -73,10 +73,16 @@ def test_input_actions_carry_an_approximate_stamp(tmp_runtime):
     s = _s()
     _heartbeat(s, state=GP, gameplay_frames=40, mission_time=3.5)
     record.append(s, "keys", {"keys": ["Return"]})
-    assert record.load(s.id)[0]["at"] == {"frame": 40, "t": 3.5, "state": GP, "approx": True}
+    assert record.load(s.id)[0]["at"] == {"frame": 40, "t": 3.5, "state": GP, "approx": True,
+                                          "dialog": False}
     _heartbeat(s, state=GP, frame=3)                       # an older bridge: no gameplay count
     record.append(s, "keys", {"keys": ["Return"]})
     assert "at" not in record.load(s.id)[1]
+    # under a popup (still GAME_PLAY) in the mission's second run: both must reach replay
+    _heartbeat(s, state=GP, gameplay_frames=41, mission_time=4.0, popup="Warp out?", run_epoch=1)
+    record.append(s, "click", {"x": 1, "y": 1})
+    at = record.load(s.id)[2]["at"]
+    assert at["dialog"] is True and at["epoch"] == 1
 
 
 # ---- replay alignment -------------------------------------------------------------------------
@@ -93,6 +99,17 @@ def test_hold_for_each_alignment(tmp_runtime):
     assert record._hold_for(s, {"t": 1.0}, "time") is None
     # Already past the stamp: no wait beyond the slack.
     assert record._hold_for(s, {"at": {"t": 5.0, "state": GP}}, "time") == ({"t": 5.0}, 30)
+    # Taken under a popup (the answer to it): held for a popup frame, not a gameplay time (CR-1)
+    pop = {"at": {**ent["at"], "dialog": True}}
+    assert record._hold_for(s, pop, "time") == ({"dialog": True, "epoch": 1}, 4 * 10 + 30)
+
+
+def test_a_replayed_advance_gets_the_budget_advance_itself_uses():
+    # QA CR-4: an until-only advance was re-sent with a flat 30 s and timed out
+    assert record._reissue_timeout("advance", {"seconds": 5}) == 80
+    assert record._reissue_timeout("advance", {"until": {"kind": "goal"}}) == \
+        observe.ADVANCE_UNTIL_ONLY_SEC + 30
+    assert record._reissue_timeout("sexp", {"expr": "( true )"}) == 30
 
 
 def test_replay_holds_gameplay_actions_and_syncs_before_input(tmp_runtime, monkeypatch):
@@ -161,7 +178,7 @@ def test_wait_for_waits_in_the_bridge(obs):
     answers.append({"met": True, "detail": 12.0, "frame": 40, "t": 12.0})
     r = game.wait_for(s.id, "mission_time", 12.0, timeout=20)
     assert (r["met"], r["frame"], r["mission_time"]) == (True, 40, 12.0)
-    assert sent == [("wait", {"kind": "mission_time", "value": 12.0}, 20)]
+    assert sent == [("wait", {"kind": "mission_time", "value": 12.0, "deadline_sec": 50.0}, 20)]
 
 
 @pytest.mark.parametrize("first", [
@@ -240,11 +257,14 @@ def test_advance_sends_its_request_with_a_matching_timeout(obs):
     s, sent, _, _ = obs
     observe.advance(s.id, observe.Advance(seconds=5, interrupts=["death:Alpha 2", "player_hit"],
                                           pause_after=False))
-    assert sent[-1] == ("advance", {"pause_after": False, "seconds": 5,
+    # deadline_sec: the bridge's own bound, past the caller's timeout (QA CR-5/TA-6/SL-11)
+    assert sent[-1] == ("advance", {"pause_after": False, "seconds": 5, "deadline_sec": 110.0,
                                     "interrupts": ["death:Alpha 2", "player_hit"]}, 80)
     observe.advance(s.id, observe.Advance(until_kind="mission_time", until_value="30"))
-    assert sent[-1] == ("advance", {"pause_after": True, "interrupts": [],
+    assert sent[-1] == ("advance", {"pause_after": True, "interrupts": [], "deadline_sec": 630.0,
                                     "until": {"kind": "mission_time", "value": 30.0}}, 600)
+    observe.advance(s.id, observe.Advance(until_kind="collision", until_value="x"))
+    assert sent[-1][1]["until"] == {"kind": "collision", "value": "now"}   # no counter sent
 
 
 @pytest.mark.parametrize("req, code", [
@@ -360,14 +380,12 @@ def test_compare_gets_the_trace_or_an_error_never_a_raise(tmp_runtime):
 
 # ---- the damage wait's condition (game.damage_condition) --------------------------------------
 
-def _fake_check(monkeypatch, total):
-    """Make game.call answer the baseline check with `total` hits; return the list of calls made."""
+def _game(monkeypatch, hooks=("On Ship Damage",)):
+    """Make game._require_game answer with a session whose build has `hooks`; record calls."""
     calls = []
-
-    def fake(sid, verb, args, timeout=None):
-        calls.append((verb, args))
-        return {"met": False, "detail": {"total": total, "hit": None}}
-    monkeypatch.setattr(game, "call", fake)
+    sess = type("S", (), {"switches": {"hooks": list(hooks), "observe": 1}})()
+    monkeypatch.setattr(game, "_require_game", lambda sid: sess)
+    monkeypatch.setattr(game, "call", lambda *a, **k: calls.append(a) or {})
     return calls
 
 
@@ -379,28 +397,32 @@ def _fake_check(monkeypatch, total):
                                                    "lethal": True}),
     ("LETHAL=0", {"lethal": False}),
 ])
-def test_damage_condition_parses_filters_and_numbers_from_now(monkeypatch, value, want):
-    calls = _fake_check(monkeypatch, 41)
-    assert game.damage_condition("s1", value) == {**want, "since": 41}
-    assert calls == [("check", {"kind": "damage", "value": {"since": 0}})]
+def test_damage_condition_parses_filters_and_sends_no_counter(monkeypatch, value, want):
+    calls = _game(monkeypatch)
+    # no "since": the bridge counts from its own last hit when it takes the command, so a
+    # replayed command never carries the recording session's count (QA CR-4/SL-2)
+    assert game.damage_condition("s1", value) == want
+    assert calls == []
 
 
-@pytest.mark.parametrize("value", ["target", "colour=red", "target=", "lethal=yes", "target=A;x"])
+@pytest.mark.parametrize("value", ["target", "colour=red", "target=", "lethal=yes"])
 def test_damage_condition_refuses_malformed_filters(monkeypatch, value):
-    _fake_check(monkeypatch, 0)
-    if value == "target=A;x":          # a name is compared in the bridge, never put in a sexp
-        assert game.damage_condition("s1", value)["target"] == "A;x"
-        return
+    _game(monkeypatch)
     with pytest.raises(HarnessError) as e:
         game.damage_condition("s1", value)
     assert e.value.code == EXIT_USAGE
 
 
-def test_damage_condition_needs_a_bridge_that_counts_hits(monkeypatch):
-    monkeypatch.setattr(game, "call", lambda *a, **k: {"met": False, "detail": "unknown wait kind"})
+def test_damage_condition_keeps_sexp_characters_in_names(monkeypatch):
+    _game(monkeypatch)                 # a name is compared in the bridge, never put in a sexp
+    assert game.damage_condition("s1", "target=A;x")["target"] == "A;x"
+
+
+def test_damage_wait_is_refused_on_a_build_without_the_damage_hook(monkeypatch):
+    _game(monkeypatch, hooks=("On Ship Arrive",))
     with pytest.raises(HarnessError) as e:
         game.damage_condition("s1", "any")
-    assert "no hit count" in e.value.message
+    assert e.value.code == EXIT_REFUSED and "On Ship Damage" in e.value.message
 
 
 # ---- the event log's on-disk copy (observe.events_from_files) -------------------------------
@@ -424,4 +446,13 @@ def test_events_of_a_stopped_session_with_no_files_is_empty(tmp_runtime, monkeyp
     s = _s()
     monkeypatch.setattr(launcher, "alive", lambda sess: False)
     r = observe.events(s.id)
-    assert r["events"] == [] and r["next"] == 0 and r["from_files"] is True
+    # next 1, as the live log answers for an empty log (QA TA-15)
+    assert r["events"] == [] and r["next"] == 1 and r["from_files"] is True
+
+
+def test_events_of_a_stopped_session_without_an_on_disk_log_say_so(tmp_runtime, monkeypatch):
+    s = _s(switches={"seed": 5})                         # launched by an fsoctl with no event log
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    with pytest.raises(HarnessError) as e:
+        observe.events(s.id)
+    assert e.value.code == EXIT_REFUSED and "no event log on disk" in e.value.message

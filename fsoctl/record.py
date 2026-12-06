@@ -84,8 +84,11 @@ def _approx_at(sess: Any) -> dict | None:
     hb = _heartbeat(sess)
     if not hb or not isinstance(hb.get("gameplay_frames"), int):
         return None
-    return {"frame": hb["gameplay_frames"], "t": hb.get("mission_time"),
-            "state": hb.get("state"), "approx": True}
+    at = {"frame": hb["gameplay_frames"], "t": hb.get("mission_time"),
+          "state": hb.get("state"), "approx": True, "dialog": hb.get("popup") is not None}
+    if isinstance(hb.get("run_epoch"), int):     # older bridges put no epoch in the heartbeat
+        at["epoch"] = hb["run_epoch"]
+    return at
 
 
 def entry(sess: Any, kind: str, args: dict, seq: int | None = None) -> dict:
@@ -243,10 +246,13 @@ _MIN_FPS = 5.0                 # frames per second assumed when a frame hold is 
 def _hold_for(sess: session.Session, ent: dict, align: str) -> tuple[dict, float] | None:
     """Return (hold, extra seconds) for re-issuing `ent` under `align`, or None for no hold.
 
-    Only an entry that ran during normal gameplay is held (the bridge releases holds only on
-    gameplay frames). The budget comes from how far the replay is behind the stamp now, read from
-    the heartbeat: mission seconds can take up to 10x longer in wall time at the lowest time
-    compression (game._pilot_timeout's rule), and frames are assumed no slower than _MIN_FPS.
+    Only an entry taken in GS_STATE_GAME_PLAY is held. One taken under a popup (at.dialog, e.g.
+    the answer to it) is held for a popup frame instead of a gameplay one (hold.dialog): the
+    bridge would never release it on a gameplay frame while that popup is up, and sending it
+    early would find no popup to answer. The budget comes from how far the replay is behind the
+    stamp now, read from the heartbeat: mission seconds can take up to 10x longer in wall time at
+    the lowest time compression (game._pilot_timeout's rule), and frames are assumed no slower
+    than _MIN_FPS.
     """
     at = ent.get("at")
     if align == "wall" or not isinstance(at, dict) or at.get("state") != _GAMEPLAY:
@@ -267,7 +273,23 @@ def _hold_for(sess: session.Session, ent: dict, align: str) -> tuple[dict, float
         extra = max(0, behind) / _MIN_FPS
     else:
         return None
+    if at.get("dialog") is True:
+        hold = {"dialog": True, **({"epoch": hold["epoch"]} if "epoch" in hold else {})}
     return hold, min(extra, _HOLD_MAX_SEC) + _HOLD_SLACK_SEC
+
+
+def _reissue_timeout(kind: str, args: dict) -> float:
+    """Return the wall-clock budget for re-sending a journaled command: an advance gets the same
+    budget observe.advance gives it (10x its seconds plus 30, or the until-only maximum when it
+    has no seconds; QA CR-4: a flat 30 s timed out every until-only advance), anything else 30 s.
+    """
+    if kind == "advance":
+        sec = args.get("seconds")
+        if isinstance(sec, (int, float)) and not isinstance(sec, bool):
+            return float(sec) * 10 + 30
+        from . import observe  # noqa: PLC0415 - observe -> channel -> this module
+        return observe.ADVANCE_UNTIL_ONLY_SEC + 30
+    return 30.0
 
 
 def _issue_held(sid: str, ent: dict, held: tuple[dict, float] | None) -> None:
@@ -308,7 +330,7 @@ def _issue(sid: str, kind: str, args: dict) -> None:
     elif kind == "sexp":
         game.sexp(sid, args["expr"], args.get("mode", "eval"))
     else:
-        game.call(sid, kind, args, timeout=30 + float(args.get("seconds", 0)) * 10)
+        game.call(sid, kind, args, timeout=_reissue_timeout(kind, args))
 
 
 def _runnable(entries: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:

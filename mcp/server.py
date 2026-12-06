@@ -559,7 +559,11 @@ def advance(id: str, seconds: float | None = None, until_kind: str | None = None
     early: player_hit, player_hull_below:N, message, death, death:SHIP, arrive, depart, goal,
     event, collision. Reply: stopped_because, ran_seconds, player hull/shields, event_counts,
     events (first 30) and cursor (for events). Works from paused. Not in multiplayer."""
-    until = ([f"--until-kind={until_kind}", f"--until-value={until_value}"] if until_kind
+    # collision and damage need no value ("any"); for the other kinds a missing value is left out,
+    # so fsoctl refuses it with its own message instead of being sent the text "None" (QA CR-17)
+    if until_value is None and until_kind in ("collision", "damage"):
+        until_value = "any"
+    until = ([f"--until-kind={until_kind}", *_opt("until-value", until_value)] if until_kind
              else [])
     ints = [f"--interrupt={i}" for i in interrupts or []]
     budget = timeout if timeout is not None else (seconds * 10 + 30 if seconds else 600)

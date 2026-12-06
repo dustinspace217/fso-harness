@@ -294,6 +294,7 @@ _WAIT_KINDS = ("state", "mission_time", "event_true", "event_false", "destroyed"
                "goal", "log", "collision", "damage")
 _DAMAGE_KEYS = ("target", "attacker", "lethal")
 _WAIT_WHAT = {"collision": "a new contact", "damage": "a matching hit"}  # timeout wording
+_DEADLINE_SLACK_SEC = 30.0     # bridge-side deadline beyond the caller's own timeout
 _WAIT_MAX_SEC = 3600.0
 
 
@@ -409,14 +410,19 @@ def _poll_once(sid: str, kind: str, value: Any, log: dict | None) -> tuple[bool,
 
 
 def damage_condition(sid: str, value: Any) -> dict:
-    """Turn a `damage` wait value into the bridge's condition, numbered from the hits so far.
+    """Turn a `damage` wait value into the bridge's condition.
 
     Receives the session id and the value: "any" (or empty) for any hit, or comma-separated
-    filters target=SHIP, attacker=SHIP, lethal=1|0. Returns {"since": hit count now, plus the
-    filters given}, so only a hit after this call can meet it. The bridge compares the names
-    itself (no sexp is built from them). Raises EXIT_USAGE on an unknown or malformed filter and
-    EXIT_BRIDGE when the bridge has no hit count (a bridge older than the damage wait).
+    filters target=SHIP, attacker=SHIP, lethal=1|0. Returns the filters as a dict; the bridge counts
+    from the hit it has seen last when it takes the command (H.claim_cond), so no session counter
+    is sent (a replayed command would carry the recording's). The bridge compares the names itself
+    (no sexp is built from them). Raises EXIT_USAGE on an unknown or malformed filter, and
+    EXIT_REFUSED when the session's build has no On Ship Damage hook (the wait could never be met).
     """
+    hooks = _require_game(sid).switches.get("hooks")
+    if isinstance(hooks, list) and "On Ship Damage" not in hooks:
+        raise HarnessError(EXIT_REFUSED, "this build has no On Ship Damage hook, so no hit "
+                           "can be seen", "use an engine from 2026-11-07 or later (FSO #7894)")
     cond: dict[str, Any] = {}
     text = "" if value is None else str(value).strip()
     for part in ([] if text.lower() in ("", "any") else text.split(",")):
@@ -432,15 +438,7 @@ def damage_condition(sid: str, value: Any) -> dict:
             cond[key] = val == "1"
         else:
             cond[key] = val
-    base = call(sid, "check", {"kind": "damage", "value": {"since": 0}}, timeout=10)
-    detail = base.get("detail")
-    total = detail.get("total") if isinstance(detail, dict) else None
-    if not isinstance(total, int) or isinstance(total, bool):
-        raise HarnessError(EXIT_BRIDGE, f"the bridge reported no hit count: {_clip(str(base))}",
-                           "the loaded bridge may predate the damage wait; stop and launch again")
-    cond["since"] = total
     return cond
-
 
 def _collision_baseline(sid: str) -> int:
     """Return the engine-run contact count now, the baseline a collision wait compares against.
@@ -473,7 +471,9 @@ def _bridge_wait(sid: str, sess: session.Session, kind: str, value: Any,
         return None
     start = time.monotonic()
     try:
-        r = call(sid, "wait", {"kind": kind, "value": value}, timeout=timeout)
+        # deadline_sec: the bridge drops the wait itself if this process dies before cancelling
+        r = call(sid, "wait", {"kind": kind, "value": value,
+                               "deadline_sec": timeout + _DEADLINE_SLACK_SEC}, timeout=timeout)
     except HarnessError as e:
         if e.code == EXIT_REFUSED and e.message.startswith("unknown command wait"):
             return None
@@ -518,14 +518,16 @@ def wait_for(sid: str, kind: str, value: Any, timeout: float = 60.0, poll: float
     log = None
     if kind == "log":
         log = {"pattern": _compile(str(value)), "cursor": _log_start(sess)}
-    if kind == "collision":   # the value is ignored: met by the next new contact after this call
-        value = _collision_baseline(sid)
     if kind == "damage":      # met by the next hit after this call that passes the filters
         value = damage_condition(sid, value)
     if log is None:
-        done = _bridge_wait(sid, sess, kind, value, timeout)
+        # collision: "now" makes the bridge count from the contact it saw last when it takes the
+        # command; only the polling fallback below needs the count read first
+        done = _bridge_wait(sid, sess, kind, "now" if kind == "collision" else value, timeout)
         if done is not None:
             return done
+    if kind == "collision":   # the value is ignored: met by the next new contact after this call
+        value = _collision_baseline(sid)
     start = time.monotonic()
     detail = None
     while time.monotonic() - start < timeout:

@@ -156,9 +156,9 @@ def shared_seed(launch: dict) -> dict:
 
     WHY: two runs left to pick their own random seeds differ for that reason alone, which a
     comparison would report as the builds' (or renderers') difference. A caller's own "seed"
-    (0 included: no seed for either run) is kept.
+    (0 included: no seed for either run) is kept; a missing or null one is replaced.
     """
-    if "seed" in launch:
+    if launch.get("seed") is not None:     # an explicit null still gets one shared seed (CR-25)
         return launch
     return {**launch, "seed": secrets.randbelow(launcher.SEED_MAX) + 1}
 

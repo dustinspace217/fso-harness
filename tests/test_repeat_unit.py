@@ -120,6 +120,7 @@ def test_compare_gives_both_runs_one_seed():
     both = compare.shared_seed({"mission": "m.fs2"})
     assert 1 <= both["seed"] <= launcher.SEED_MAX
     assert compare.shared_seed({"seed": 0}) == {"seed": 0}       # the caller's choice stands
+    assert compare.shared_seed({"seed": None})["seed"] >= 1      # a null is no choice (CR-25)
 
 
 def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):

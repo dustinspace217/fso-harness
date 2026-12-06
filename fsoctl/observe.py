@@ -37,7 +37,7 @@ _EVENTS_MAX = 1000             # the bridge's own cap (H.EVENTS_READ_MAX)
 _DAMAGE_MAX = 500
 _SITREP_MAX = 50
 _ADVANCE_MAX_SEC = 3600.0      # the bridge's own bound
-_ADVANCE_UNTIL_ONLY_SEC = 600.0   # wall-clock budget of an advance with no seconds
+ADVANCE_UNTIL_ONLY_SEC = 600.0   # wall-clock budget of an advance with no seconds
 _INTERRUPTS_MAX = 16
 _INTERRUPT = re.compile(r"(player_hit|message|death|arrive|depart|goal|event|collision)"
                         r"|player_hull_below:\d{1,3}(\.\d+)?|death:[^\x00-\x1f\x7f]{1,64}")
@@ -96,12 +96,19 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
     of events(): records numbered `since` and up, at most `limit`, with "from_files": True. The
     copy lags the live log by up to a mission second. Files are read through safefs (the engine
     wrote them); a line that is not a JSON record is skipped."""
-    base = session.prefs_dir(session.load(sid))
+    sess = session.load(sid)
+    if not sess.switches.get("observe"):
+        raise HarnessError(EXIT_REFUSED, f"session {sid} was launched by an fsoctl whose bridge "
+                           "kept no event log on disk", "nothing to read after it stopped")
+    base = session.prefs_dir(sess)
     want = set(kinds) if kinds else None
     out: list[dict] = []
     first = None
-    last_i = since - 1
+    last_i = max(since, 1) - 1          # the live log's records start at 1, and so does `next`
+    full = False
     for n in range(EVENT_FILES):
+        if full:                        # limit reached: the later files are not read (TA-18)
+            break
         try:
             data, _ = safefs.read(base, f"{paths.CHANNEL_REL}/events-{n:04d}.txt",
                                   cap=_EVENT_FILE_CAP)
@@ -120,8 +127,11 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
             if not isinstance(i, int) or isinstance(i, bool):
                 continue
             first = i if first is None else min(first, i)
-            if i < since or len(out) >= limit:
+            if i < since:
                 continue
+            if len(out) >= limit:
+                full = True
+                break
             last_i = i
             if want is None or rec.get("k") in want:
                 out.append(rec)
@@ -200,8 +210,8 @@ def _until(sid: str, kind: str, value: Any) -> dict:
         except (TypeError, ValueError):
             raise HarnessError(EXIT_USAGE, "mission_time needs seconds",
                                "e.g. --until-kind mission_time --until-value 120") from None
-    if kind == "collision":
-        value = game._collision_baseline(sid)
+    if kind == "collision":   # the bridge counts from its own last contact (H.claim_cond)
+        value = "now"
     if kind == "damage":
         value = game.damage_condition(sid, value)
     return {"kind": kind, "value": value}
@@ -212,7 +222,10 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
     seq = err.details["seq"]
     try:
         res = game.call(sess.id, "advance_cancel", {"seq": seq}, timeout=5)
-        note = ("cancelled; the game is left as it was (running)" if res.get("cancelled")
+        # the cancel lands on a later frame, in whatever phase the advance was in (resuming,
+        # running, pausing), so the game may be running or paused (QA CR-11)
+        note = ("cancelled; check `fsoctl state` for whether the game is paused"
+                if res.get("cancelled")
                 else f"advance_cancel: {res.get('reason', 'nothing to cancel')}")
     except HarnessError as c:
         note = f"advance_cancel failed too ({c.message}); the advance may still be running"
@@ -242,14 +255,20 @@ def advance(sid: str, req: Advance) -> dict:
                            "split a longer run into several advances")
     args: dict[str, Any] = {"pause_after": req.pause_after,
                             "interrupts": check_interrupts(list(req.interrupts))}
+    hooks = sess.switches.get("hooks")
+    if "player_hit" in args["interrupts"] and isinstance(hooks, list) \
+            and "On Ship Damage" not in hooks:
+        raise HarnessError(EXIT_REFUSED, "player_hit needs the On Ship Damage hook, which this "
+                           "build does not have", "use player_hull_below:N instead")
     if req.seconds is not None:
         args["seconds"] = req.seconds
     if req.until_kind is not None:
         args["until"] = _until(sid, req.until_kind, req.until_value)
     timeout = req.timeout
     if timeout is None:
-        timeout = req.seconds * 10 + 30 if req.seconds is not None else _ADVANCE_UNTIL_ONLY_SEC
+        timeout = req.seconds * 10 + 30 if req.seconds is not None else ADVANCE_UNTIL_ONLY_SEC
     try:
+        args["deadline_sec"] = timeout + game._DEADLINE_SLACK_SEC   # the bridge's own bound
         return game.call(sid, "advance", args, timeout=timeout)
     except HarnessError as e:
         if e.code != EXIT_TIMEOUT or e.details.get("fate") != "taken_unknown":

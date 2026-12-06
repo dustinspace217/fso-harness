@@ -13,6 +13,7 @@ absent, which only costs a feature, never a session.
 The scan reads the file once per (path, size, modification time) and keeps the answer in
 <runtime root>/engine-features.json, so a launch of a known build costs one stat.
 """
+import hashlib
 import json
 import mmap
 import os
@@ -28,15 +29,19 @@ FLAGS = ("-seed", "-headless", "-fixed_dt", "-max_sim_time", "-sim_result")
 # H.install_hooks). On Ship Damage is FSO PR #7894, merged 2026-11-07 (49464c56f).
 HOOKS = ("On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
          "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
-         "On Mission About To End")
+         "On Mission About To End", "On Load Complete")
 _CACHE = "engine-features.json"
 _CACHE_MAX_ENTRIES = 64        # builds remembered; the oldest entries go first
 
 
 def _key(binary: Path) -> str:
-    """Return the cache key for a binary: its resolved path, size and modification time."""
+    """Return the cache key for a binary: its resolved path, size, modification time, and a digest
+    of FLAGS and HOOKS. WHY the digest: a cached answer lists only the names that were looked for
+    when it was made, so after fsoctl adds a hook or flag a cached build would report the new name
+    missing for good (QA CR-6, 2026-12-05)."""
     st = binary.stat()
-    return f"{binary.resolve()}|{st.st_size}|{st.st_mtime_ns}"
+    names = hashlib.sha256("\0".join(FLAGS + HOOKS).encode()).hexdigest()[:12]
+    return f"{binary.resolve()}|{st.st_size}|{st.st_mtime_ns}|{names}"
 
 
 def scan_bytes(data) -> dict:
