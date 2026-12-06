@@ -127,17 +127,22 @@ fsoctl update
 ```
 
 It asks GitHub which release is the latest, fetches that one tag from the harness's repository
-(anonymously over HTTPS, whatever remotes your clone has) and fast-forwards the clone to it. A
-fast-forward never loses work: git refuses when a local edit would be overwritten or your branch
-has commits of its own, and keeps edits to files the release does not touch. It refuses while a
-harness session runs. It runs nothing from the new code: when it is done it tells you whether to
-run `bash mcp/setup.sh` (Windows: `mcp\setup.ps1`) again, and to restart Claude Code sessions so
-they load the new server. The bridge in the game folder is replaced at the next launch.
+(over HTTPS, with no credentials needed, whatever remotes your clone has) and fast-forwards the
+clone to it. That never loses work: git refuses when a local edit or an untracked file (ignored
+ones included) would be overwritten or your branch has commits of its own, and keeps edits to
+files the release does not touch. It refuses while a harness session runs (it looks twice, but
+cannot see a launch that is still starting: do not start one while it runs). The command itself runs nothing from the new code: when it
+is done it tells you to restart Claude Code sessions (an MCP server that is still running would
+start the new code on its next tool call) and whether to run `bash mcp/setup.sh` (Windows:
+`mcp\setup.ps1`) again. The bridge in the game folder is replaced at the next launch. It is git that
+does the work, so your own git configuration and hooks apply as for any git command.
 
-`fsoctl update` is for a person. It is not an MCP tool, and without a terminal (a script, an
-agent's shell) it refuses unless given `--yes`; an agent passes that only when you asked it to
-update. Not available on macOS yet, and not for a copy installed with `uv tool install .` (update
-the clone and install again). By hand, the same thing is:
+`fsoctl update` is for a person. It is not an MCP tool, and when it is not run at a terminal (a
+script, most agent shells, or its output piped somewhere) it refuses unless given `--yes`. That stops an agent from running it
+by reflex; it is not a lock, since anything that can run commands can pass the flag. An agent
+should pass it only when you asked it to update. Not available on macOS yet, and not for a copy
+installed with `uv tool install .` (update the clone and install again). By hand, the same thing
+is:
 
 ```
 cd /path/to/fso-harness
@@ -155,7 +160,8 @@ when it cannot be written, nothing is asked. A check waits 4 seconds at the very
 one is silent and is not repeated for a day (so a link that always needs longer never hears of a
 release; `fsoctl version` on another day, or the releases page, will). Two commands started in the
 same instant can both ask, and launches that overlap can each show the notice. Only `fsoctl version` and `fsoctl launch` check; the
-verbs that launch for their own purposes (validate, compare, replay ...) do not.
+verbs that launch for their own purposes (validate, compare, replay ...) do not. `fsoctl update`
+asks GitHub each time it is run, whatever the switch below says: there a person has asked.
 
 To turn it off, set `FSO_HARNESS_NO_UPDATE_CHECK` (to anything) and, for agent-driven sessions,
 run `mcp/register.sh` (Windows: `mcp\register.ps1`) again with it set: the server gets Claude
@@ -163,7 +169,10 @@ Code's environment, not that of the shell you type in, so the registration has t
 
 Releasing (maintainer): bump `VERSION` in `fsoctl/cli.py` and `version` in `pyproject.toml` (a
 test keeps them equal), merge, tag `vX.Y.Z` on `main` and publish a GitHub release for the tag.
-The notice compares against the latest release's tag.
+The notice compares against the latest release's tag. The tag must be exactly `v` + `VERSION`
+and sit on the commit that carries the bump: `fsoctl update` fetches `refs/tags/vX.Y.Z` by that
+name, and the copies already installed are the ones that do the fetching, so a tag cut wrong
+cannot be mended by a later release.
 
 ## Windows
 

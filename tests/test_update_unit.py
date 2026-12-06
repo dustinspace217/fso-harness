@@ -395,3 +395,17 @@ def test_no_notice_means_nothing_is_marked(monkeypatch, capsys):
     order = _launch_cli(monkeypatch, None, True, {"id": "s1", "warnings": []})
     assert order == ["notice", "launch"]
     assert json.loads(capsys.readouterr().out)["warnings"] == []
+
+
+def test_update_asks_now_whatever_the_cache_or_the_off_switch_says(tmp_runtime, monkeypatch):
+    # conftest has the off switch set; `fsoctl update` is a person asking, so it does not apply
+    assert os.environ[update.OFF_ENV]
+    monkeypatch.setattr(update, "_fetch_latest", lambda: "9.9.9")
+    assert update.newest_release() == "9.9.9" and not _cache().exists()
+    monkeypatch.setattr(update, "_fetch_latest", lambda: 1 / 0)
+    assert update.newest_release() is None
+
+
+def test_the_notice_names_a_command_that_exists():
+    cli._load_verb_modules()
+    assert "`fsoctl update`" in update.text("0.2.0", "0.3.0") and "update" in cli.VERBS

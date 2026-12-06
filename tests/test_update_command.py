@@ -5,19 +5,26 @@ fetch is a real `git fetch` of one tag, only local. GitHub's answer about the la
 replaced. No test here touches the network. CI runs this file on Linux, Windows and macOS.
 """
 import argparse
+import json
 import os
-import shutil
+import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from fsoctl import cli, selfupdate
 from fsoctl.errors import (EXIT_FAILED, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_USAGE, HarnessError)
+from fsoctl.platform import programs
 
-pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+# Skipped where git is missing, by the lookup the verb itself uses; never on CI, where a runner
+# without git must fail this file and not pass it by skipping.
+pytestmark = pytest.mark.skipif(programs.find("git") is None and not os.environ.get("CI"),
+                                reason="git is not installed")
 
 REPO = Path(__file__).resolve().parents[1]
+_REAL_URL, _REAL_REPO = selfupdate.REPO_URL, selfupdate.REPO     # before any test replaces them
 _IDENTITY = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
 
@@ -25,7 +32,10 @@ _IDENTITY = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
 def git(folder: Path, *args: str) -> str:
     """Run git in `folder` for a test's own setup and checks; returns its output."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | _IDENTITY
-    done = subprocess.run(["git", "-C", str(folder), *args], env=env, stdin=subprocess.DEVNULL,
+    # signing off: a contributor's commit.gpgsign would make every commit here call gpg. The
+    # rest of the machine's git configuration stays, as it does for the code under test.
+    done = subprocess.run(["git", "-C", str(folder), "-c", "commit.gpgsign=false",
+                           "-c", "tag.gpgsign=false", *args], env=env, stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode == 0, (args, done.stdout, done.stderr)
     return done.stdout.strip()
@@ -52,8 +62,7 @@ class World:
         git(self.upstream, "init", "-q", "-b", "main")
         commit(self.upstream, "f.txt", "one\n", "release 0.2.0")
         commit(self.upstream, "mcp/setup.sh", "pin 1\n", "setup")
-        subprocess.run(["git", "clone", "-q", str(self.upstream), str(self.clone)], check=True,
-                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        git(tmp_path, "clone", "-q", str(self.upstream), str(self.clone))
         self.asked = []             # every time "GitHub" was asked for the latest release
         self.latest = "0.3.0"
         self.sessions: list[list[str]] = []    # answers for successive active_units() calls
@@ -62,9 +71,13 @@ class World:
         monkeypatch.setattr(selfupdate, "VERSION", "0.2.0")
         monkeypatch.setattr(selfupdate.update, "newest_release",
                             lambda: self.asked.append(1) or self.latest)
-        monkeypatch.setattr(selfupdate.scope, "active_units",
-                            lambda: self.sessions.pop(0) if self.sessions else [])
+        monkeypatch.setattr(selfupdate.scope, "active_units", self._active_units)
         monkeypatch.setattr(selfupdate.platform, "NAME", "linux")
+
+    def _active_units(self) -> list[str]:
+        """The next answer in self.sessions (a list, or a function to run at that moment)."""
+        answer = self.sessions.pop(0) if self.sessions else []
+        return answer() if callable(answer) else answer
 
     def release(self, version: str, text: str = "two\n", annotated: bool = False) -> None:
         commit(self.upstream, "f.txt", text, f"release {version}")
@@ -78,6 +91,13 @@ class World:
         return selfupdate._update(argparse.Namespace(yes="--yes" in flags))
 
 
+@pytest.fixture(autouse=True)
+def no_real_repository(tmp_path, monkeypatch):
+    """A test that runs the verb without `world` must reach neither GitHub nor this checkout."""
+    monkeypatch.setattr(selfupdate, "REPO", tmp_path / "no-clone")
+    monkeypatch.setattr(selfupdate, "REPO_URL", str(tmp_path / "no-upstream"))
+
+
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     return World(tmp_path, monkeypatch)
@@ -89,32 +109,37 @@ def world(tmp_path, monkeypatch):
 def test_the_clone_is_fast_forwarded_to_the_release(world, annotated):
     world.release("0.3.0", annotated=annotated)
     commit(world.upstream, "f.txt", "past the release\n", "work after the release")
+    git(world.clone, "remote", "remove", "origin")           # the address is the verb's own
+    git(world.clone, "tag", "v0.3.0")                        # a local tag that happens to match
     before = world.head()
     r = world.run("--yes")
     assert r["updated"] is True and (r["from"], r["to"]) == ("0.2.0", "0.3.0")
     assert words(world.clone / "f.txt") == ["two"]           # the release, not the branch tip
     assert world.head() != before
     assert world.head() == git(world.upstream, "rev-parse", "v0.3.0^{commit}")
-    assert git(world.clone, "tag") == ""                      # no tag is created in the clone
-    assert r["mcp_setup"] is False
-    assert not any("mcp/setup" in step for step in r["next"])
-    assert any("restart" in step for step in r["next"])
+    # no tag is created in the clone, and the user's own is left where it was
+    assert git(world.clone, "tag") == "v0.3.0" and git(world.clone, "rev-parse", "v0.3.0") == before
+    assert r["mcp_setup"] is False and r["clone"] == str(world.clone)
+    assert "mcp/setup" not in r["next"] and r["next"].startswith("\n  - restart")
+    assert "person" in r["next_is_for"]
 
 
-def test_a_changed_mcp_setup_is_named_in_what_is_left_to_do(world):
-    commit(world.upstream, "mcp/setup.sh", "pin 2\n", "new pin")
+@pytest.mark.parametrize("script", selfupdate._SETUP_FILES)
+def test_a_changed_mcp_setup_is_named_in_what_is_left_to_do(world, script):
+    commit(world.upstream, script, "pin 2\n", "new pin")
     world.release("0.3.0")
     r = world.run("--yes")
     assert r["mcp_setup"] is True
-    assert any("mcp/setup.sh" in step and "changed" in step for step in r["next"])
+    assert "mcp/setup.sh" in r["next"] and "the MCP server's setup changed" in r["next"]
 
 
-def test_nothing_newer_changes_nothing_and_fetches_nothing(world, monkeypatch):
-    world.latest = "0.2.0"
+@pytest.mark.parametrize("latest", ["0.2.0", "0.1.9"], ids=["same", "older-than-this-copy"])
+def test_nothing_newer_changes_nothing_and_fetches_nothing(world, monkeypatch, latest):
+    world.latest = latest
     called = []
     monkeypatch.setattr(selfupdate, "_fast_forward", lambda *a: called.append(a))
     before = world.head()
-    assert world.run("--yes") == {"updated": False, "version": "0.2.0", "latest": "0.2.0"}
+    assert world.run("--yes") == {"updated": False, "version": "0.2.0", "latest": latest}
     assert called == [] and world.head() == before
 
 
@@ -131,20 +156,51 @@ def test_a_release_the_repository_does_not_have_is_a_failure_that_changes_nothin
     before = world.head()                                   # GitHub says 0.3.0; no such tag
     with pytest.raises(HarnessError) as e:
         world.run("--yes")
-    assert e.value.code == EXIT_FAILED and "v0.3.0" in e.value.message
+    assert e.value.code == EXIT_FAILED and "could not fetch release v0.3.0" in e.value.message
+    assert world.head() == before
+
+
+def test_a_clone_already_at_the_release_reports_that_nothing_moved(world):
+    # the tree is at the release but still says 0.2.0 (a release whose version was not bumped)
+    world.release("0.3.0")
+    git(world.clone, "pull", "-q", "--ff-only", str(world.upstream), "refs/tags/v0.3.0")
+    before = world.head()
+    r = world.run("--yes")
+    assert r["updated"] is False and (r["from"], r["to"]) == ("0.2.0", "0.3.0")
+    assert "already holds release v0.3.0" in r["note"] and "next" not in r    # nothing to restart
     assert world.head() == before
 
 
 # ---- what git itself refuses or allows ----------------------------------------------------------
 
-def test_a_local_edit_the_release_would_overwrite_stops_the_update(world):
+@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
+def test_a_local_edit_the_release_would_overwrite_stops_the_update(world, staged):
     world.release("0.3.0")
     (world.clone / "f.txt").write_text("my own change\n", encoding="utf-8")
+    if staged:
+        git(world.clone, "add", "f.txt")
     before = world.head()
     with pytest.raises(HarnessError) as e:
         world.run("--yes")
     assert e.value.code == EXIT_FAILED and "git status" in e.value.hint
+    assert "f.txt" in e.value.message                        # git's own words name the file
     assert world.head() == before and words(world.clone / "f.txt") == ["my", "own", "change"]
+
+
+@pytest.mark.parametrize("ignored", [False, True], ids=["untracked", "ignored"])
+def test_a_file_of_the_users_that_the_release_starts_tracking_is_kept(world, tmp_path, ignored):
+    # an ignored file is the case git overwrites silently unless told not to
+    commit(world.upstream, "notes.txt", "the release's\n", "a new file")
+    world.release("0.3.0")
+    if ignored:
+        (tmp_path / "excludes").write_text("notes.txt\n", encoding="utf-8")
+        git(world.clone, "config", "core.excludesFile", (tmp_path / "excludes").as_posix())
+    (world.clone / "notes.txt").write_text("my own notes\n", encoding="utf-8")
+    before = world.head()
+    with pytest.raises(HarnessError) as e:
+        world.run("--yes")
+    assert e.value.code == EXIT_FAILED and "notes.txt" in e.value.message
+    assert world.head() == before and words(world.clone / "notes.txt") == ["my", "own", "notes"]
 
 
 def test_a_local_edit_the_release_does_not_touch_is_carried_along(world):
@@ -162,6 +218,15 @@ def test_a_branch_with_commits_of_its_own_stops_the_update(world):
     with pytest.raises(HarnessError) as e:
         world.run("--yes")
     assert e.value.code == EXIT_FAILED and world.head() == before
+    assert "could not fast-forward" in e.value.message       # the merge refused, not the fetch
+
+
+def test_a_shallow_clone_is_updated(world, tmp_path, monkeypatch):
+    shallow = tmp_path / "shallow"
+    git(tmp_path, "clone", "-q", "--depth", "1", world.upstream.as_uri(), str(shallow))
+    world.release("0.3.0")
+    monkeypatch.setattr(selfupdate, "REPO", shallow)
+    assert world.run("--yes")["updated"] is True and words(shallow / "f.txt") == ["two"]
 
 
 def test_a_detached_head_is_moved_to_the_release(world):
@@ -188,8 +253,10 @@ def test_git_variables_from_the_callers_environment_do_not_redirect_the_update(w
     git(other, "init", "-q", "-b", "main")
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
     monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / "index-of-a-hook"))   # what a git hook sets
     assert world.run("--yes")["updated"] is True
     assert words(world.clone / "f.txt") == ["two"] and not (other / "f.txt").exists()
+    assert not (other / "index-of-a-hook").exists() and git(world.clone, "status", "--short") == ""
 
 
 # ---- refusals before anything is asked or fetched ----------------------------------------------
@@ -203,38 +270,71 @@ def _refused(world, code=EXIT_REFUSED, flags=("--yes",)) -> HarnessError:
     return e.value
 
 
-class _Stdin:
-    """A stand-in for sys.stdin that is, or is not, a terminal."""
+class _Stream:
+    """A stand-in for sys.stdin or sys.stdout that is, or is not, a terminal."""
     def __init__(self, terminal: bool):
         self.terminal = terminal
 
     def isatty(self) -> bool:
         return self.terminal
 
+    def write(self, text: str) -> int:
+        return len(text)
 
-def test_without_a_terminal_it_refuses_unless_yes_is_given(world, monkeypatch):
+    def flush(self) -> None:
+        pass
+
+
+def _streams(monkeypatch, stdin: object, stdout: object) -> None:
+    """Put stand-ins in place of the two streams; True/False make a _Stream."""
+    for name, value in (("stdin", stdin), ("stdout", stdout)):
+        monkeypatch.setattr(selfupdate.sys, name,
+                            _Stream(value) if isinstance(value, bool) else value)
+
+
+@pytest.mark.parametrize(("stdin", "stdout"), [(False, False), (False, True), (True, False)],
+                         ids=["neither", "only-stdout", "only-stdin"])
+def test_without_a_terminal_on_both_sides_it_refuses_unless_yes_is_given(world, monkeypatch,
+                                                                       stdin, stdout):
+    # "only-stdin" is an agent's shell on a system where its null stdin counts as a terminal
     world.release("0.3.0")
-    monkeypatch.setattr(selfupdate.sys, "stdin", _Stdin(terminal=False))
+    _streams(monkeypatch, stdin, stdout)
     err = _refused(world, flags=())
-    assert "--yes" in err.hint and world.asked == []         # GitHub was not even asked
+    assert world.asked == []                                 # GitHub was not even asked
+    # the hint is what an agent tries next: it must send it to its user, not to the flag
+    assert "--yes" not in err.hint and "tells its user" in err.hint
 
 
 def test_at_a_terminal_it_runs_without_the_flag(world, monkeypatch):
     world.release("0.3.0")
-    monkeypatch.setattr(selfupdate.sys, "stdin", _Stdin(terminal=True))
+    _streams(monkeypatch, True, True)
     assert world.run()["updated"] is True
 
 
-def test_a_missing_stdin_is_not_a_terminal(world, monkeypatch):
-    monkeypatch.setattr(selfupdate.sys, "stdin", None)       # pythonw, some service launchers
+@pytest.mark.parametrize("kind", ["missing", "closed"])
+def test_a_stdin_that_is_missing_or_closed_is_not_a_terminal(world, monkeypatch, kind):
+    closed = open(os.devnull, encoding="utf-8")              # noqa: SIM115 - closed on purpose
+    closed.close()                                           # its isatty() raises ValueError
+    _streams(monkeypatch, None if kind == "missing" else closed, True)   # None: pythonw
     _refused(world, flags=())
+
+
+def test_a_real_process_started_as_an_agents_shell_starts_it_is_refused():
+    # the whole command, with no stdin and its output read through a pipe; on macOS the refusal
+    # is the one by name. Refused before git, GitHub or the checkout is touched.
+    done = subprocess.run([sys.executable, "-m", "fsoctl", "--json", "update"], cwd=REPO,
+                          env=dict(os.environ, FSO_HARNESS_NO_UPDATE_CHECK="1"),
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
+                          check=False)
+    assert done.returncode == EXIT_REFUSED, (done.stdout, done.stderr)
+    assert '"ok": false' in done.stdout + done.stderr
 
 
 def test_running_sessions_stop_it_before_anything_is_asked(world):
     world.release("0.3.0")
-    world.sessions = [["fso-harness-s1a2b3c4d.scope"]]
+    world.sessions = [["fso-harness-s1a2b3c4d.scope", "fso-harness-s9z8y7x6w.scope"]]
     err = _refused(world)
-    assert "s1a2b3c4d" in err.hint and world.asked == []
+    assert "stop sessions s1a2b3c4d, s9z8y7x6w (" in err.hint and world.asked == []
 
 
 def test_a_session_that_starts_during_the_fetch_stops_the_merge(world):
@@ -242,24 +342,64 @@ def test_a_session_that_starts_during_the_fetch_stops_the_merge(world):
     world.sessions = [[], ["fso-harness-s1a2b3c4d.scope"]]   # none at first, one after the fetch
     _refused(world)
     assert world.asked == [1] and words(world.clone / "f.txt") == ["one"]
+    assert "refs/fso-harness/release" in git(world.clone, "for-each-ref")     # after the fetch
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError("systemctl"),
+                                   subprocess.TimeoutExpired("systemctl", 10),
+                                   HarnessError(EXIT_TIMEOUT, "systemctl failed", "")],
+                         ids=["missing", "slow", "failed"])
+def test_sessions_that_cannot_be_asked_about_stop_it_too(world, error):
+    def fails():
+        raise error
+    world.sessions = [fails]
+    err = _refused(world, EXIT_FAILED)                       # an unknown is not "none"
+    assert "could not tell" in err.message and "not changed" in err.hint and world.asked == []
 
 
 def test_a_copy_that_is_not_a_clone_is_refused(world, tmp_path, monkeypatch):
     plain = tmp_path / "installed-copy"
     plain.mkdir()
     monkeypatch.setattr(selfupdate, "REPO", plain)
-    called = []
-    monkeypatch.setattr(selfupdate, "_git", lambda *a, **k: called.append(a))
     with pytest.raises(HarnessError) as e:
         world.run("--yes")
-    assert e.value.code == EXIT_REFUSED and "not a git clone" in e.value.message
-    assert called == [] and world.asked == []
+    assert e.value.code == EXIT_REFUSED and "not the top folder of a git clone" in e.value.message
+    assert world.asked == []
+
+
+def test_a_copy_that_sits_inside_some_other_repository_is_refused(world, monkeypatch):
+    # git looks upward past a `.git` entry that is not a repository (a broken or emptied one):
+    # looking for the entry alone would let the OTHER repository be fetched into and merged
+    inside = world.clone / "vendor" / "fso-harness"
+    (inside / ".git").mkdir(parents=True)
+    monkeypatch.setattr(selfupdate, "REPO", inside)
+    world.release("0.3.0")
+    before = world.head()
+    with pytest.raises(HarnessError) as e:
+        world.run("--yes")
+    assert e.value.code == EXIT_REFUSED and world.asked == [] and world.head() == before
+    assert "refs/fso-harness" not in git(world.clone, "for-each-ref")
+
+
+def test_another_fetch_between_the_fetch_and_the_merge_does_not_change_what_is_merged(world):
+    # an editor's background fetch rewrites FETCH_HEAD; the release must still be what lands
+    world.release("0.3.0")
+    commit(world.upstream, "f.txt", "past the release\n", "work after the release")
+
+    def background_fetch():
+        git(world.clone, "fetch", "-q", str(world.upstream), "main")
+        return []
+    world.sessions = [[], background_fetch]        # runs where sessions are asked about again
+    assert world.run("--yes")["updated"] is True
+    assert words(world.clone / "f.txt") == ["two"]
 
 
 def test_macos_is_refused_by_name(world, monkeypatch):
     monkeypatch.setattr(selfupdate.platform, "NAME", "macos")
+    world.sessions = [["never asked"]]                       # there is no way to ask on macOS
     err = _refused(world)
-    assert "macos" in err.message and world.asked == []
+    assert err.message == "fsoctl update is not available on macos" and world.asked == []
+    assert world.sessions == [["never asked"]] and "manual steps" in err.hint
 
 
 def test_git_missing_is_a_usage_error(world, monkeypatch):
@@ -278,7 +418,9 @@ def test_git_gets_no_stdin_no_prompts_and_a_timeout(world, monkeypatch):
     monkeypatch.setattr(selfupdate.subprocess, "run", fake_run)
     monkeypatch.setenv("GIT_DIR", "/elsewhere")
     assert selfupdate._head("/usr/bin/git") == "abc"
-    assert seen["argv"][:3] == ["/usr/bin/git", "-C", str(world.clone)]
+    assert seen["argv"] == ["/usr/bin/git", "-C", str(world.clone), "-c",
+                            "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
+                            "rev-parse", "HEAD"]
     assert seen["stdin"] is subprocess.DEVNULL and seen["timeout"] == selfupdate._LOCAL_TIMEOUT_SEC
     assert seen["env"]["GIT_TERMINAL_PROMPT"] == "0" and "GIT_DIR" not in seen["env"]
 
@@ -292,35 +434,100 @@ def test_a_git_that_does_not_finish_is_a_timeout(world, monkeypatch):
     assert e.value.code == EXIT_TIMEOUT and "git status" in e.value.hint
 
 
+def test_a_git_that_cannot_be_started_is_a_failure_in_our_own_words(world, monkeypatch):
+    def gone(argv, **kw):
+        raise FileNotFoundError(argv[0])
+    monkeypatch.setattr(selfupdate.subprocess, "run", gone)
+    with pytest.raises(HarnessError) as e:
+        selfupdate._git("git", "fetch")
+    assert e.value.code == EXIT_FAILED and "git fetch could not be started" in e.value.message
+
+
 def test_the_fetch_takes_one_tag_from_the_harness_address_and_nothing_else(world, monkeypatch):
     world.release("0.3.0")
     calls = []
     real = selfupdate._git
     monkeypatch.setattr(selfupdate, "_git",
-                        lambda git_path, *a, **k: calls.append(a) or real(git_path, *a, **k))
+                        lambda git_path, *a, **k: calls.append((a, k)) or real(git_path, *a, **k))
     world.run("--yes")
-    fetch = next(a for a in calls if a[0] == "fetch")
-    assert fetch == ("fetch", "--no-tags", str(world.upstream), "refs/tags/v0.3.0")
-    assert next(a for a in calls if a[0] == "merge") == ("merge", "--ff-only", "FETCH_HEAD")
+    fetch, how = next(c for c in calls if c[0][0] == "fetch")
+    assert fetch == ("fetch", "--no-tags", str(world.upstream),
+                     "+refs/tags/v0.3.0:refs/fso-harness/release")
+    assert how == {"timeout": selfupdate._FETCH_TIMEOUT_SEC}     # the network step waits longer
+    assert selfupdate._FETCH_TIMEOUT_SEC > selfupdate._LOCAL_TIMEOUT_SEC
+    merge, how = next(c for c in calls if c[0][0] == "merge")
+    assert merge == ("merge", "--ff-only", "--no-overwrite-ignore", "refs/fso-harness/release")
+    assert how == {}
 
 
-def test_nothing_after_the_merge_can_turn_the_update_into_a_failure(world, monkeypatch):
+@pytest.mark.parametrize("breaks", ["rev-parse", "diff"])
+@pytest.mark.parametrize("error", [HarnessError(EXIT_TIMEOUT, "git did not finish", "x"),
+                                   FileNotFoundError("git")], ids=["timeout", "git-gone"])
+def test_nothing_after_the_merge_can_turn_the_update_into_a_failure(world, monkeypatch, breaks,
+                                                                   error):
     world.release("0.3.0")
     real = selfupdate._git
+    merged = []
 
-    def breaks_after_merge(git_path, *a, **k):
+    def git_that_breaks_after_the_merge(git_path, *a, **k):
+        if merged and a[0] == breaks:
+            raise error
         done = real(git_path, *a, **k)
         if a[0] == "merge":
-            monkeypatch.setattr(selfupdate, "_git", _raises)
+            merged.append(1)
         return done
-
-    def _raises(*a, **k):
-        raise HarnessError(EXIT_TIMEOUT, "git did not finish", "x")
-    monkeypatch.setattr(selfupdate, "_git", breaks_after_merge)
+    monkeypatch.setattr(selfupdate, "_git", git_that_breaks_after_the_merge)
     r = world.run("--yes")
     assert r["updated"] is True and r["mcp_setup"] is None
-    assert any("may have changed" in step for step in r["next"])
+    assert "may have changed" in r["next"]
     assert words(world.clone / "f.txt") == ["two"]
+
+
+def test_gits_own_message_is_what_an_error_carries():
+    done = subprocess.CompletedProcess
+    both = done([], 1, "to stdout\n", "fatal: the\n  reason\n")
+    assert selfupdate._said(both) == "fatal: the reason"            # stderr first, on one line
+    assert selfupdate._said(done([], 1, "only stdout\n", "")) == "only stdout"
+    assert selfupdate._said(done([], 128, "", "")) == "exit code 128"
+    assert len(selfupdate._said(done([], 1, "", "x" * 5000))) == selfupdate._CLIP
+
+
+def test_a_git_that_prints_bytes_outside_utf8_does_not_break_the_command(world, monkeypatch):
+    # a localized git on Windows writes its messages in the system's code page
+    real = subprocess.run
+
+    def odd_git(argv, **kw):
+        child = "import sys; sys.stderr.buffer.write(b'fatal: \\xff\\xfe'); sys.exit(1)"
+        return real([sys.executable, "-c", child], **kw)
+    monkeypatch.setattr(selfupdate.subprocess, "run", odd_git)
+    done = selfupdate._git("git", "fetch")
+    assert done.returncode == 1 and selfupdate._said(done).startswith("fatal:")
+
+
+def test_the_setup_answer_is_unknown_when_either_commit_is(world):
+    assert selfupdate._setup_changed("git", None, "abc") is None
+    assert selfupdate._setup_changed("git", "abc", None) is None
+
+
+# ---- through the command line -------------------------------------------------------------------
+
+def test_the_command_line_takes_yes_as_a_plain_flag(world, monkeypatch, capsys):
+    world.release("0.3.0")
+    monkeypatch.setattr(selfupdate.sys, "stdin", _Stream(False))
+    assert cli.main(["--json", "update"]) == EXIT_REFUSED            # no terminal, no flag
+    assert world.asked == []
+    capsys.readouterr()
+    assert cli.main(["--json", "update", "--yes"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True and out["updated"] is True and out["to"] == "0.3.0"
+    assert words(world.clone / "f.txt") == ["two"]
+
+
+def test_a_person_reads_what_is_left_to_do_one_step_per_line(world, capsys):
+    world.release("0.3.0")
+    assert cli.main(["update", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "next: \n  - restart Claude Code sessions" in out and "\n  - the bridge" in out
 
 
 # ---- where it is, and is not, offered -----------------------------------------------------------
@@ -329,9 +536,12 @@ def test_update_is_a_command_line_verb_and_not_an_mcp_tool():
     cli._load_verb_modules()
     assert "update" in cli.VERBS
     server = (REPO / "mcp" / "server.py").read_text(encoding="utf-8")
-    assert "def update(" not in server and '"update"' not in server
+    assert '"update"' not in server
+    assert not re.search(r"""def \w*update\w*\(|_ctl\(\s*["']\w*update""", server)
 
 
-def test_the_real_address_is_the_repository_the_notice_asks_about():
-    assert selfupdate.REPO_URL == "https://github.com/dustinspace217/fso-harness.git"
+def test_the_real_address_and_folder_are_the_harness_own():
+    # every other test replaces both, so this is the only check on where code really comes from
+    assert _REAL_URL == "https://github.com/dustinspace217/fso-harness.git"
     assert "/repos/dustinspace217/fso-harness/" in selfupdate.update.RELEASES_URL
+    assert (_REAL_REPO / "fsoctl" / "selfupdate.py").is_file()

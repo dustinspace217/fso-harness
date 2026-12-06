@@ -2,8 +2,8 @@
 
 ## Status (updated 2026-12-06)
 Phase: 2 of 2 (`fsoctl update`; phase 1, the notice, merged as 64fb375)
-Done: phase 1 with its QA; for phase 2 the design, a design seat (BUILD WITH CHANGES), Dustin's three rulings, the command and its tests against real git repositories
-Next: QA of phase 2 (ELEVATED: it runs git and changes the clone), PR, merge; then cut release v0.2.0
+Done: phase 1 with its QA; for phase 2 the design, a design seat (BUILD WITH CHANGES), Dustin's three rulings, the command, its tests against real git repositories, the review (three seats and a mutation run) and its fix round
+Next: cross-examination, one seat on the fix round, one seat on the whole PR, then PR, CI on three systems, merge; then cut release v0.2.0
 Blocked: nothing
 
 ## Goal (quoted)
@@ -79,7 +79,8 @@ Source of truth: GitHub's latest release tag says what is newest (asked fresh, u
 the code comes only from the harness's own repository address, one tag, fast-forward only; nothing
 from the new code is run. Order: refuse what can be refused (macOS, no terminal without --yes, not a
 clone, no git, sessions running), ask GitHub, fetch `refs/tags/vB` from the fixed HTTPS address into
-FETCH_HEAD with --no-tags, ask about sessions again, `git merge --ff-only FETCH_HEAD`, then report
+a ref of its own (`refs/fso-harness/release`) with --no-tags, ask about sessions again,
+`git merge --ff-only --no-overwrite-ignore` of that ref, then report
 (whether the commit moved, whether mcp/setup.* changed, what is left to do) with code that cannot
 fail the command. Every git call: full path, fixed arguments, no stdin, no prompts, the caller's
 GIT_DIR-style variables removed, a timeout (exit 5). Probe 2026-12-06: the fetch-one-tag and
@@ -98,6 +99,27 @@ overlapping local edit makes git refuse and leaves the file.
   and can fail on an unrelated local one); sessions are asked about again right before the merge;
   macOS is refused by name (sessions cannot be told apart there yet); a part-way merge is answered
   with "run `git status`"; the reply's `updated` comes from the commit before and after.
+- **Phase 2, from the review (behavioral-change, all inside this command; nothing merged before
+  them).** (1) The release is fetched into a ref of its own and that ref is merged: another fetch
+  in the clone between the two steps made the merge take a different commit (reproduced by the
+  security seat; two seats found it). (2) `--no-overwrite-ignore` on the merge: without it git
+  replaced, without a word, a file the user had told git to ignore when a release started
+  tracking that path (probed). (3) "At a terminal" means stdin AND stdout are terminals: what a
+  null stdin looks like differs by system, and the code-review seat reads Windows as calling it a
+  terminal; a real-process test runs on all three CI systems. Cost: `fsoctl update | tee` needs
+  --yes. (4) The refusal's hint no longer names --yes: the hint is what an agent tries next, and
+  the agents that see it are the ones that ran the command unasked. --yes stays in --help and
+  the README. (5) The clone test asks git for the top folder instead of looking for a `.git`
+  entry, so a copy sitting inside another repository is refused. (6) A session check that
+  cannot be answered, and a git that cannot be started, are this command's own errors saying
+  nothing was changed. (7) git is given its own stall limit for the transfer. (8) A clone that
+  already holds the release is answered "nothing was moved", with no steps to follow. (9) The
+  reply's steps are one text, a step per line, restart first, addressed to the person.
+- **Phase 2, known limits (accepted, stated in the module and the README).** A launch that is
+  still starting, and an idle MCP server, are not seen by the session check. The terminal rule
+  is a speed bump, not a lock. The user's own git configuration and hooks apply. A merge killed
+  at its 60 s limit can leave the clone part-way (the hint says to run `git status`). The
+  integrity of the code rests on git's HTTPS connection to GitHub; there is no signature check.
 - **Part 3 will be built, as a second PR (Dustin, 2026-12-06, to the Proposal to leave it out:
   "Build it").** The notice (parts 1 and 2) merges first; `fsoctl update` follows with a design
   seat before code and its own review; the first release, v0.2.0, is cut after both.

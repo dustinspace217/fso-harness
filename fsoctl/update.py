@@ -12,6 +12,10 @@ FSO_HARNESS_NO_UPDATE_CHECK set to anything turns the check off altogether.
 The one promise of this module: an optional notice never fails or cancels the command that
 asked. Every public function returns "nothing" on any error (see _quiet).
 
+One function stands outside "once a day" and the off switch: newest_release() asks GitHub every
+time it is called, for `fsoctl update` (selfupdate.py), where a person has asked. It installs
+nothing either; fetching the release is that verb's work.
+
 WHY a notice and not an updater (owner, 2026-12-06: "Notification, not silent update"): the
 harness starts engines, runs Lua and is driven by agents. Code that installed itself would let
 whoever can push to the repository run code on every user's machine, and replacing the code
@@ -206,7 +210,7 @@ def newest_release() -> str | None:
     """Ask GitHub now for the latest release ("X.Y.Z"), whatever the cache or the off switch
     says: for `fsoctl update` (selfupdate.py), where a person has asked. Waits TOTAL_WAIT_SEC
     at most; None on any failure."""
-    return _fetch_bounded()
+    return _quiet(_fetch_bounded)
 
 
 def text(current: str, newest: str) -> str:
