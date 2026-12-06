@@ -416,18 +416,11 @@ def damage_condition(sid: str, value: Any) -> dict:
     filters target=SHIP, attacker=SHIP, lethal=1|0. Returns the filters as a dict; the bridge counts
     from the hit it has seen last when it takes the command (H.claim_cond), so no session counter
     is sent (a replayed command would carry the recording's). The bridge compares the names itself
-    (no sexp is built from them). Raises EXIT_USAGE on an unknown or malformed filter, and
-    EXIT_REFUSED when the session's build has no On Ship Damage hook (the wait could never be met).
+    (no sexp is built from them). Raises EXIT_USAGE on an unknown or malformed filter. A session
+    whose On Ship Damage hook is not installed is refused by the bridge when it takes the command
+    (the wait could never be met).
     """
-    sw = _require_game(sid).switches
-    hooks = sw.get("hooks")
-    if "hooks" in sw and hooks is None:        # the build could not be scanned (an AppImage)
-        raise HarnessError(EXIT_REFUSED, "this build's hooks are off (it could not be scanned), "
-                           "so no hit can be seen",
-                           "use an unpacked engine binary, not the AppImage")
-    if isinstance(hooks, list) and "On Ship Damage" not in hooks:
-        raise HarnessError(EXIT_REFUSED, "this build has no On Ship Damage hook, so no hit "
-                           "can be seen", "use an engine from 2026-11-07 or later (FSO #7894)")
+    _require_game(sid)
     cond: dict[str, Any] = {}
     text = "" if value is None else str(value).strip()
     for part in ([] if text.lower() in ("", "any") else text.split(",")):

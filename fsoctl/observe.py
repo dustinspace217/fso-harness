@@ -264,41 +264,14 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
                         "wall time; pass a larger timeout", details=err.details)
 
 
-# The engine hooks an interrupt is fed by: without them it can never fire (QA FR7-1).
-_INTERRUPT_HOOKS = {"player_hit": ("On Ship Damage",), "death": ("On Ship Death Started",),
-                    "arrive": ("On Ship Arrive",), "depart": ("On Ship Depart",),
-                    "message": ("On Message Received", "On HUD Message Received")}
-
-
-def _check_interrupt_hooks(sess: session.Session, interrupts: list[str]) -> None:
-    """Refuse (EXIT_REFUSED) an interrupt whose engine hooks are off in this session: the build
-    lacks them, or it could not be scanned (an AppImage), so the hooks were never subscribed.
-    Without this an advance would run to its time and say nothing happened (QA FR7-1)."""
-    if "hooks" not in sess.switches:          # a session from before the hook list: unknown
-        return
-    hooks = sess.switches.get("hooks")
-    for it in interrupts:
-        name = it.split(":", 1)[0]
-        need = _INTERRUPT_HOOKS.get(name)
-        if not need:
-            continue
-        if hooks is None:
-            raise HarnessError(EXIT_REFUSED, f"the {name} interrupt needs engine hooks that are "
-                               "off in this session (the build could not be scanned, e.g. an "
-                               "AppImage)", "launch an unpacked engine binary")
-        if not any(h in hooks for h in need):
-            raise HarnessError(EXIT_REFUSED, f"the {name} interrupt needs the {' or '.join(need)} "
-                               "hook, which this build does not have",
-                               "use player_hull_below:N or a wait_for condition instead")
-
-
 def advance(sid: str, req: Advance) -> dict:
     """Run the mission as `req` says, then pause it. Returns why it stopped, the time it ran,
     the player's hull and shields, counts of what happened by kind, the first 30 events and the
     cursor for `events`.
 
-    Refused in multiplayer: pausing there is not one player's choice. On a timeout the advance
-    is cancelled in the bridge and its late reply is reaped.
+    Refused in multiplayer: pausing there is not one player's choice. The bridge refuses an
+    interrupt or a damage condition whose engine hook is not installed in the session. On a
+    timeout the advance is cancelled in the bridge and its late reply is reaped.
     """
     sess = _require_observe(sid)
     if sess.role is not None:
@@ -312,7 +285,6 @@ def advance(sid: str, req: Advance) -> dict:
                            "split a longer run into several advances")
     args: dict[str, Any] = {"pause_after": req.pause_after,
                             "interrupts": check_interrupts(list(req.interrupts))}
-    _check_interrupt_hooks(sess, args["interrupts"])
     if req.seconds is not None:
         args["seconds"] = req.seconds
     if req.until_kind is not None:

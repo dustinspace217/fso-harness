@@ -475,13 +475,6 @@ def test_damage_condition_keeps_sexp_characters_in_names(monkeypatch):
     assert game.damage_condition("s1", "target=A;x")["target"] == "A;x"
 
 
-def test_damage_wait_is_refused_on_a_build_without_the_damage_hook(monkeypatch):
-    _game(monkeypatch, hooks=("On Ship Arrive",))
-    with pytest.raises(HarnessError) as e:
-        game.damage_condition("s1", "any")
-    assert e.value.code == EXIT_REFUSED and "On Ship Damage" in e.value.message
-
-
 # ---- the event log's on-disk copy (observe.events_from_files) -------------------------------
 
 def test_events_of_a_stopped_session_come_from_the_bridge_files(tmp_runtime, monkeypatch):
@@ -598,33 +591,6 @@ def test_a_stopped_sessions_events_say_when_the_disk_copy_is_incomplete(tmp_runt
     assert observe.events(t.id, since=5)["dropped"] is False
 
 
-def test_a_damage_wait_is_refused_when_the_builds_hooks_are_off(monkeypatch):
-    # QA FR6-1: an unscanned build (an AppImage) runs with no hooks, so a hit is never seen
-    calls = _game(monkeypatch, hooks=())
-    game._require_game("s1").switches["hooks"] = None
-    with pytest.raises(HarnessError) as e:
-        game.damage_condition("s1", "any")
-    assert e.value.code == EXIT_REFUSED and "could not be scanned" in e.value.message
-    assert calls == []
-
-
-@pytest.mark.parametrize("interrupt", ["death", "death:Alpha 2", "arrive", "depart", "message",
-                                       "player_hit"])
-def test_an_interrupt_whose_hooks_are_off_is_refused(obs, interrupt):
-    # QA FR7-1: with its hooks off an interrupt never fires and the advance would say nothing
-    s, sent, _, _ = obs
-    s.switches["hooks"] = None                           # an unscanned build (an AppImage)
-    with pytest.raises(HarnessError) as e:
-        observe.advance(s.id, observe.Advance(seconds=5, interrupts=[interrupt]))
-    assert e.value.code == EXIT_REFUSED and "could not be scanned" in e.value.message
-    s.switches["hooks"] = ["On Ship Damage"]             # a build that lacks the hook
-    if interrupt != "player_hit":
-        with pytest.raises(HarnessError) as e:
-            observe.advance(s.id, observe.Advance(seconds=5, interrupts=[interrupt]))
-        assert "does not have" in e.value.message
-    assert sent == []
-
-
 def test_a_cut_off_copy_reads_as_dropped_for_every_window(tmp_runtime, monkeypatch):
     # QA FR7-4: full next-to-last file, no last file (the marker never landed)
     monkeypatch.setattr(launcher, "alive", lambda sess: False)
@@ -659,19 +625,6 @@ def test_the_cap_marker_past_the_page_does_not_mark_the_page(tmp_runtime, monkey
     assert observe.events(s.id, 4, 50)["dropped"] is True
 
 
-def test_interrupt_hooks_pass_sessions_without_a_list_and_accept_either_message_hook(obs):
-    # QA FR8-8: no "hooks" key is a session from before the list (unknown, so passed); message
-    # needs either of its two hooks, not both
-    s, sent, answers, _ = obs
-    s.switches.pop("hooks", None)
-    answers.append({"stopped_because": "time"})
-    observe.advance(s.id, observe.Advance(seconds=5, interrupts=["death"]))
-    s.switches["hooks"] = ["On HUD Message Received"]
-    answers.append({"stopped_because": "time"})
-    observe.advance(s.id, observe.Advance(seconds=5, interrupts=["message"]))
-    assert [c[0] for c in sent] == ["advance", "advance"]
-
-
 def test_a_cap_marker_just_past_the_page_does_not_mark_it(tmp_runtime, monkeypatch):
     # QA FR9-2: the marker as the limit+1 record (the old order read it before the limit break)
     monkeypatch.setattr(launcher, "alive", lambda sess: False)
@@ -681,3 +634,16 @@ def test_a_cap_marker_just_past_the_page_does_not_mark_it(tmp_runtime, monkeypat
                   + json.dumps({"i": 4, "k": "events_on_disk_full"}) + "\n")
     assert observe.events(s.id, 0, 3)["dropped"] is False
     assert observe.events(s.id, 0, 4)["dropped"] is True
+
+
+def test_a_bridge_refusal_of_an_advance_reaches_the_caller_unchanged(obs):
+    # The bridge is the one place that refuses an interrupt or a damage condition whose engine
+    # hook is not installed (tests/lua/run.lua pins that); its refusal must surface as it is.
+    s, sent, answers, reaped = obs
+    answers.append(HarnessError(EXIT_REFUSED, "the death interrupt needs the On Ship Death Started "
+                                "hook, which is not installed here (not in this build)",
+                                "see bridge_info"))
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=5, interrupts=["death"]))
+    assert e.value.code == EXIT_REFUSED and "On Ship Death Started" in e.value.message
+    assert [c[0] for c in sent] == ["advance"] and reaped == []

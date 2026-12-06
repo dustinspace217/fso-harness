@@ -1,9 +1,9 @@
 # Repeatability, observation and lighter runs (2026-12-05)
 
 ## Status (updated 2026-12-06)
-Phase: 2 of 4 (harness additions), in QA
-Done: Phase 1; Phase 2 built; QA rounds 1-16 (round 15 took round 14's AppRun extras back out, DEF-Q-05; round 16 is test, comment and doc fixes only)
-Next: push PR #1 and watch CI (Windows job included); after it merges, the cleanup PR for issue #18 (DEF-Q-06); then Phase 3
+Phase: 2 of 4 (harness additions), merged as 98cd6cb (PR #1); cleanup PR for issue #18 in review
+Done: Phases 1-2 and their QA; the cleanup PR's two deletions and the dropped-seed warning
+Next: review and merge the cleanup PR; then Phase 3 (headless backend against a local FSO #7897 build)
 Blocked: nothing
 
 ## Goal (quoted)
@@ -116,6 +116,18 @@ Discussions. Phase 3 gets its own full QA.
   recognisable exec line is no longer scanned through that engine (it reads as unscanned: hooks off,
   a seed only when given), since such a script may start some other engine.
 
+- **Cleanup PR for issue #18 (scope-change, 2026-12-06).** Issue #18 lists six items; an Architect
+  scope audit before any code returned FLAG-TO-USER: two are pure redundancy, two change behaviour
+  on configurations never run here. Built: the Python hook pre-checks are deleted (the bridge
+  refuses the same requests itself, for every sender); the bin/ guess in features.engine_file and
+  its test helper are deleted (a script without the AppRun exec line reads as unscanned); and a
+  requested --seed that the launch does not pass is named in the launch warnings (FB-7). Not built,
+  by the head's ruling under Dustin's "too much bug introduction through scope creep": removing the
+  unscanned handling (it would reverse DEF-Q-04's recorded behaviour for a packed AppImage) and
+  replacing the events cap marker with ready.json's events_next (a different signal with a lag the
+  reader would have to learn). Both stay as they are, working and reviewed, under DEF-Q-06. Effect on
+  function: a refusal for a missing hook is now worded by the bridge only; nothing else changes.
+
 ## Appendix: Deferments originated in Phases 1-2 (QA of PR #1)
 - **DEF-Q-01** · found by CR-15 and SL-14 (converged), sharpened by FR2-3/FR3-4 · decided at 8e1c787 ·
   defer target: indefinite (issue #14) · MEDIUM · The bridge lists its channel folder every frame to
@@ -172,8 +184,10 @@ Discussions. Phase 3 gets its own full QA.
   same requests); the unscanned tri-state; the events cap marker (ready.json's events_next answers
   it); the bin/ guess in features.engine_file, its name gate and its test helper; a requested seed
   that is not passed is not named in warnings. Why deferred: deleting it inside PR #1 opens new
-  diffs to review in a PR whose fix rounds kept adding surface. Signal: the map-parity test fails if
-  the two hook maps drift. Obsolete when #18 is done.
+  diffs to review in a PR whose fix rounds kept adding surface. Obsolete when #18 is done.
+  UPDATE (cleanup PR): the Python pre-checks, the bin/ guess with its helper, and the dropped-seed
+  warning are done there. Still open under this ID, with no need shown yet: the unscanned handling
+  and the events cap marker (see Deviations); revisit only if either causes a real problem.
 
 ## Deferments register
 | ID | Severity | Title | Defer target | Status |
@@ -181,7 +195,7 @@ Discussions. Phase 3 gets its own full QA.
 | DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14) | open |
 | DEF-Q-02 | LOW | Trace runs in every session though only fixed-step runs compare | Phase 3 | open |
 | DEF-Q-05 | MEDIUM | AppRun sessions: crash_report core match, --sound, unquoted arguments, docs cache key, qtFRED AppRun | own PR, indefinite (#17) | open |
-| DEF-Q-06 | LOW | Cleanup of code made redundant by later fix rounds | cleanup PR after PR #1 merges (#18) | open |
+| DEF-Q-06 | LOW | Unscanned handling and events cap marker could be simpler (the rest of the cleanup is done) | indefinite (#18) | open |
 
 ### Resolved
 | ID | Severity | Title | Resolved by |

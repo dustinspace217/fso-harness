@@ -1535,6 +1535,16 @@ def _warnings(req: LaunchRequest, found: dict) -> list[str]:
     return []
 
 
+def _dropped_seed(req: LaunchRequest, switches: dict) -> str | None:
+    """Return a warning when the caller gave --seed N and the launch did not pass it (the build's
+    scan found no -seed flag, see _repeat_switches), else None. Without it the reply only shows
+    seed null, which reads like a launch that asked for none."""
+    if req.kind == "game" and req.role is None and req.seed and not switches.get("seed"):
+        return (f"--seed {req.seed} was not passed: no -seed flag was found in this build, so "
+                "this run is unseeded")
+    return None
+
+
 def launch(req: LaunchRequest) -> dict:
     """Start a session and return it once ready.
 
@@ -1565,6 +1575,9 @@ def launch(req: LaunchRequest) -> dict:
         if sess.sound:
             routing = sound.verify_routing(sess.engine_pid or 0, sess.id)
         warnings = _warnings(req, found)
+        dropped = _dropped_seed(req, sess.switches)
+        if dropped:
+            warnings.append(dropped)
         _check_game_port(sess, warnings)
         panel = web_panel(sess)
         if panel and not web_panel_up(sess, _WEB_PANEL_WAIT):
