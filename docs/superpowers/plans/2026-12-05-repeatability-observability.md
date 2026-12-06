@@ -3,7 +3,7 @@
 ## Status (updated 2026-12-05)
 Phase: 2 of 4 (harness additions)
 Done: Phase 1; Phase 2 built (damage wait, events on disk, Lua seed, reply-poll backoff, bridge_info verb), unit tier 2042 passed / 0 failed
-Next: QA of phases 1-2 in progress (Discussion #16, issues #2-#15): fix rounds 1-4 done; then the whole-PR seat, regression set, receipt, push
+Next: QA of phases 1-2 (Discussion #16, issues #2-#15): fix rounds 1-8 done with a fix-round seat after each; then the whole-PR seat, regression set, receipt, push
 Blocked: nothing
 
 ## Goal (quoted)

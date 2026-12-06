@@ -555,8 +555,13 @@ def test_replay_lists_the_holds_the_bridge_released_off_their_moment(monkeypatch
 
     def events(sid, since, limit, kinds):
         asked.append((sid, since, kinds))
-        return {"events": [{"i": 4, "k": "hold_expired", "seq": 9, "t": 3.0, "f": 7}]}
+        return {"events": [{"i": 4, "k": "hold_expired", "seq": 9, "t": 3.0, "f": 7},
+                           {"i": 5, "k": "hold_released_by_time", "seq": 10, "hold_t": 2.5,
+                            "t": 4.0}]}
     monkeypatch.setattr(observe, "events", events)
     got = record._released_late("s1")
     assert asked == [("s1", 0, ["hold_released_late", "hold_expired", "hold_released_by_time"])]
-    assert got == [{"k": "hold_expired", "seq": 9, "epoch": None, "run_epoch": None, "t": 3.0}]
+    assert got == [{"k": "hold_expired", "seq": 9, "epoch": None, "run_epoch": None,
+                    "hold_t": None, "t": 3.0},
+                   {"k": "hold_released_by_time", "seq": 10, "epoch": None, "run_epoch": None,
+                    "hold_t": 2.5, "t": 4.0}]           # the recorded time kept (FR5-2)

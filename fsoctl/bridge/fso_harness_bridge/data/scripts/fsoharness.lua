@@ -104,7 +104,10 @@ H.read_all = read_all
 -- next frame's write replaces it.
 local function write_atomic(name, text)
 	local tmp = name .. ".tmp"
-	local f = cf.openFile(tmp, "w", H.DIR)
+	-- "wb", not "w": cfopen adds b only to modes with r, a or +, so "w" is text mode on Windows,
+	-- where each "\n" takes two bytes; a debug or FastDebug engine's cftell then Asserts that
+	-- ftell matches its own byte count, a fatal dialog on the first chunk write (QA FR5-1)
+	local f = cf.openFile(tmp, "wb", H.DIR)
 	if not (f and f:isValid()) then return false end
 	-- A full disk does not fail the open, only the write: f:write counts the pieces it wrote (one
 	-- here, even when only part of the text fit), f:flush is false when buffered data could not
@@ -1619,9 +1622,7 @@ function H.held_now(hold, f, t, e)
 		if e and H.run_epoch < e then return true end
 		if H.in_dialog then return false end
 		local past = t and H.state_name() == "GS_STATE_GAME_PLAY" and (now_t() or 0) >= t
-		-- released by its time with no popup up: logged, since the popup it answered may simply
-		-- not have come yet in this run (QA FR3-3); replay lists it under released_late
-		return not past
+		return not past                         -- a release by time is logged in H.held
 	end
 	if H.in_dialog or H.state_name() ~= "GS_STATE_GAME_PLAY" then return true end
 	if e and H.run_epoch < e then return true end

@@ -451,7 +451,8 @@ def _released_late(sid: str) -> list:
                                          "hold_released_by_time"])
     except HarnessError:
         return []
-    return [{k: e.get(k) for k in ("k", "seq", "epoch", "run_epoch", "t")} for e in r["events"]]
+    return [{k: e.get(k) for k in ("k", "seq", "epoch", "run_epoch", "hold_t", "t")}
+            for e in r["events"]]
 
 
 def _cfg_journal(p: argparse.ArgumentParser) -> None:
