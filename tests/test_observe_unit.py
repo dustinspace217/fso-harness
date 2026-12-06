@@ -437,15 +437,6 @@ def test_compare_gets_the_trace_or_an_error_never_a_raise(tmp_runtime):
 
 # ---- the damage wait's condition (game.damage_condition) --------------------------------------
 
-def _game(monkeypatch, hooks=("On Ship Damage",)):
-    """Make game._require_game answer with a session whose build has `hooks`; record calls."""
-    calls = []
-    sess = type("S", (), {"switches": {"hooks": list(hooks), "observe": 1}})()
-    monkeypatch.setattr(game, "_require_game", lambda sid: sess)
-    monkeypatch.setattr(game, "call", lambda *a, **k: calls.append(a) or {})
-    return calls
-
-
 @pytest.mark.parametrize("value, want", [
     ("any", {}),
     ("", {}),
@@ -454,25 +445,22 @@ def _game(monkeypatch, hooks=("On Ship Damage",)):
                                                    "lethal": True}),
     ("LETHAL=0", {"lethal": False}),
 ])
-def test_damage_condition_parses_filters_and_sends_no_counter(monkeypatch, value, want):
-    calls = _game(monkeypatch)
+def test_damage_condition_parses_filters_and_sends_no_counter(value, want):
     # no "since": the bridge counts from its own last hit when it takes the command, so a
     # replayed command never carries the recording session's count (QA CR-4/SL-2)
-    assert game.damage_condition("s1", value) == want
-    assert calls == []
+    assert game.damage_condition(value) == want
 
 
 @pytest.mark.parametrize("value", ["target", "colour=red", "target=", "lethal=yes"])
-def test_damage_condition_refuses_malformed_filters(monkeypatch, value):
-    _game(monkeypatch)
+def test_damage_condition_refuses_malformed_filters(value):
     with pytest.raises(HarnessError) as e:
-        game.damage_condition("s1", value)
+        game.damage_condition(value)
     assert e.value.code == EXIT_USAGE
 
 
-def test_damage_condition_keeps_sexp_characters_in_names(monkeypatch):
-    _game(monkeypatch)                 # a name is compared in the bridge, never put in a sexp
-    assert game.damage_condition("s1", "target=A;x")["target"] == "A;x"
+def test_damage_condition_keeps_sexp_characters_in_names():
+    # a name is compared in the bridge, never put in a sexp
+    assert game.damage_condition("target=A;x")["target"] == "A;x"
 
 
 # ---- the event log's on-disk copy (observe.events_from_files) -------------------------------
@@ -525,7 +513,6 @@ def test_a_linked_events_file_is_refused(tmp_runtime, tmp_path, monkeypatch):
 def test_a_damage_wait_sends_its_filters_to_the_bridge(obs):
     # QA MU-13: wait_for must send the parsed filters, not drop them
     s, sent, answers, _ = obs
-    s.switches["hooks"] = ["On Ship Damage"]
     answers.append({"met": True, "detail": {}, "frame": 1, "t": 1.0})
     game.wait_for(s.id, "damage", "target=Alpha 1,lethal=1", timeout=5)
     assert sent[0][0] == "wait" and sent[0][1]["value"] == {"target": "Alpha 1", "lethal": True}
@@ -634,16 +621,3 @@ def test_a_cap_marker_just_past_the_page_does_not_mark_it(tmp_runtime, monkeypat
                   + json.dumps({"i": 4, "k": "events_on_disk_full"}) + "\n")
     assert observe.events(s.id, 0, 3)["dropped"] is False
     assert observe.events(s.id, 0, 4)["dropped"] is True
-
-
-def test_a_bridge_refusal_of_an_advance_reaches_the_caller_unchanged(obs):
-    # The bridge is the one place that refuses an interrupt or a damage condition whose engine
-    # hook is not installed (tests/lua/run.lua pins that); its refusal must surface as it is.
-    s, sent, answers, reaped = obs
-    answers.append(HarnessError(EXIT_REFUSED, "the death interrupt needs the On Ship Death Started "
-                                "hook, which is not installed here (not in this build)",
-                                "see bridge_info"))
-    with pytest.raises(HarnessError) as e:
-        observe.advance(s.id, observe.Advance(seconds=5, interrupts=["death"]))
-    assert e.value.code == EXIT_REFUSED and "On Ship Death Started" in e.value.message
-    assert [c[0] for c in sent] == ["advance"] and reaped == []

@@ -71,7 +71,8 @@ def test_a_release_apprun_is_scanned_through_the_engine_it_starts(tmp_runtime, t
     assert features.engine_file(apprun) == engine
     got = features.of(str(apprun))
     assert got["scanned"] is True and got["flags"]["-seed"] and got["hooks"] == ["On Ship Damage"]
-    # a second engine in bin/ changes nothing: the exec line names the one that runs
+    # a second engine in bin/ changes nothing: the exec line names the one that runs. (It also
+    # means bin/ holds one engine after the unlink below, which a guess would have taken.)
     (root / "bin" / "fs2_open_25_0_1_x64_SSE2-FASTDBG").write_bytes(b"\0")
     assert features.engine_file(apprun) == engine
     # the named engine gone, or a script with no such exec line (some other wrapper): the script
@@ -80,6 +81,18 @@ def test_a_release_apprun_is_scanned_through_the_engine_it_starts(tmp_runtime, t
     assert features.engine_file(apprun) == apprun
     apprun.write_text("#!/bin/sh\nexec gdb --args $@\n")
     assert features.engine_file(apprun) == apprun
+    assert features.of(str(apprun))["scanned"] is False
+    # a script carrying bytes that are not text (a self-extracting installer) is still just a
+    # script: no decoding error escapes
+    apprun.write_bytes(b"#!/bin/sh\n\xff\xfe\x00 payload\n")
+    assert features.engine_file(apprun) == apprun
+    # only the head of the file is read: an exec line beyond it is not looked for
+    engine.write_bytes(b"\0-seed\0")
+    line = b'exec "${HERE}"/bin/fs2_open_25_0_1_x64_SSE2 $@\n'
+    apprun.write_bytes(b"#!/bin/sh\n" + b"#" * features._LAUNCHER_READ_MAX + b"\n" + line)
+    assert features.engine_file(apprun) == apprun
+    apprun.write_bytes(b"#!/bin/sh\n" + line)
+    assert features.engine_file(apprun) == engine
 
 
 @pytest.mark.linux

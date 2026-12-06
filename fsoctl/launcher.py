@@ -1536,10 +1536,13 @@ def _warnings(req: LaunchRequest, found: dict) -> list[str]:
 
 
 def _dropped_seed(req: LaunchRequest, switches: dict) -> str | None:
-    """Return a warning when the caller gave --seed N and the launch did not pass it (the build's
-    scan found no -seed flag, see _repeat_switches), else None. Without it the reply only shows
+    """Return a warning when the request carries a seed (the caller's --seed N, or the one compare
+    and replay set) and the launch did not pass it (the build's scan found no -seed flag, see
+    _repeat_switches), else None. Without it the reply only shows
     seed null, which reads like a launch that asked for none."""
-    if req.kind == "game" and req.role is None and req.seed and not switches.get("seed"):
+    # resolve_seed is the one place that says which launches take a seed at all (not qtFRED, not
+    # a netgame, not --seed 0), so the exemptions cannot drift apart
+    if req.seed and resolve_seed(req) == req.seed and not switches.get("seed"):
         return (f"--seed {req.seed} was not passed: no -seed flag was found in this build, so "
                 "this run is unseeded")
     return None

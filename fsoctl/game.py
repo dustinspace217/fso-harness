@@ -409,10 +409,10 @@ def _poll_once(sid: str, kind: str, value: Any, log: dict | None) -> tuple[bool,
     return hit is not None, hit
 
 
-def damage_condition(sid: str, value: Any) -> dict:
+def damage_condition(value: Any) -> dict:
     """Turn a `damage` wait value into the bridge's condition.
 
-    Receives the session id and the value: "any" (or empty) for any hit, or comma-separated
+    Receives the value: "any" (or empty) for any hit, or comma-separated
     filters target=SHIP, attacker=SHIP, lethal=1|0. Returns the filters as a dict; the bridge counts
     from the hit it has seen last when it takes the command (H.claim_cond), so no session counter
     is sent (a replayed command would carry the recording's). The bridge compares the names itself
@@ -420,7 +420,6 @@ def damage_condition(sid: str, value: Any) -> dict:
     whose On Ship Damage hook is not installed is refused by the bridge when it takes the command
     (the wait could never be met).
     """
-    _require_game(sid)
     cond: dict[str, Any] = {}
     text = "" if value is None else str(value).strip()
     for part in ([] if text.lower() in ("", "any") else text.split(",")):
@@ -517,7 +516,7 @@ def wait_for(sid: str, kind: str, value: Any, timeout: float = 60.0, poll: float
     if kind == "log":
         log = {"pattern": _compile(str(value)), "cursor": _log_start(sess)}
     if kind == "damage":      # met by the next hit after this call that passes the filters
-        value = damage_condition(sid, value)
+        value = damage_condition(value)
     if log is None:
         # collision: "now" makes the bridge count from the contact it saw last when it takes the
         # command; only the polling fallback below needs the count read first

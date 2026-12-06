@@ -126,7 +126,16 @@ Discussions. Phase 3 gets its own full QA.
   unscanned handling (it would reverse DEF-Q-04's recorded behaviour for a packed AppImage) and
   replacing the events cap marker with ready.json's events_next (a different signal with a lag the
   reader would have to learn). Both stay as they are, working and reviewed, under DEF-Q-06. Effect on
-  function: a refusal for a missing hook is now worded by the bridge only; nothing else changes.
+  function: (1) a request that needs a missing hook is still refused with exit 7, but by the bridge:
+  the refusal needs a bridge frame (while the bridge is not taking commands the request ends as a
+  withdrawn timeout and is refused on the retry), a refused advance is now written to the journal
+  (outcome "refused", skipped by replay), the bridge's other refusals (not in a mission, a dialog)
+  come first, and the hint is "see bridge_info" instead of the Python hints; (2) an AppRun with no
+  recognised exec line and exactly one engine in bin/ now reads as unscanned (the nine engine
+  AppRuns on this machine all carry the exec line); (3) a new line in the launch warnings when a requested seed is
+  not passed. game.damage_condition lost its unused session argument. Accepted residual, tracked
+  in issue #20: the bridge's `check` command (the polling fallback of wait_for) does not refuse a
+  damage condition without the hook; no session this fsoctl launches reaches that fallback.
 
 ## Appendix: Deferments originated in Phases 1-2 (QA of PR #1)
 - **DEF-Q-01** · found by CR-15 and SL-14 (converged), sharpened by FR2-3/FR3-4 · decided at 8e1c787 ·

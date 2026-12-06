@@ -242,7 +242,7 @@ def _until(sid: str, kind: str, value: Any) -> dict:
     if kind == "collision":   # the bridge counts from its own last contact (H.claim_cond)
         value = "now"
     if kind == "damage":
-        value = game.damage_condition(sid, value)
+        value = game.damage_condition(value)
     return {"kind": kind, "value": value}
 
 

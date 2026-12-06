@@ -177,3 +177,5 @@ def test_a_requested_seed_that_is_not_passed_is_named_in_the_warnings():
     assert launcher._dropped_seed(LaunchRequest(binary="x", seed=0), {"seed": None}) is None
     multi = LaunchRequest(binary="x", seed=7, role="client", match="m0a1b2c3d")
     assert launcher._dropped_seed(multi, {"seed": None}) is None    # a netgame never takes one
+    fred = LaunchRequest(binary="x", seed=7, kind="qtfred")
+    assert launcher._dropped_seed(fred, {"seed": None}) is None     # nor does the editor
