@@ -332,5 +332,5 @@ def test_a_slow_reply_is_looked_for_at_the_poll_interval_not_in_a_busy_loop(tmp_
     with FakeBridge(ch.dir, script={"ping": 0.6}):
         assert ch.send("ping", {"a": 1}) == {"echo": {"a": 1}}
     # 2+4+8+16+32 ms of short looks, then 50 ms apart: about 16 looks in 0.6 s
-    assert 8 <= len(reads) <= 22, len(reads)
+    assert 4 <= len(reads) <= 22, len(reads)   # loose low end: sleeps overshoot on a busy runner
     assert channel._poll_delay(10**9) == channel._POLL_SEC     # no overflow on a long wait

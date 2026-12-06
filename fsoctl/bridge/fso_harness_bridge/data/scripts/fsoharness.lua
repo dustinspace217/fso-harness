@@ -1087,6 +1087,9 @@ function H.track_run(on_frame)
 	local R = H.run_mark
 	if m ~= R.mission or t < R.t - 0.001 or (R.ended and on_frame) then
 		if R.mission ~= nil then H.run_epoch = H.run_epoch + 1 end
+		-- whoever notices the new run first (a hook on its first simulated frame, or the frame)
+		-- uses up the mark, so the other cannot count the same run again (QA FR2-1)
+		R.ended = false
 		H.contact_cur, H.contact_prev, H.contact_frame = {}, {}, nil
 	end
 	R.mission, R.t = m, t
@@ -1621,10 +1624,12 @@ H.watchers = {}                -- functions called with each new record (advance
 -- (more only while a write keeps failing), each rewritten whole about once per mission second,
 -- at each game state change and when it fills (append mode is unsafe), at most
 -- EVFILE_MAX_CHUNKS files (then copying stops; `summary` says so in events_on_disk_full).
--- Small chunks: the current one is rewritten whole each second, so its size is the cost per
--- second (QA CR-15/SL-14); 100 x 1000 keeps the same 100,000-record capacity as 500 x 200.
-H.EVFILE_CHUNK = 100
-H.EVFILE_MAX_CHUNKS = 1000
+-- The current chunk is rewritten whole each second, so its size is the cost per second (QA
+-- CR-15/SL-14); but every file here is also stat'ed by the per-frame command listing (measured on
+-- a 26.3 build: 0.025 ms with a few files, 0.95 ms with 2,440; QA FR2-3). 200 x 500 balances the
+-- two at the same 100,000-record capacity.
+H.EVFILE_CHUNK = 200
+H.EVFILE_MAX_CHUNKS = 500
 H.evfile = { lines = {}, chunk = 0, base = 0, dirty = false, full = false, written = 0 }
 
 -- Append one record of `kind` with `fields`, stamped with its index i, gameplay frame f and
@@ -1911,11 +1916,12 @@ end
 -- JSON object per line, TRACE_CHUNK per file, each file rewritten whole (append mode is unsafe),
 -- at most TRACE_MAX_CHUNKS files (then tracing stops and says so in `trace_status`).
 H.TRACE_EVERY_SEC = 1.0
--- 10 per file: each second rewrites the current file whole, and over a file's life that writes
--- about chunk/2 times its size (30x at 60 checkpoints, 5.5x at 10; QA CR-15/SL-14); 1440 files
--- keep the same four hours of checkpoints. observe.TRACE_FILES must match H.TRACE_MAX_CHUNKS.
-H.TRACE_CHUNK = 10
-H.TRACE_MAX_CHUNKS = 1440
+-- 20 per file: each second rewrites the current file whole, so over a file's life it writes
+-- about chunk/2 times its size (30x at 60, 10x at 20; QA CR-15/SL-14), while each file adds to
+-- the per-frame command listing's cost (see H.EVFILE_CHUNK; QA FR2-3). 720 files keep the same
+-- four hours of checkpoints. observe.TRACE_FILES must match H.TRACE_MAX_CHUNKS.
+H.TRACE_CHUNK = 20
+H.TRACE_MAX_CHUNKS = 720
 H.trace = { n = 0, lines = {}, chunk = 0, last_k = nil, last_epoch = nil, full = false, saved = false,
             last = nil }
 
@@ -1965,8 +1971,9 @@ local function trace_frame()
 	-- a full chunk is left behind only once it is on disk; a failed write is retried next second,
 	-- and at twice the chunk size the trace moves on anyway and says so (QA FR1-6)
 	if #T.lines >= 2 * H.TRACE_CHUNK and not T.saved then
+		-- dropped, and the same file number is written next, so the readers see no gap (FR2-4)
 		H.log_event("trace_write_failed", { chunk = T.chunk, checkpoints = #T.lines })
-		T.saved = true
+		T.n, T.lines = T.n - #T.lines, {}
 	end
 	if #T.lines >= H.TRACE_CHUNK and T.saved then T.lines, T.chunk = {}, T.chunk + 1 end
 	if T.chunk >= H.TRACE_MAX_CHUNKS then
@@ -1986,13 +1993,18 @@ function H.flush_evfile()
 	if not E.dirty or E.full then return end
 	-- a failed write (a reader holding the file on Windows) stays dirty and is tried again; the
 	-- chunk is left behind only once it is on disk
-	local name = string.format("events-%04d.txt", E.chunk)
-	local saved = write_atomic(name, table.concat(E.lines, "\n") .. "\n")
-	-- a write that keeps failing (disk full, permissions) must not let the chunk grow without
-	-- bound (QA FR1-6): at twice its size the copy moves on, and logs what it lost
-	local lost = (not saved and #E.lines >= 2 * H.EVFILE_CHUNK) and #E.lines or nil
-	if not saved and not lost then return end
-	if saved then E.written = E.base + #E.lines end
+	local saved = write_atomic(string.format("events-%04d.txt", E.chunk), table.concat(E.lines, "\n") .. "\n")
+	if not saved then
+		-- a write that keeps failing (disk full, permissions) must not let the chunk grow without
+		-- bound (QA FR1-6): at twice its size those records are dropped and the same chunk number is
+		-- written next, so the files stay numbered without a gap for the readers (QA FR2-4)
+		if #E.lines < 2 * H.EVFILE_CHUNK then return end
+		local lost = #E.lines
+		E.lines, E.dirty = {}, false
+		H.log_event("events_write_failed", { chunk = E.chunk, records = lost })
+		return
+	end
+	E.written = E.base + #E.lines
 	E.dirty = false
 	if #E.lines >= H.EVFILE_CHUNK then
 		E.base, E.lines, E.chunk = E.base + #E.lines, {}, E.chunk + 1
@@ -2001,7 +2013,6 @@ function H.flush_evfile()
 			H.log_event("events_on_disk_full", { records = E.written })
 		end
 	end
-	if lost then H.log_event("events_write_failed", { chunk = E.chunk - 1, records = lost }) end
 end
 
 H.poll_last_sec = nil
@@ -2273,8 +2284,8 @@ H.handlers.wait = function(args, seq)
 			if w.deadline and H.now_real() >= w.deadline then
 				H.waits[seq] = nil
 				H.log_event("expired", { cmd = "wait", seq = seq })
-				H.reply(seq, false, "wait expired in the bridge (its caller did not cancel it)",
-				        "the caller's own timeout should have ended it first")
+				H.reply(seq, false, "wait expired in the bridge: its deadline passed",
+				        "the caller's own timeout ends a wait 30 s before this")
 				return true
 			end
 			local r = H.handlers.check(cond)
@@ -2425,7 +2436,7 @@ local function advance_finish(A)
 		interrupt = A.hit or json.null, player = player_brief(),
 		event_counts = setmetatable(counts, { __jsontype = "object" }),
 		events = digest.events, events_truncated = digest.next < H.evlog.next,
-		damage_carried_in = A.carried, open_damage = digest.open_damage,
+		damage_carried_in = A.carried, open_damage = H.open_damage(),
 		cursor = H.evlog.next })
 end
 

@@ -274,9 +274,12 @@ def _hold_for(sess: session.Session, ent: dict, align: str) -> tuple[dict, float
     else:
         return None
     if at.get("dialog") is True:
-        # held for a popup frame, or released at its own time once that has passed (the flag on
-        # a key or click comes from a heartbeat that can be a second old; QA FR1-7)
-        hold = {"dialog": True, **hold}
+        # held for a popup frame. Only an approximate stamp (keys, clicks: from a heartbeat that
+        # can be a second old, QA FR1-7) also keeps its time as a fallback release; an exact one
+        # (an answer the bridge stamped) must wait for its popup, which can come later in a
+        # replay (QA FR2-2)
+        hold = {"dialog": True, **hold} if at.get("approx") else \
+            {"dialog": True, **({"epoch": hold["epoch"]} if "epoch" in hold else {})}
     return hold, min(extra, _HOLD_MAX_SEC) + _HOLD_SLACK_SEC
 
 

@@ -2083,6 +2083,84 @@ test("an_advance_error_while_pausing_posts_no_second_pause", function(W)
 	eq(#W.posted, posted, "no second pause on top of the first (FR1-8)")
 end)
 
+-- ---- QA round 5 (fix-round seat FR2) ------------------------------------------------------------
+test("a_hook_before_the_new_runs_first_frame_does_not_count_the_run_twice", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 20
+	frames(H, 1)
+	fire(W, "On Mission About To End", {})          -- restart at t = 20
+	W.mission_time = 0.05                           -- the new run's first simulated frame...
+	fire(W, "On Message Received", { Name = "Hi", Message = "go", SenderString = "Command",
+	                                 Builtin = false })   -- ...fires a hook before On Frame
+	frames(H, 1)
+	eq(H.run_epoch, 1, "one new run, not two (FR2-1)")
+	eq(#H.read_events(0, 100, { "mission" }).events, 2, "and a mission record for it")
+end)
+
+test("a_lost_events_chunk_keeps_the_file_numbers_without_a_gap", function(W)
+	local H = boot(W)
+	H.EVFILE_CHUNK = 2
+	local real_open = cf.openFile
+	cf.openFile = function(name, mode, path)
+		if name == "events-0000.txt.tmp" then return nil end
+		return real_open(name, mode, path)
+	end
+	for n = 1, 4 do H.log_event("message", { text = "m" .. n }) H.flush_evfile() end
+	eq(H.evfile.chunk, 0, "the lost records were dropped, the chunk number kept (FR2-4)")
+	cf.openFile = real_open
+	H.log_event("message", { text = "after" })
+	H.flush_evfile()
+	truthy(cache(W)["events-0000.txt"], "file 0 exists, so readers reach the files after it")
+	eq(H.evfile.written, H.evfile.base + #H.evfile.lines, "written counts only what is on disk")
+end)
+
+test("a_trace_write_that_keeps_failing_is_dropped_without_a_gap", function(W)
+	local H = boot(W)
+	H.TRACE_CHUNK = 2
+	local real_open = cf.openFile
+	cf.openFile = function(name, mode, path)
+		if string.match(name, "^trace%-") then return nil end
+		return real_open(name, mode, path)
+	end
+	for k = 10, 14 do W.mission_time = k frames(H, 1) end
+	eq(H.trace.chunk, 0, "a chunk never on disk is not left behind")
+	truthy(H.evlog.counts.trace_write_failed, "the loss is logged")
+	truthy(#H.trace.lines <= 3, "and the lines do not pile up (FR1-6, FR2-6)")
+	cf.openFile = real_open
+	W.mission_time = 15
+	frames(H, 1)
+	truthy(cache(W)["trace-0000.txt"], "the next write lands in file 0")
+end)
+
+test("an_advance_until_damage_counts_from_when_the_bridge_takes_it", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	local function hit()
+		fire(W, "On Ship Damage", { Target = W.player, SourceKind = "COLLISION", HullDamage = 1,
+		                            ShieldDamage = 0 })
+	end
+	hit(); hit()
+	send(W, 1, "advance", { ["until"] = { kind = "damage", value = {} }, pause_after = false })
+	frames(H, 2)
+	eq(reply(W, 1), nil, "earlier hits do not stop it (FR2-6)")
+	hit()
+	frames(H, 1)
+	eq(reply(W, 1).result.stopped_because, "condition", "the next hit does")
+end)
+
+test("a_busy_advance_still_reports_the_open_second", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	send(W, 1, "advance", { seconds = 60, pause_after = false })
+	frames(H, 1)
+	for n = 1, 40 do H.log_event("message", { text = "m" .. n }) end
+	fire(W, "On Ship Damage", { Target = W.player, SourceKind = "COLLISION", HullDamage = 1,
+	                            ShieldDamage = 0 })
+	call(W, H, 2, "advance_cancel", { seq = 1 })
+	frames(H, 1)
+	local r = reply(W, 1).result
+	truthy(r.events_truncated, "more than the digest holds")
+	eq(#r.open_damage, 1, "the open second is still reported (FR2-5)")
+end)
+
 test("advance_stops_when_the_hull_falls_below_the_floor", function(W)
 	local H = boot(W)
 	send(W, 1, "advance", { seconds = 60, interrupts = { "player_hull_below:40" },

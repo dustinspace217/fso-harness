@@ -100,10 +100,13 @@ def test_hold_for_each_alignment(tmp_runtime):
     assert record._hold_for(s, {"t": 1.0}, "time") is None
     # Already past the stamp: no wait beyond the slack.
     assert record._hold_for(s, {"at": {"t": 5.0, "state": GP}}, "time") == ({"t": 5.0}, 30)
-    # Taken under a popup (the answer to it): held for a popup frame, not a gameplay time (CR-1)
+    # Taken under a popup (the answer to it, stamped exactly): held for a popup frame only, since
+    # its popup can come later in a replay (CR-1, FR2-2)
     pop = {"at": {**ent["at"], "dialog": True}}
-    # (its time kept: a stale dialog flag still releases once that has passed; FR1-7)
-    assert record._hold_for(s, pop, "time") == ({"dialog": True, "t": 14.0, "epoch": 1},
+    assert record._hold_for(s, pop, "time") == ({"dialog": True, "epoch": 1}, 4 * 10 + 30)
+    # a key or click stamped from the heartbeat keeps its time too: its flag can be stale (FR1-7)
+    key = {"at": {**ent["at"], "dialog": True, "approx": True}}
+    assert record._hold_for(s, key, "time") == ({"dialog": True, "t": 14.0, "epoch": 1},
                                                 4 * 10 + 30)
 
 
