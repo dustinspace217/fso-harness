@@ -38,8 +38,9 @@ In the MCP server they are commands: `/fso-harness:playtest_mission`, `watch_mis
 `test_engine_change`, `check_mod`, `compare_builds`, `read_crash`, `reproduce_multiplayer_bug`,
 `fly_mission`; the `guide` tool returns the same text to an agent (`guide watch`). The full text is
 `docs/AGENT-GUIDE.md` in the harness repo. Multiplayer: `match_create`, then `launch` with
-`match` and `role` (`standalone`, `host`, `client`) into that private network, which nothing on
-the LAN or the internet can reach; `match_remove` ends it.
+`match` and `role` (`standalone`, `host`, `client`); `match_remove` ends it. A match is on the
+machine's REAL network by default, as the stock game is, so the LAN can reach it; only
+`match_create(network="private")` makes a loopback-only network nothing outside can reach.
 
 ## What the tools refuse, and why
 

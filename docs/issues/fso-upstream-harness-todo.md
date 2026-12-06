@@ -77,7 +77,8 @@ from it), #7895 (afterburner cooldowns on the mission clock), #7896 (no focus pa
 
 These need no engine change and are implemented in fso-harness against current master:
 
-- Every launch passes `-seed` (random unless the caller gives one) and records it; replay and
+- A single-player launch passes `-seed` on a build that has the flag (random unless the caller
+  gives one) and records it; replay and
   A/B compare reuse it. The launch reports how far a rerun can match on that build: the harness
   reads which run-control flags (`-seed`, `-headless`, `-fixed_dt`, ...) the binary has.
 - Bridge-side `wait` (tested every frame) replaces 4 Hz polling, and `advance` runs N mission
