@@ -16,11 +16,12 @@ What it does, and what it leaves to git:
 - It asks GitHub which release is the latest (update.newest_release, the notice's own request).
 - It fetches that ONE tag from the harness's own address (HTTPS, no credentials needed,
   whatever remotes the clone has) into a ref of its own, and fast-forwards the clone to that ref
-  (`git merge --ff-only --no-overwrite-ignore`). That never loses work: git itself refuses when
-  a local edit or an untracked file would be overwritten or the branch has gone its own way, and
-  it carries along edits to files the release does not touch. So this verb adds no checks of
-  its own for those (probed 2026-12-06: a lightweight and an annotated tag, a missing tag, an
-  overlapping edit, and an ignored file, which git overwrites silently without that flag).
+  (`git merge --ff-only`, with the flags at _MERGE). That overwrites no file of the user's: git
+  itself refuses when a local edit or an untracked file would be overwritten or the branch has
+  gone its own way, and it carries along edits to files the release does not touch. So this
+  verb adds no checks of its own for those (probed 2026-12-06: a lightweight and an annotated
+  tag, a missing tag, an overlapping edit); the flags at _MERGE close the three cases where the
+  user's git settings make git overwrite or half-apply without refusing.
 - This process runs nothing from the new code: not the MCP setup script, not an import. It tells
   the person what is left to do. Two things outside this process do run: git itself applies the
   clone owner's own configuration and hooks, as for any git command (a URL rewrite, a post-merge
@@ -29,8 +30,11 @@ What it does, and what it leaves to git:
 
 Nothing is fetched or merged while a harness session runs: the code under a running session must
 not change, and the bridge in the game folder is replaced at the next launch. Sessions are asked
-about twice, before anything and again right before the merge. A LIMIT: a launch that is still
-starting has no session yet and is not seen, and neither is an idle MCP server.
+about twice, before anything and again right before the merge. LIMITS, all in the README: a
+launch that is still starting has no session yet and is not seen, neither is an idle MCP server,
+and on Windows only sessions of the same login and runtime folder are. git does not refuse a
+fast-forward in the middle of a rebase or a bisect (probed 2026-12-06: the commit moves under
+them), and this verb does not look for one.
 """
 import argparse
 import os
@@ -51,17 +55,26 @@ REPO_URL = "https://github.com/dustinspace217/fso-harness.git"
 _FETCH_TIMEOUT_SEC = 120.0      # one tag and the commits it needs, over the network
 _LOCAL_TIMEOUT_SEC = 60.0       # git steps that only touch the clone
 _CLIP = 600                     # characters of git's own message carried into an error
-# Given to every git call.
-# http.lowSpeed*: git itself gives up on a transfer that stays under 1000 bytes a second for 30
-# seconds (git-config). WHY as well as the timeouts above: Python's timeout kills only the
-# process it started, not the helper git starts for HTTPS, so a dead connection is better ended
-# by git.
-# merge.autoStash=false: with that setting on in the user's configuration, git does not refuse
-# an edit the release would overwrite; it stashes it, fast-forwards, puts it back, and on a
-# clash leaves conflict markers in the harness's own file with exit code 0 (probed 2026-12-06).
-# Refusing is what this command promises.
+# Given to every git call: git itself gives up on a transfer that stays under 1000 bytes a
+# second for 30 seconds (git-config, http.lowSpeedLimit/Time). WHY as well as the timeouts
+# above: Python's timeout kills only the process it started, not the helper git starts for
+# HTTPS, so a dead connection is better ended by git.
+# credential.interactive=false (git-config: "To avoid the possibility of user interactivity from
+# Git"; an older git ignores the key): a credential helper must not open a login window for a
+# fetch that needs no credentials. GIT_TERMINAL_PROMPT in _git only covers the terminal.
 _GIT_OPTIONS = ("-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
-                "-c", "merge.autoStash=false")
+                "-c", "credential.interactive=false")
+# How the release is merged. Each flag after --ff-only switches off something git would
+# otherwise do without a word and with exit code 0 (each probed 2026-12-06):
+# --no-overwrite-ignore: replace a file the user has told git to ignore, when the release starts
+#   tracking that path.
+# --no-autostash: with merge.autoStash, or --autostash in branch.<name>.mergeOptions, stash an
+#   edit the release overwrites, fast-forward, put the edit back and leave conflict markers in
+#   the harness's own file. (The flag needs git 2.27; an older git has no auto-stash for a merge
+#   and refuses the flag by name, which stops the update with nothing changed.)
+# --no-squash: with --squash in branch.<name>.mergeOptions, write the release into the files
+#   and the index and leave the branch where it was.
+_MERGE = ("merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", "--no-squash")
 # Removed from git's environment so that a caller's GIT_DIR (set by a hook or a wrapper script
 # the command was started from) cannot misdirect it to some other repository than the clone
 # named with -C: git's own list of such variables (`git rev-parse --local-env-vars`, git 2.56)
@@ -103,9 +116,11 @@ def _git(git: str, *args: str, timeout: float = _LOCAL_TIMEOUT_SEC) -> subproces
                               encoding="utf-8", errors="replace", timeout=timeout, check=False)
     except subprocess.TimeoutExpired as e:
         raise HarnessError(EXIT_TIMEOUT, f"git {args[0]} did not finish in {timeout:.0f}s",
-                           f"run `git status` in {REPO} to see its state, then try again. If "
-                           "it was the merge and the clone is at the release, the update is "
-                           'done: README "Updating" says what is left to do') from e
+                           f"run `git status` in {REPO}. If it was the merge: no changes "
+                           "listed and the release as the last commit means the update is done "
+                           '(README "Updating" says what is left to do); changed files you did '
+                           "not edit mean it stopped part-way, which running `fsoctl update` "
+                           "again does not repair: restore them with git first") from e
     except OSError as e:
         raise HarnessError(EXIT_FAILED, f"git {args[0]} could not be started: {e}",
                            "that step changed nothing") from e
@@ -141,12 +156,13 @@ def _refuse_while_sessions_run() -> None:
     except (HarnessError, OSError, subprocess.TimeoutExpired) as e:
         raise HarnessError(EXIT_FAILED, "could not tell whether harness sessions are running: "
                            f"{getattr(e, 'message', e)}",
-                           "the clone was left as it is. Fix that and run `fsoctl update` "
-                           'again, or follow the manual steps in README "Updating"') from e
+                           "your files and branch were left as they are. Fix that and run "
+                           "`fsoctl update` again, or follow the manual steps in README "
+                           '"Updating"') from e
     busy = [u.removeprefix("fso-harness-").removesuffix(".scope") for u in units]
     if busy:
-        raise HarnessError(EXIT_REFUSED, "harness sessions are running; the clone was left as "
-                           "it is",
+        raise HarnessError(EXIT_REFUSED, "harness sessions are running; your files and branch "
+                           "were left as they are",
                            f"stop sessions {', '.join(busy)} (`fsoctl stop <id>`), then run "
                            "`fsoctl update` again")
 
@@ -172,7 +188,7 @@ def _preflight(yes: bool) -> str:
     git = programs.find("git")
     if git is None:
         raise HarnessError(EXIT_USAGE, "git was not found on PATH",
-                           'install git, or follow the manual steps in README "Updating"')
+                           "install git, then run `fsoctl update` again")
     _refuse_unless_clone_top(git)
     _refuse_while_sessions_run()
     return git
@@ -184,9 +200,10 @@ def _refuse_unless_clone_top(git: str) -> None:
 
     WHY ask git and not look for a `.git` entry: git looks upward from the folder it is given, so
     a copy of the harness that merely sits INSIDE some other repository would have that other
-    repository fetched into and merged. WHY ask for the prefix: it is empty exactly at the top
-    folder (probed 2026-12-06: a clone, a subfolder, a worktree, a bare repository, a plain
-    folder), and no path has to come back from git to be compared here. When git cannot read the
+    repository fetched into and merged. WHY ask for the prefix: in a work tree it is empty
+    exactly at the top folder, and no path has to come back from git to be compared here. A
+    bare repository has an empty prefix too, hence the first question (probed 2026-12-06: a
+    clone, a subfolder, a worktree, a bare repository, a plain folder). When git cannot read the
     folder at all, its own words go into the message: they name the cause (no repository, an
     ownership it does not trust, a broken worktree link).
     """
@@ -197,9 +214,12 @@ def _refuse_unless_clone_top(git: str) -> None:
                            "installed copy). If it is one, the message says what git objects "
                            'to. README "Updating"')
     if asked.stdout.split() != ["true"]:
+        # no pointer to the README's manual steps here: `git pull` in this folder would act on
+        # the repository it sits in
         raise HarnessError(EXIT_REFUSED, f"{REPO} is not the top folder of a git clone",
                            "it sits inside some other repository, or in one with no files "
-                           'checked out. README "Updating" has the manual steps')
+                           "checked out. This needs a git clone of the harness of its own (not "
+                           "a ZIP download or an installed copy)")
 
 
 def _head(git: str) -> str | None:
@@ -223,9 +243,7 @@ def _fast_forward(git: str, newest: str) -> None:
         raise HarnessError(EXIT_FAILED, f"git could not fetch release v{newest}: {_said(fetched)}",
                            'nothing was changed. Check the network, or see README "Updating"')
     _refuse_while_sessions_run()      # asked again: the fetch took a while
-    # --no-overwrite-ignore: without it git replaces, without a word, a file the user has told
-    # git to ignore when the release starts tracking that path (probed 2026-12-06).
-    merged = _git(git, "merge", "--ff-only", "--no-overwrite-ignore", _RELEASE_REF)
+    merged = _git(git, *_MERGE, _RELEASE_REF)
     if merged.returncode != 0:
         raise HarnessError(EXIT_FAILED, "git could not fast-forward this clone to release "
                            f"v{newest}: {_said(merged)}",
@@ -268,7 +286,8 @@ def _report(git: str, before: str | None, newest: str) -> dict:
              "code on its next tool call"]
     if setup is not False:
         # True, or unknown: say it either way, the script is safe to run again
-        steps.append("run `bash mcp/setup.sh` (Windows: `mcp\\setup.ps1`): the MCP server's setup "
+        steps.append(f"in {REPO}, run `bash mcp/setup.sh` (Windows: `powershell "
+                     "-ExecutionPolicy Bypass -File mcp\\setup.ps1`): the MCP server's setup "
                      + ("changed" if setup else "may have changed"))
     steps.append("the bridge in the game folder is replaced at the next launch")
     return {"updated": True, "from": VERSION, "to": newest, "clone": str(REPO),
@@ -288,8 +307,9 @@ def _update(args: argparse.Namespace) -> dict:
     newest = update.newest_release()
     if newest is None:
         raise HarnessError(EXIT_FAILED, "could not learn the latest release from GitHub",
-                           "nothing was changed. Check the network (or no release is published "
-                           'yet); README "Updating" has the manual steps')
+                           "nothing was changed. Check the network (GitHub is given "
+                           f"{update.ASKED_WAIT_SEC:.0f} seconds to answer), or no release is "
+                           'published yet; README "Updating" has the manual steps')
     mine, theirs = update.parse(VERSION), update.parse(newest)
     if mine is None or theirs is None or theirs <= mine:
         return {"updated": False, "version": VERSION, "latest": newest}

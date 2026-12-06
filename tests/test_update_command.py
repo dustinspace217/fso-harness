@@ -5,6 +5,7 @@ fetch is a real `git fetch` of one tag, only local. GitHub's answer about the la
 replaced. No test here touches the network. CI runs this file on Linux, Windows and macOS.
 """
 import argparse
+import builtins
 import json
 import os
 import re
@@ -31,12 +32,14 @@ _IDENTITY = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
 
 def git(folder: Path, *args: str) -> str:
     """Run git in `folder` for a test's own setup and checks; returns its output."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | _IDENTITY
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GIT_") or k == "GIT_CONFIG_GLOBAL"} | _IDENTITY
     # signing off: a contributor's commit.gpgsign would make every commit here call gpg. The
     # rest of the machine's git configuration stays, as it does for the code under test.
     done = subprocess.run(["git", "-C", str(folder), "-c", "commit.gpgsign=false",
                            "-c", "tag.gpgsign=false", *args], env=env, stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, timeout=60, check=False)
+                          capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+                          check=False)
     assert done.returncode == 0, (args, done.stdout, done.stderr)
     return done.stdout.strip()
 
@@ -93,9 +96,15 @@ class World:
 
 @pytest.fixture(autouse=True)
 def no_real_repository(tmp_path, monkeypatch):
-    """A test that runs the verb without `world` must reach neither GitHub nor this checkout."""
+    """A test that runs the verb without `world` must reach neither GitHub nor this checkout,
+    and no test here runs under the developer's own git settings: an empty file stands in for
+    their global configuration (hooks, signing, auto-stash), for the tests' git and the verb's
+    alike. A test that wants a setting puts it in its clone. The system's configuration stays
+    (Windows' line-ending default is part of what these tests should meet)."""
     monkeypatch.setattr(selfupdate, "REPO", tmp_path / "no-clone")
     monkeypatch.setattr(selfupdate, "REPO_URL", str(tmp_path / "no-upstream"))
+    (tmp_path / "gitconfig").write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
 
 
 @pytest.fixture
@@ -112,10 +121,7 @@ def test_the_clone_is_fast_forwarded_to_the_release(world, annotated):
     git(world.clone, "remote", "remove", "origin")           # the address is the verb's own
     git(world.clone, "tag", "v0.3.0")                        # a local tag that happens to match
     before = world.head()
-    loaded = {name for name in sys.modules if name.startswith("fsoctl")}
     r = world.run("--yes")
-    # nothing of the harness is imported during an update: the files are the new release by then
-    assert {name for name in sys.modules if name.startswith("fsoctl")} == loaded
     assert r["updated"] is True and (r["from"], r["to"]) == ("0.2.0", "0.3.0")
     assert words(world.clone / "f.txt") == ["two"]           # the release, not the branch tip
     assert world.head() != before
@@ -133,7 +139,9 @@ def test_a_changed_mcp_setup_is_named_in_what_is_left_to_do(world, script):
     world.release("0.3.0")
     r = world.run("--yes")
     assert r["mcp_setup"] is True
-    assert "mcp/setup.sh" in r["next"] and "the MCP server's setup changed" in r["next"]
+    assert f"in {world.clone}, run `bash mcp/setup.sh`" in r["next"]     # which folder's script
+    assert "powershell -ExecutionPolicy Bypass -File mcp\\setup.ps1" in r["next"]
+    assert "the MCP server's setup changed" in r["next"]
     assert git(world.clone, "tag") == ""                # the release's tag is not brought along
 
 
@@ -192,15 +200,17 @@ def test_a_clone_already_at_the_release_reports_that_nothing_moved(world):
 
 # ---- what git itself refuses or allows ----------------------------------------------------------
 
-@pytest.mark.parametrize("how", ["unstaged", "staged", "autostash-on"])
+@pytest.mark.parametrize("how", ["unstaged", "staged", "autostash-on", "autostash-on-the-branch"])
 def test_a_local_edit_the_release_would_overwrite_stops_the_update(world, how):
     world.release("0.3.0")
     (world.clone / "f.txt").write_text("my own change\n", encoding="utf-8")
     if how == "staged":
         git(world.clone, "add", "f.txt")
+    # with either setting git would stash the edit and leave conflict markers, exit code 0
     if how == "autostash-on":
-        # with this setting git would stash the edit and leave conflict markers, exit code 0
         git(world.clone, "config", "merge.autoStash", "true")
+    if how == "autostash-on-the-branch":
+        git(world.clone, "config", "branch.main.mergeOptions", "--autostash")
     before = world.head()
     with pytest.raises(HarnessError) as e:
         world.run("--yes")
@@ -242,6 +252,15 @@ def test_a_branch_with_commits_of_its_own_stops_the_update(world):
         world.run("--yes")
     assert e.value.code == EXIT_FAILED and world.head() == before
     assert "could not fast-forward" in e.value.message       # the merge refused, not the fetch
+
+
+def test_a_branch_set_to_squash_its_merges_is_still_fast_forwarded(world):
+    # with this setting git would write the release into the files and leave the branch behind
+    world.release("0.3.0")
+    git(world.clone, "config", "branch.main.mergeOptions", "--squash")
+    r = world.run("--yes")
+    assert r["updated"] is True and git(world.clone, "status", "--short") == ""
+    assert world.head() == git(world.upstream, "rev-parse", "v0.3.0^{commit}")
 
 
 def test_a_shallow_clone_is_updated(world, tmp_path, monkeypatch):
@@ -346,11 +365,12 @@ def test_at_a_terminal_it_runs_without_the_flag(world, monkeypatch):
     assert world.run()["updated"] is True
 
 
-@pytest.mark.parametrize("kind", ["missing", "closed"])
+@pytest.mark.parametrize("kind", ["missing", "closed", "not-a-stream"])
 def test_a_stdin_that_is_missing_or_closed_is_not_a_terminal(world, monkeypatch, kind):
     closed = open(os.devnull, encoding="utf-8")              # noqa: SIM115 - closed on purpose
     closed.close()                                           # its isatty() raises ValueError
-    _streams(monkeypatch, None if kind == "missing" else closed, True)   # None: pythonw
+    stdin = {"missing": None, "closed": closed, "not-a-stream": object()}[kind]   # None: pythonw
+    _streams(monkeypatch, stdin, True)
     _refused(world, flags=())
 
 
@@ -368,8 +388,9 @@ def test_a_real_process_started_as_an_agents_shell_starts_it_is_refused(tmp_path
                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
                           check=False)
     assert done.returncode == EXIT_REFUSED, (done.stdout, done.stderr)
-    said = done.stdout + done.stderr
-    assert "for a person at a terminal" in said or "not available on macos" in said, said
+    mac = sys.platform == "darwin"
+    expected = "not available on macos" if mac else "for a person at a terminal"
+    assert expected in done.stdout + done.stderr, (done.stdout, done.stderr)
 
 
 def test_running_sessions_stop_it_before_anything_is_asked(world):
@@ -396,7 +417,8 @@ def test_sessions_that_cannot_be_asked_about_stop_it_too(world, error):
         raise error
     world.sessions = [fails]
     err = _refused(world, EXIT_FAILED)                       # an unknown is not "none"
-    assert "could not tell" in err.message and "left as it is" in err.hint and world.asked == []
+    assert "could not tell" in err.message and "left as they are" in err.hint
+    assert world.asked == []
     assert "systemctl" in err.message                        # the cause is carried along
 
 
@@ -407,8 +429,9 @@ def test_a_copy_that_is_not_a_clone_is_refused(world, tmp_path, monkeypatch):
     with pytest.raises(HarnessError) as e:
         world.run("--yes")
     # git's own reason is in the message; nothing about "inside another repository"
-    assert e.value.code == EXIT_REFUSED and "git cannot use" in e.value.message
-    assert "not a git repository" in e.value.message and world.asked == []
+    assert e.value.code == EXIT_REFUSED and world.asked == []
+    # git's own reason follows our words (not asserted: git may be translated)
+    assert "git cannot use" in e.value.message or "not the top folder" in e.value.message
 
 
 def test_a_copy_that_sits_inside_some_other_repository_is_refused(world, monkeypatch):
@@ -465,7 +488,7 @@ def test_git_gets_no_stdin_no_prompts_and_a_timeout(world, monkeypatch):
     assert selfupdate._head("/usr/bin/git") == "abc"
     assert seen["argv"] == ["/usr/bin/git", "-C", str(world.clone), "-c",
                             "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
-                            "-c", "merge.autoStash=false", "rev-parse", "HEAD"]
+                            "-c", "credential.interactive=false", "rev-parse", "HEAD"]
     assert seen["stdin"] is subprocess.DEVNULL and seen["timeout"] == selfupdate._LOCAL_TIMEOUT_SEC
     assert seen["env"]["GIT_TERMINAL_PROMPT"] == "0" and "GIT_DIR" not in seen["env"]
 
@@ -501,8 +524,8 @@ def test_the_fetch_takes_one_tag_from_the_harness_address_and_nothing_else(world
     assert how == {"timeout": selfupdate._FETCH_TIMEOUT_SEC}     # the network step waits longer
     assert selfupdate._FETCH_TIMEOUT_SEC > selfupdate._LOCAL_TIMEOUT_SEC
     merge, how = next(c for c in calls if c[0][0] == "merge")
-    assert merge == ("merge", "--ff-only", "--no-overwrite-ignore", "refs/fso-harness/release")
-    assert how == {}
+    assert merge == (*selfupdate._MERGE, "refs/fso-harness/release") and how == {}
+    assert merge[:2] == ("merge", "--ff-only")
 
 
 @pytest.mark.parametrize("breaks", ["rev-parse", "diff"])
@@ -513,6 +536,16 @@ def test_nothing_after_the_merge_can_turn_the_update_into_a_failure(world, monke
     world.release("0.3.0")
     real = subprocess.run
     merged = []
+    # and nothing of the harness is imported once the files are the new release: an import
+    # statement reached after the merge fails this test, whatever was loaded before
+    real_import = builtins.__import__
+
+    def no_harness_import(name, scope=None, local=None, fromlist=(), level=0):
+        package = (scope or {}).get("__package__") or ""
+        if merged and (name.split(".")[0] == "fsoctl" or (level and package.startswith("fsoctl"))):
+            raise AssertionError(f"imported {name!r} from {package!r} after the merge")
+        return real_import(name, scope, local, fromlist, level)
+    monkeypatch.setattr(builtins, "__import__", no_harness_import)
 
     def run_that_breaks_after_the_merge(argv, **kw):
         if merged and breaks in argv:

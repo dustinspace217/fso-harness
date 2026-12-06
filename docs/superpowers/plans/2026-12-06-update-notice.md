@@ -2,8 +2,8 @@
 
 ## Status (updated 2026-12-06)
 Phase: 2 of 2 (`fsoctl update`; phase 1, the notice, merged as 64fb375)
-Done: phase 1 with its QA; for phase 2 the design, a design seat (BUILD WITH CHANGES), Dustin's three rulings, the command, its tests against real git repositories, the review (three seats and a mutation run) and its fix round
-Next: cross-examination, one seat on the fix round, one seat on the whole PR, then PR, CI on three systems, merge; then cut release v0.2.0
+Done: phase 1 with its QA; for phase 2 the design, a design seat (BUILD WITH CHANGES), Dustin's three rulings, the command, its tests against real git repositories, the review (three seats, a mutation run, cross-examination) and two fix rounds, each read by one seat
+Next: the cross-family pass (three other model families), one seat on the whole PR, then PR, CI on three systems, merge; then cut release v0.2.0
 Blocked: nothing
 
 ## Goal (quoted)
@@ -129,6 +129,31 @@ overlapping local edit makes git refuse and leaves the file.
   is a speed bump, not a lock. The user's own git configuration and hooks apply. A merge killed
   at its 60 s limit can leave the clone part-way (the hint says to run `git status`). The
   integrity of the code rests on git's HTTPS connection to GitHub; there is no signature check.
+  On Windows, input and output both sent to the null device may still count as a terminal
+  (read from the C runtime's rule by two seats; not run).
+- **Phase 2, from the cross-family pass (behavioral-change).** One of its reviewers found, and probes
+  confirmed, that `branch.<name>.mergeOptions` on the harness clone's branch got past the
+  first auto-stash fix (`--autostash`: conflict markers, exit code 0) and that `--squash`
+  there wrote the release into the files and left the branch behind, answered "nothing was
+  moved". The merge now carries `--no-autostash --no-squash`, and the `-c merge.autoStash`
+  setting of the second fix round is gone (the flag covers both). Cost: git 2.27 or newer; an
+  older git refuses the flag by name and nothing changes. Its finding that tag pruning settings
+  could delete local tags did not reproduce on git 2.56.1 (rejected, ledger row). The tests
+  now run with an empty file in place of the developer's global git configuration. From the
+  other two: the reply names the folder for the setup step and gives the Windows command
+  that works under the default execution policy; `fsoctl update` gives GitHub 20 s (10 s a
+  step) where the passing notice gives 4 s; git is told not to open a login window
+  (`credential.interactive=false`); the test for "nothing is imported after the merge" watches
+  the import itself.
+- **Phase 2, open with Dustin (a Proposal, not built).** Two of its reviewers each found, and a probe
+  confirmed, that git fast-forwards in the middle of a paused rebase or a bisect of the clone:
+  the commit moves under them, and `bisect reset` or `rebase --abort` then undoes an update
+  that was reported done. The README says not to do it. Refusing it would be a new refusal
+  beside ruling 2 ("no refusal for local edits or a detached HEAD"), whose reason (git already
+  refuses) does not cover this state: his call.
+- **Phase 2, tracked for later (issues).** Windows: Python's timeout does not end git's helper
+  processes, so a stalled fetch can outlast its limit (four seats); whether a null device
+  counts as a terminal there (two seats).
 - **Part 3 will be built, as a second PR (Dustin, 2026-12-06, to the Proposal to leave it out:
   "Build it").** The notice (parts 1 and 2) merges first; `fsoctl update` follows with a design
   seat before code and its own review; the first release, v0.2.0, is cut after both.

@@ -400,9 +400,18 @@ def test_no_notice_means_nothing_is_marked(monkeypatch, capsys):
 def test_update_asks_now_whatever_the_cache_or_the_off_switch_says(tmp_runtime, monkeypatch):
     # conftest has the off switch set; `fsoctl update` is a person asking, so it does not apply
     assert os.environ[update.OFF_ENV]
-    monkeypatch.setattr(update, "_fetch_latest", lambda: "9.9.9")
+    calls = _github(monkeypatch, json.dumps({"tag_name": "v9.9.9"}).encode())
     assert update.newest_release() == "9.9.9" and not _cache().exists()
-    def cannot_start():
+    # a person who asked is given longer than the passing notice, per step and in all
+    assert calls[0][1] == update.ASKED_STEP_SEC > update._STEP_TIMEOUT_SEC
+    waits = []
+    real = update._fetch_bounded
+    monkeypatch.setattr(update, "_fetch_bounded",
+                        lambda total, fetch: waits.append(total) or real(total, fetch))
+    assert update.newest_release() == "9.9.9"
+    assert waits == [update.ASKED_WAIT_SEC] and update.ASKED_WAIT_SEC > update.TOTAL_WAIT_SEC
+
+    def cannot_start(*budget):
         raise RuntimeError("can't start new thread")
     monkeypatch.setattr(update, "_fetch_bounded", cannot_start)
     assert update.newest_release() is None                  # the module's promise: never raises

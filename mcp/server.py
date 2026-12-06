@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MCP server for the FSO harness: one tool per fsoctl verb, nothing more.
+"""MCP server for the FSO harness: one tool per fsoctl verb (except `update`), nothing more.
 
 WHY stateless: every tool runs `python -m fsoctl --json <verb> ...` and returns what it printed.
 The server holds no sessions and no connections, so if this process ends (MCP servers do not
