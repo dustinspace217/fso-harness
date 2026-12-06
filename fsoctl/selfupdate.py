@@ -60,8 +60,9 @@ _CLIP = 600                     # characters of git's own message carried into a
 # above: Python's timeout kills only the process it started, not the helper git starts for
 # HTTPS, so a dead connection is better ended by git.
 # credential.interactive=false (git-config: "To avoid the possibility of user interactivity from
-# Git"; an older git ignores the key): a credential helper must not open a login window for a
-# fetch that needs no credentials. GIT_TERMINAL_PROMPT in _git only covers the terminal.
+# Git ... Some credential helpers respect this option as well"; an older git ignores the key):
+# git does not ask for credentials, and helpers that honour the setting open no login window,
+# for a fetch that needs none. GIT_TERMINAL_PROMPT in _git only covers the terminal.
 _GIT_OPTIONS = ("-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
                 "-c", "credential.interactive=false")
 # How the release is merged. Each flag after --ff-only switches off something git would
@@ -71,7 +72,8 @@ _GIT_OPTIONS = ("-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
 # --no-autostash: with merge.autoStash, or --autostash in branch.<name>.mergeOptions, stash an
 #   edit the release overwrites, fast-forward, put the edit back and leave conflict markers in
 #   the harness's own file. (The flag needs git 2.27; an older git has no auto-stash for a merge
-#   and refuses the flag by name, which stops the update with nothing changed.)
+#   and refuses the flag by name, which stops the update with the files and the branch as they
+#   were.)
 # --no-squash: with --squash in branch.<name>.mergeOptions, write the release into the files
 #   and the index and leave the branch where it was.
 _MERGE = ("merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", "--no-squash")
@@ -266,9 +268,51 @@ def _setup_changed(git: str, before: str | None, after: str | None) -> bool | No
     return bool(done.stdout.strip()) if done.returncode == 0 else None
 
 
+def _release_commit(git: str) -> str | None:
+    """Return the commit the release ref points at (an annotated tag peeled to its commit), or
+    None when git cannot say. Never raises."""
+    try:
+        done = _git(git, "rev-parse", "--verify", "--quiet", f"{_RELEASE_REF}^{{commit}}")
+    except HarnessError:
+        return None
+    return (done.stdout.strip() or None) if done.returncode == 0 else None
+
+
+def _refuse_unless_landed(git: str, before: str | None, after: str | None, newest: str) -> None:
+    """Raise EXIT_FAILED when git's own answers show that the merge it reported as done did not
+    put this clone at the release.
+
+    WHY: `git merge` obeys the user's configuration, and three settings in a row were found
+    that make it do something else with exit code 0 (the flags at _MERGE close two; the third,
+    probed 2026-12-06: `--strategy=ours` in branch.<name>.mergeOptions makes a merge commit that
+    keeps the old files). This check does not depend on having found them all: after a merge
+    the clone's commit is the release's, or it did not move and already contains the release.
+    Returns without a word when a commit id is unknown: an unknown must not fail a finished
+    update.
+    """
+    release = _release_commit(git)
+    if before is None or after is None or release is None or after == release:
+        return
+    if after == before:
+        try:
+            contains = _git(git, "merge-base", "--is-ancestor", release, after).returncode
+        except HarnessError:
+            return
+        if contains != 1:       # 0: already at or past the release; else git cannot say
+            return
+    raise HarnessError(EXIT_FAILED, "git reported the merge as done, but this clone is not at "
+                       f"release v{newest}",
+                       f"run `git status` and `git log -1` in {REPO}. This clone's git "
+                       "configuration changes what a merge does (branch.<name>.mergeOptions, a "
+                       "default merge strategy): undo what it made, then update by hand (README "
+                       '"Updating")')
+
+
 def _report(git: str, before: str | None, newest: str) -> dict:
-    """Build the reply after a merge that git accepted. Nothing here raises, and nothing imports:
-    the files on disk are the new release now, and this process must not run any of them.
+    """Build the reply after a merge that git accepted. Nothing here imports: the files on disk
+    are the new release now, and this process must not run any of them. It raises in one case
+    only: git's own answers show the clone is not at the release (_refuse_unless_landed); a git
+    that cannot answer never turns a finished update into a failed command.
 
     `next` is one text with a step per line, because this reply is read by a person (the
     command line prints each value as it is) and addressed to them (`next_is_for`).
@@ -277,6 +321,7 @@ def _report(git: str, before: str | None, newest: str) -> dict:
         after = _head(git)
     except HarnessError:
         after = None
+    _refuse_unless_landed(git, before, after, newest)
     if after is not None and after == before:
         # git said "Already up to date": the clone holds the release though its VERSION is older
         return {"updated": False, "from": VERSION, "to": newest, "clone": str(REPO),

@@ -56,6 +56,30 @@ def words(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8").split()
 
 
+def _no_harness_import_after_the_merge(monkeypatch) -> list:
+    """Make any `import` statement of the harness's own modules fail the test once git has run
+    the merge: the files on disk are the new release by then. Returns the list that becomes
+    non-empty at that moment. (Import statements only; nothing in the verb loads modules by
+    name.)"""
+    merged: list[int] = []
+    real_run, real_import = subprocess.run, builtins.__import__
+
+    def run(argv, **kw):
+        done = real_run(argv, **kw)
+        if "merge" in argv:
+            merged.append(1)
+        return done
+
+    def guarded_import(name, scope=None, local=None, fromlist=(), level=0):
+        package = (scope or {}).get("__package__") or ""
+        if merged and (name.split(".")[0] == "fsoctl" or (level and package.startswith("fsoctl"))):
+            raise AssertionError(f"imported {name!r} from {package!r} after the merge")
+        return real_import(name, scope, local, fromlist, level)
+    monkeypatch.setattr(selfupdate.subprocess, "run", run)
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    return merged
+
+
 class World:
     """upstream (the harness's repository), a clone of it at "0.2.0", and what the verb sees."""
     def __init__(self, tmp_path: Path, monkeypatch):
@@ -104,7 +128,9 @@ def no_real_repository(tmp_path, monkeypatch):
     monkeypatch.setattr(selfupdate, "REPO", tmp_path / "no-clone")
     monkeypatch.setattr(selfupdate, "REPO_URL", str(tmp_path / "no-upstream"))
     (tmp_path / "gitconfig").write_text("", encoding="utf-8")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))     # git 2.32 and newer
+    for carrier in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"):
+        monkeypatch.delenv(carrier, raising=False)      # the verb's git would inherit these
 
 
 @pytest.fixture
@@ -115,13 +141,15 @@ def world(tmp_path, monkeypatch):
 # ---- the update itself --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("annotated", [False, True], ids=["lightweight-tag", "annotated-tag"])
-def test_the_clone_is_fast_forwarded_to_the_release(world, annotated):
+def test_the_clone_is_fast_forwarded_to_the_release(world, monkeypatch, annotated):
     world.release("0.3.0", annotated=annotated)
     commit(world.upstream, "f.txt", "past the release\n", "work after the release")
     git(world.clone, "remote", "remove", "origin")           # the address is the verb's own
     git(world.clone, "tag", "v0.3.0")                        # a local tag that happens to match
     before = world.head()
+    merged = _no_harness_import_after_the_merge(monkeypatch)
     r = world.run("--yes")
+    assert merged
     assert r["updated"] is True and (r["from"], r["to"]) == ("0.2.0", "0.3.0")
     assert words(world.clone / "f.txt") == ["two"]           # the release, not the branch tip
     assert world.head() != before
@@ -186,12 +214,14 @@ def test_a_second_update_moves_on_and_a_missing_release_after_it_is_still_a_fail
     assert "could not fetch release v0.5.0" in e.value.message and world.head() == before
 
 
-def test_a_clone_already_at_the_release_reports_that_nothing_moved(world):
+def test_a_clone_already_at_the_release_reports_that_nothing_moved(world, monkeypatch):
     # the tree is at the release but still says 0.2.0 (a release whose version was not bumped)
     world.release("0.3.0")
     git(world.clone, "pull", "-q", "--ff-only", str(world.upstream), "refs/tags/v0.3.0")
     before = world.head()
+    merged = _no_harness_import_after_the_merge(monkeypatch)
     r = world.run("--yes")
+    assert merged
     assert r["updated"] is False and (r["from"], r["to"]) == ("0.2.0", "0.3.0")
     assert "already holds release v0.3.0" in r["note"] and "next" not in r    # nothing to restart
     assert r["clone"] == str(world.clone)
@@ -261,6 +291,36 @@ def test_a_branch_set_to_squash_its_merges_is_still_fast_forwarded(world):
     r = world.run("--yes")
     assert r["updated"] is True and git(world.clone, "status", "--short") == ""
     assert world.head() == git(world.upstream, "rev-parse", "v0.3.0^{commit}")
+
+
+@pytest.mark.parametrize("options", ["--strategy=ours", "--squash"])
+def test_a_merge_that_git_calls_done_but_is_not_the_release_is_a_failure(world, monkeypatch,
+                                                                         options):
+    # this clone's own settings make `git merge` do something else and exit 0: with "ours" a
+    # merge commit that keeps the old files; with squash (were its flag ever lost) the release
+    # written into the files while the branch stays. Neither may be reported as an update.
+    world.release("0.3.0")
+    git(world.clone, "config", "branch.main.mergeOptions", options)
+    git(world.clone, "config", "user.name", "t")             # "ours" makes a commit and needs one
+    git(world.clone, "config", "user.email", "t@example.invalid")
+    monkeypatch.setattr(selfupdate, "_MERGE",
+                        tuple(flag for flag in selfupdate._MERGE if flag != "--no-squash"))
+    with pytest.raises(HarnessError) as e:
+        world.run("--yes")
+    assert e.value.code == EXIT_FAILED and "is not at release v0.3.0" in e.value.message
+    assert "mergeOptions" in e.value.hint and "git status" in e.value.hint
+    assert world.head() != git(world.upstream, "rev-parse", "v0.3.0^{commit}")
+
+
+def test_a_clone_already_past_the_release_reports_that_nothing_moved(world):
+    # on the branch tip, beyond the release, with a VERSION that still says 0.2.0
+    world.release("0.3.0")
+    commit(world.upstream, "f.txt", "past the release\n", "work after the release")
+    git(world.clone, "pull", "-q", "--ff-only", str(world.upstream), "main")
+    before = world.head()
+    r = world.run("--yes")
+    assert r["updated"] is False and "already holds release v0.3.0" in r["note"]
+    assert world.head() == before and words(world.clone / "f.txt") == ["past", "the", "release"]
 
 
 def test_a_shallow_clone_is_updated(world, tmp_path, monkeypatch):
@@ -534,26 +594,13 @@ def test_the_fetch_takes_one_tag_from_the_harness_address_and_nothing_else(world
 def test_nothing_after_the_merge_can_turn_the_update_into_a_failure(world, monkeypatch, breaks,
                                                                    error):
     world.release("0.3.0")
+    merged = _no_harness_import_after_the_merge(monkeypatch)
     real = subprocess.run
-    merged = []
-    # and nothing of the harness is imported once the files are the new release: an import
-    # statement reached after the merge fails this test, whatever was loaded before
-    real_import = builtins.__import__
-
-    def no_harness_import(name, scope=None, local=None, fromlist=(), level=0):
-        package = (scope or {}).get("__package__") or ""
-        if merged and (name.split(".")[0] == "fsoctl" or (level and package.startswith("fsoctl"))):
-            raise AssertionError(f"imported {name!r} from {package!r} after the merge")
-        return real_import(name, scope, local, fromlist, level)
-    monkeypatch.setattr(builtins, "__import__", no_harness_import)
 
     def run_that_breaks_after_the_merge(argv, **kw):
         if merged and breaks in argv:
             raise error
-        done = real(argv, **kw)
-        if "merge" in argv:
-            merged.append(1)
-        return done
+        return real(argv, **kw)
     monkeypatch.setattr(selfupdate.subprocess, "run", run_that_breaks_after_the_merge)
     r = world.run("--yes")
     assert r["updated"] is True and r["mcp_setup"] is None

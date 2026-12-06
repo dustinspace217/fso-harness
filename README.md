@@ -141,8 +141,8 @@ MCP server that is still running would start the new code on its next tool call)
 run `bash mcp/setup.sh` (Windows: `powershell -ExecutionPolicy Bypass -File mcp\setup.ps1`)
 again. The bridge in the game folder is
 replaced at the next launch. It is git that does the work, so your own git configuration and
-hooks apply as for any git command (fixed for its own run: no auto-stash, no squash, no login
-window, and a limit on a stalled download). It needs git 2.27 or newer. One ref stays behind in
+hooks apply as for any git command (fixed for its own run: no auto-stash, no squash, no
+request for credentials, and a limit on a stalled download). It needs git 2.27 or newer. One ref stays behind in
 the clone, `refs/fso-harness/release`, pointing at the last release fetched.
 
 `fsoctl update` is for a person. It is not an MCP tool, and when it is not run at a terminal (a

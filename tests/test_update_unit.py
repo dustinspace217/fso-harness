@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import threading
+import time
 import urllib.error
 from pathlib import Path
 
@@ -410,6 +411,19 @@ def test_update_asks_now_whatever_the_cache_or_the_off_switch_says(tmp_runtime, 
                         lambda total, fetch: waits.append(total) or real(total, fetch))
     assert update.newest_release() == "9.9.9"
     assert waits == [update.ASKED_WAIT_SEC] and update.ASKED_WAIT_SEC > update.TOTAL_WAIT_SEC
+
+    # and the longer wait is the one that is waited: a request that hangs is given up on after
+    # it, not after the notice's limit
+    monkeypatch.setattr(update, "_fetch_bounded", real)
+    monkeypatch.setattr(update, "ASKED_WAIT_SEC", 0.05)
+    monkeypatch.setattr(update, "TOTAL_WAIT_SEC", 30.0)
+    release = threading.Event()
+    monkeypatch.setattr(update, "_fetch_latest", lambda step: release.wait(20.0) and "9.9.9")
+    try:
+        began = time.monotonic()
+        assert update.newest_release() is None and time.monotonic() - began < 10.0
+    finally:
+        release.set()
 
     def cannot_start(*budget):
         raise RuntimeError("can't start new thread")

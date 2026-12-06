@@ -137,7 +137,12 @@ overlapping local edit makes git refuse and leaves the file.
   there wrote the release into the files and left the branch behind, answered "nothing was
   moved". The merge now carries `--no-autostash --no-squash`, and the `-c merge.autoStash`
   setting of the second fix round is gone (the flag covers both). Cost: git 2.27 or newer; an
-  older git refuses the flag by name and nothing changes. Its finding that tag pruning settings
+  older git refuses the flag by name and the files and the branch stay as they were. Reading
+  that fix, the same reviewer then predicted a third setting of the same kind and a probe confirmed it
+  (`--strategy=ours` there: a merge commit that keeps the old files, exit code 0). So the
+  command no longer trusts git's exit code alone: after the merge it checks that the clone's
+  commit is the release's, or did not move and already contains it, and fails loudly
+  otherwise. Its finding that tag pruning settings
   could delete local tags did not reproduce on git 2.56.1 (rejected, ledger row). The tests
   now run with an empty file in place of the developer's global git configuration. From the
   other two: the reply names the folder for the setup step and gives the Windows command
