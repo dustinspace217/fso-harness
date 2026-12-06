@@ -445,6 +445,25 @@ def test_a_git_that_cannot_say_where_its_state_is_refuses_nothing_here(world, mo
     assert world.run("--yes")["updated"] is True
 
 
+def test_a_state_folder_with_a_space_in_its_path_is_still_found(world, tmp_path, monkeypatch):
+    # git prints one path a line; a path is not to be cut at its spaces
+    spaced = tmp_path / "a folder" / "BISECT_LOG"
+    spaced.parent.mkdir()
+    spaced.write_text("", encoding="utf-8")
+    nowhere = str(tmp_path / "no-such-entry")
+    real = selfupdate._git
+
+    def answers(git_path, *a, **k):
+        if "--git-path" in a:
+            return subprocess.CompletedProcess(a, 0, "\n".join([nowhere, nowhere, str(spaced),
+                                                                nowhere]) + "\n", "")
+        return real(git_path, *a, **k)
+    monkeypatch.setattr(selfupdate, "_git", answers)
+    with pytest.raises(HarnessError) as e:
+        world.run("--yes")
+    assert e.value.code == EXIT_REFUSED and "a bisect;" in e.value.message
+
+
 def test_a_detached_head_is_moved_to_the_release(world):
     world.release("0.3.0")
     git(world.clone, "checkout", "-q", "--detach")
