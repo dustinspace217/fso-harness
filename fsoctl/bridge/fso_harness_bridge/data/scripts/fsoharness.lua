@@ -1607,7 +1607,6 @@ function H.held(name)
 	local now = H.now_real()
 	H.hold_seen[name] = H.hold_seen[name] or now
 	local dl = tonumber(cmd.hold.deadline_sec)
-	local why = "held command expired in the bridge (its caller is gone)"
 	if dl and now - H.hold_seen[name] > dl then
 		-- claimed by rename first, as run_command does: if the file cannot be taken (busy, or
 		-- withdrawn this instant) nothing is replied, so "nothing ran" is never said of a command
@@ -1619,7 +1618,8 @@ function H.held(name)
 		H.hold_seen[name] = nil
 		H.log_event("hold_expired", { seq = cmd.seq or json.null })
 		if tonumber(cmd.seq) then
-			H.reply(tonumber(cmd.seq), false, why, "nothing ran", "refused")
+			H.reply(tonumber(cmd.seq), false, "held command expired in the bridge (its caller is gone)",
+			        "nothing ran", "refused")
 		end
 		return "dropped"
 	end
@@ -2315,6 +2315,12 @@ H.waits = {}
 -- into the journal (a replay re-sends the same args into a session whose counters differ).
 function H.claim_cond(cond)
 	if type(cond) ~= "table" then return cond end
+	if cond.kind == "damage" and H.hooks_status["On Ship Damage"] ~= "installed" then
+		-- no hit can be seen without the hook: refused here, the authority for every sender
+		-- (a replayed advance skips fsoctl's own check; QA FR9-3)
+		H.raise("a damage condition needs the On Ship Damage hook, which is not installed here ("
+		        .. tostring(H.hooks_status["On Ship Damage"]) .. ")", "see bridge_info")
+	end
 	if cond.kind == "damage" then
 		local v = type(cond.value) == "table" and cond.value or {}
 		if v.since == nil or v.since == "now" then

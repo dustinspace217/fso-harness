@@ -255,3 +255,12 @@ def test_compare_reports_both_runs_repeatability_and_warns_when_they_differ(fake
     assert compare._repeat_pair({"repeatability": {"level": "seeded", "notes": []}},
                                 {"repeatability": {"level": "unseeded", "notes": []}}
                                 )["repeatability_warning"].startswith("the runs repeat differently")
+    # same level, one build unscanned (hooks off): the case FR8-2 named (FR9-1)
+    seeded = {"level": "seeded", "notes": ["frame times ..."]}
+    packed = {"level": "seeded", "notes": ["frame times ...", "the build could not be scanned"]}
+    assert "could not be scanned" in compare._repeat_pair(
+        {"repeatability": seeded}, {"repeatability": packed})["repeatability_warning"]
+    # notes that differ in a flag neither launch used are not a warning (FR9-5)
+    other = {"level": "seeded", "notes": ["frame times ...", "this build has no -headless"]}
+    assert "repeatability_warning" not in compare._repeat_pair({"repeatability": seeded},
+                                                               {"repeatability": other})

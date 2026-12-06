@@ -233,11 +233,19 @@ def _repeat_pair(a: dict, b: dict) -> dict:
     so a difference that comes from that is not read as the builds' (QA FR8-2)."""
     ra, rb = a.get("repeatability"), b.get("repeatability")
     out: dict[str, Any] = {"repeatability": {"a": ra, "b": rb}}
-    if isinstance(ra, dict) and isinstance(rb, dict) and ra.get("level") != rb.get("level"):
+    if not (isinstance(ra, dict) and isinstance(rb, dict)):
+        return out
+    # only differences that change what a run can show: the level, or one build unscanned
+    # (hooks off); notes that differ in a flag neither launch used are not worth a warning
+    # (QA FR9-5)
+    def unscanned(r: dict) -> bool:
+        return any("could not be scanned" in n for n in r.get("notes") or [])
+    if ra.get("level") != rb.get("level"):
         out["repeatability_warning"] = (f"the runs repeat differently ({ra.get('level')} / "
                                         f"{rb.get('level')}); see each run's notes")
-    elif isinstance(ra, dict) and isinstance(rb, dict) and ra.get("notes") != rb.get("notes"):
-        out["repeatability_warning"] = "the runs' repeatability notes differ; see each run's notes"
+    elif unscanned(ra) != unscanned(rb):
+        out["repeatability_warning"] = ("one build could not be scanned, so its engine hooks were "
+                                        "off: its events and Lua seeding differ from the other's")
     return out
 
 

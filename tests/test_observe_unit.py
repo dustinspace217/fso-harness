@@ -138,7 +138,8 @@ def test_replay_holds_gameplay_actions_and_syncs_before_input(tmp_runtime, monke
             ("sexp", {"expr": "( true )"}, {"frame": 30, "t": 12.0, "state": GP, "epoch": 0}),
             ("keys", {"keys": ["a"]}, {"frame": 40, "t": 13.0, "state": GP, "approx": True})]:
         record.write(src, record.entry(src, kind, args), "ok", at=at)
-    monkeypatch.setattr(launcher, "launch", lambda req: {"id": new.id})
+    monkeypatch.setattr(launcher, "launch",
+                        lambda req: {"id": new.id, "repeatability": {"level": "seeded"}})
     monkeypatch.setattr(record, "_wait_state", lambda sess, want: None)
     issued = []
 
@@ -150,6 +151,7 @@ def test_replay_holds_gameplay_actions_and_syncs_before_input(tmp_runtime, monke
     monkeypatch.setattr(game, "call", lambda sid, cmd, args=None, timeout=10:
                         issued.append((cmd, held())))
     r = record.replay(src.id, speed=1000)
+    assert r["repeatability"] == {"level": "seeded"}         # the replay's own run (FR9-4)
     assert (r["held"], r["align"], r["replayed"]) == (2, "time", 3)
     assert issued == [("click", None), ("sexp", {"t": 12.0, "epoch": 0}),
                       ("sync", {"t": 13.0}), ("keys", None)]
@@ -668,3 +670,14 @@ def test_interrupt_hooks_pass_sessions_without_a_list_and_accept_either_message_
     answers.append({"stopped_because": "time"})
     observe.advance(s.id, observe.Advance(seconds=5, interrupts=["message"]))
     assert [c[0] for c in sent] == ["advance", "advance"]
+
+
+def test_a_cap_marker_just_past_the_page_does_not_mark_it(tmp_runtime, monkeypatch):
+    # QA FR9-2: the marker as the limit+1 record (the old order read it before the limit break)
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    s = _s()
+    _channel_file(s, "events-0000.txt", "".join(json.dumps({"i": n, "k": "m"}) + "\n"
+                                                  for n in (1, 2, 3))
+                  + json.dumps({"i": 4, "k": "events_on_disk_full"}) + "\n")
+    assert observe.events(s.id, 0, 3)["dropped"] is False
+    assert observe.events(s.id, 0, 4)["dropped"] is True

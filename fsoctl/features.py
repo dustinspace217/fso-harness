@@ -17,6 +17,7 @@ import hashlib
 import json
 import mmap
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -89,13 +90,38 @@ def _store(path: Path, entries: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
+_LAUNCHER_READ_MAX = 4096       # bytes of a launcher script read to find its engine
+_APPRUN_EXEC = re.compile(r'exec\s+"?\$\{?HERE\}?"?/(bin/fs2_open_[^\s"]+)')
+
+
+def engine_file(binary: Path) -> Path:
+    """Return the file to scan for `binary`: itself, or, when it is the launcher script of an
+    unpacked release (AppRun, which runs bin/fs2_open_* beside it with the same arguments), the
+    engine that script starts. The script holds none of the engine's strings, so scanning it
+    would find nothing. A script whose engine cannot be found is returned as it is (and then reads
+    as unscanned)."""
+    try:
+        with open(binary, "rb") as f:
+            head = f.read(_LAUNCHER_READ_MAX)
+    except OSError:
+        return binary
+    if not head.startswith(b"#!"):
+        return binary
+    here = binary.resolve().parent
+    m = _APPRUN_EXEC.search(head.decode("utf-8", errors="replace"))
+    if m and (here / m.group(1)).is_file():
+        return here / m.group(1)
+    found = sorted((here / "bin").glob("fs2_open_*")) if (here / "bin").is_dir() else []
+    return found[0] if len(found) == 1 else binary
+
+
 def of(binary: str) -> dict:
     """Return what the build at `binary` offers: {"flags": {...}, "hooks": [...]}.
 
     An unreadable binary gives no flags and no hooks (the launch's own binary check reports
     that case); the bridge then subscribes to nothing optional.
     """
-    b = Path(binary)
+    b = engine_file(Path(binary))
     try:
         key = _key(b)
     except OSError:

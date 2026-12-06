@@ -139,5 +139,9 @@ Discussions. Phase 3 gets its own full QA.
 |---|---|---|---|---|
 | DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14) | open |
 | DEF-Q-02 | LOW | Trace runs in every session though only fixed-step runs compare | Phase 3 | open |
-| DEF-Q-03 | MEDIUM | AppImage engines cannot be scanned: hooks off on release AppImages | indefinite | open |
-| DEF-Q-04 | MEDIUM | Default seed on unscanned (AppImage) builds: round 10 or round 11 rule | Dustin's call | open |
+
+### Resolved
+| ID | Severity | Title | Resolved by |
+|---|---|---|---|
+| DEF-Q-03 | MEDIUM | AppImage engines cannot be scanned | round 13: release builds run unpacked (AppRun), and fsoctl scans the engine AppRun starts; a packed AppImage does not run under the harness at all |
+| DEF-Q-04 | MEDIUM | Default seed on unscanned builds | round 13: obsolete with DEF-Q-03 (Dustin, 2026-12-06: "I want you to be able to continue using the harness as you have been") |

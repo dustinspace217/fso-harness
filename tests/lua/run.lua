@@ -2393,6 +2393,14 @@ test("an_interrupt_whose_hook_is_not_installed_is_refused_by_the_bridge", functi
 	truthy(H.advancing, "an interrupt whose hook is installed is accepted")
 end)
 
+test("a_damage_condition_without_the_damage_hook_is_refused_by_the_bridge", function(W)
+	local H = boot(W, { hooks = { "On Ship Arrive" } })
+	local r = call(W, H, 1, "advance", { seconds = 30, ["until"] = { kind = "damage", value = {} } })
+	truthy(not r.ok, "refused, whatever sent it (FR9-3)"); has(r.error, "On Ship Damage", "names it")
+	local w = call(W, H, 2, "wait", { kind = "damage", value = {} })
+	truthy(not w.ok, "the bridge wait too")
+end)
+
 test("advance_stops_when_the_hull_falls_below_the_floor", function(W)
 	local H = boot(W)
 	send(W, 1, "advance", { seconds = 60, interrupts = { "player_hull_below:40" },

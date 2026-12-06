@@ -53,3 +53,34 @@ def test_a_change_of_cache_format_rescans_cached_builds(tmp_runtime, tmp_path, m
     first = features._key(exe)
     monkeypatch.setattr(features, "_FORMAT", "1")
     assert features._key(exe) != first
+
+
+def test_a_release_apprun_is_scanned_through_the_engine_it_starts(tmp_runtime, tmp_path):
+    """An unpacked release is launched through AppRun, a shell script that runs bin/fs2_open_*:
+    the script has none of the engine's strings, so the engine itself is scanned."""
+    root = tmp_path / "squashfs-root"
+    (root / "bin").mkdir(parents=True)
+    engine = root / "bin" / "fs2_open_25_0_1_x64_SSE2"
+    engine.write_bytes(b"\0-seed\0On Ship Damage\0")
+    apprun = root / "AppRun"
+    apprun.write_text('#!/bin/sh\nHERE=$(dirname $(readlink -f "${0}"))\n'
+                      'exec "${HERE}"/bin/fs2_open_25_0_1_x64_SSE2 $@\n')
+    assert features.engine_file(apprun) == engine
+    got = features.of(str(apprun))
+    assert got["scanned"] is True and got["flags"]["-seed"] and got["hooks"] == ["On Ship Damage"]
+    # no exec line: the single engine in bin/ is taken; no engine at all: the script itself
+    apprun.write_text("#!/bin/sh\nrun it\n")
+    assert features.engine_file(apprun) == engine
+    engine.unlink()
+    assert features.engine_file(apprun) == apprun
+
+
+def test_the_interrupt_hook_maps_agree():
+    """observe refuses an interrupt early and the bridge refuses it as the authority: both must
+    name the same hooks (QA FR9-6)."""
+    lua = (REPO / "fsoctl/bridge/fso_harness_bridge/data/scripts/fsoharness.lua").read_text()
+    block = lua[lua.index("H.INTERRUPT_HOOKS = {") + len("H.INTERRUPT_HOOKS = {"):]
+    block = block[:block.index("}\n\n")]
+    bridge = {k: tuple(re.findall(r'"(On [^"]+)"', v))
+              for k, v in re.findall(r"(\w+) = \{([^}]*)\}", block)}
+    assert bridge == observe._INTERRUPT_HOOKS
