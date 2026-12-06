@@ -202,11 +202,19 @@ def latest(current: str, now: float | None = None) -> str | None:
     return got[1] if got else None
 
 
+def newest_release() -> str | None:
+    """Ask GitHub now for the latest release ("X.Y.Z"), whatever the cache or the off switch
+    says: for `fsoctl update` (selfupdate.py), where a person has asked. Waits TOTAL_WAIT_SEC
+    at most; None on any failure."""
+    return _fetch_bounded()
+
+
 def text(current: str, newest: str) -> str:
     """The one line shown, to a person or to an agent reading a launch reply. It says who acts on
     it: the guide tells agents the same, but an agent may never have loaded the guide."""
     return (f"fso-harness {newest} is available (this is {current}). For the person running the "
-            "harness: README \"Updating\" says how. An agent reports this and does not update.")
+            "harness: `fsoctl update` in a terminal (README \"Updating\"). An agent reports this "
+            "and does not update.")
 
 
 def launch_notice(current: str, now: float | None = None) -> str | None:

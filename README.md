@@ -119,19 +119,31 @@ bash mcp/register.sh             # registers it with Claude Code at user scope (
 ## Updating
 
 `fsoctl version`, and about one `fsoctl launch` a day, say when a newer release exists
-("fso-harness X.Y.Z is available"). Nothing installs itself, and no tool lets an agent update the
-harness: updating is yours to do. In a clone:
+("fso-harness X.Y.Z is available"). Nothing installs itself. To update a clone, stop your harness
+sessions and run, in a terminal:
+
+```
+fsoctl update
+```
+
+It asks GitHub which release is the latest, fetches that one tag from the harness's repository
+(anonymously over HTTPS, whatever remotes your clone has) and fast-forwards the clone to it. A
+fast-forward never loses work: git refuses when a local edit would be overwritten or your branch
+has commits of its own, and keeps edits to files the release does not touch. It refuses while a
+harness session runs. It runs nothing from the new code: when it is done it tells you whether to
+run `bash mcp/setup.sh` (Windows: `mcp\setup.ps1`) again, and to restart Claude Code sessions so
+they load the new server. The bridge in the game folder is replaced at the next launch.
+
+`fsoctl update` is for a person. It is not an MCP tool, and without a terminal (a script, an
+agent's shell) it refuses unless given `--yes`; an agent passes that only when you asked it to
+update. Not available on macOS yet, and not for a copy installed with `uv tool install .` (update
+the clone and install again). By hand, the same thing is:
 
 ```
 cd /path/to/fso-harness
 git pull --ff-only               # the tip of the branch you track, which may be past the release
-bash mcp/setup.sh                # Windows: mcp\setup.ps1. Reinstalls the MCP server's pinned
-                                 # package; needed when the release notes say the pin changed.
+bash mcp/setup.sh                # Windows: mcp\setup.ps1. Reinstalls the MCP server's pinned package.
 ```
-
-Stop harness sessions first: the bridge in the game folder is replaced at the next launch, and
-that is refused while a session runs. If you installed a copy with `uv tool install .`, run it
-again from the updated clone. Restart Claude Code sessions so they load the new server.
 
 What the check does: at most once every 24 hours, one HTTPS request to
 `api.github.com/repos/dustinspace217/fso-harness/releases/latest`. It carries no credentials and

@@ -1,9 +1,9 @@
 # Update notice and `fsoctl update` (2026-12-06)
 
 ## Status (updated 2026-12-06)
-Phase: 1 of 2 (parts 1 and 2, the notice, through review; part 3, `fsoctl update`, is phase 2: Dustin "Build it")
-Done: design, scope audit, the notice, Phase A of QA (code review, tests, security) and the fix round answering it (unit tier 2184 passed)
-Next: the whole-PR read, PR and merge of the notice; then part 3 (design seat, build, review, PR); release v0.2.0 after both
+Phase: 2 of 2 (`fsoctl update`; phase 1, the notice, merged as 64fb375)
+Done: phase 1 with its QA; for phase 2 the design, a design seat (BUILD WITH CHANGES), Dustin's three rulings, the command and its tests against real git repositories
+Next: QA of phase 2 (ELEVATED: it runs git and changes the clone), PR, merge; then cut release v0.2.0
 Blocked: nothing
 
 ## Goal (quoted)
@@ -74,7 +74,30 @@ the release tag instead of whatever main holds, and one command instead of two.
 Architect scope audit before code. Then full QA, ELEVATED tier: code-reviewer, test-analyzer and
 security-auditor (network code), mutation pass on fsoctl/update.py.
 
+## Phase 2 as built: `fsoctl update` (fsoctl/selfupdate.py)
+Source of truth: GitHub's latest release tag says what is newest (asked fresh, update.newest_release);
+the code comes only from the harness's own repository address, one tag, fast-forward only; nothing
+from the new code is run. Order: refuse what can be refused (macOS, no terminal without --yes, not a
+clone, no git, sessions running), ask GitHub, fetch `refs/tags/vB` from the fixed HTTPS address into
+FETCH_HEAD with --no-tags, ask about sessions again, `git merge --ff-only FETCH_HEAD`, then report
+(whether the commit moved, whether mcp/setup.* changed, what is left to do) with code that cannot
+fail the command. Every git call: full path, fixed arguments, no stdin, no prompts, the caller's
+GIT_DIR-style variables removed, a timeout (exit 5). Probe 2026-12-06: the fetch-one-tag and
+fast-forward steps work for a lightweight and an annotated tag; a missing tag fails cleanly; an
+overlapping local edit makes git refuse and leaves the file.
+
 ## Deviations
+- **Phase 2, three changes to plan part 3, each put to Dustin as a Proposal and approved
+  (2026-12-06: "Yes to all").** (1) The code is fetched from the harness's own GitHub address, not
+  from whichever remote of the clone points there: no URL matching, no ssh keys or passwords, the
+  same for every clone; someone on a fork is updated from the harness's repository if their branch
+  can fast-forward. (2) No refusal for local edits or a detached HEAD: git's fast-forward already
+  refuses to overwrite an edit and carries the others along. (3) Without a terminal the command
+  refuses unless `--yes` is given; there is no y/N prompt.
+- **Phase 2, from the design seat (other):** fetch only the one tag (`--tags` would take every tag
+  and can fail on an unrelated local one); sessions are asked about again right before the merge;
+  macOS is refused by name (sessions cannot be told apart there yet); a part-way merge is answered
+  with "run `git status`"; the reply's `updated` comes from the commit before and after.
 - **Part 3 will be built, as a second PR (Dustin, 2026-12-06, to the Proposal to leave it out:
   "Build it").** The notice (parts 1 and 2) merges first; `fsoctl update` follows with a design
   seat before code and its own review; the first release, v0.2.0, is cut after both.
