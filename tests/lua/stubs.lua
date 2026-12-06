@@ -256,7 +256,11 @@ function M.install()
 	-- so a test can run a hook as the engine would. The real one raises LuaError for a name it
 	-- does not know (engine.cpp addHook); a test that needs that sets its own.
 	W.hooks_added = {}
-	engine = { addHook = function(name, fn)
+	-- The real `engine` library is userdata, not a table (probed on a 26.3 build): a bridge check
+	-- for type(engine) == "table" installed no hooks at all on a real engine while every test passed.
+	-- newproxy(true) gives a userdata whose metatable serves the field the same way.
+	engine = newproxy(true)
+	getmetatable(engine).__index = { addHook = function(name, fn)
 		W.hooks_added[name] = fn
 		return true
 	end }

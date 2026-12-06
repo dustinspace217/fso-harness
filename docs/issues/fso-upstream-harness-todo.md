@@ -1,6 +1,6 @@
 <!-- Draft for an issue on scp-fs2open/fs2open.github.com. Needs Dustin's approval before posting
      (CLAUDE.md, Etiquette). No Claude trailer upstream. Source line numbers are from master at
-     3c7e48017 (2026-12-05). -->
+     ff8b9fb0c5 (2026-12-05). -->
 
 # Title
 
@@ -32,8 +32,8 @@ from it), #7895 (afterburner cooldowns on the mission clock), #7896 (no focus pa
   `init_semirand()` after `Random::seed(Cmdline_rng_seed)` as well.
 - [ ] **Land #7893** (seeded `RandomRange` seeder and shuffles). The `RandomRange` seeder is
   drawn once from `std::random_device` (`utils/Random.cpp:13`), and several shuffles build a fresh
-  `std::mt19937(std::random_device()())`: firing-pattern firepoints (`ship.cpp:10826, 11413,
-  13165, 13452-13470`), asteroid split debris (`asteroid.cpp:1903`) and shuffled message senders
+  `std::mt19937(std::random_device()())`: firing-pattern firepoints (`ship.cpp:10829, 11416,
+  13168, 13455-13473`), asteroid split debris (`asteroid.cpp:1903`) and shuffled message senders
   (`sexp.cpp:15685`). None of these follow `-seed` today.
 - [ ] **Give presentation-only draws their own random stream.** Rendering and HUD code draws
   from the same `util::Random` stream the AI uses (`render/3ddraw.cpp`,

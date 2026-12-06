@@ -1,10 +1,10 @@
 # Repeatability, observation and lighter runs (2026-12-05)
 
 ## Status (updated 2026-12-05)
-Phase: 1 of 4 (take the cloud patch and prove it on real builds)
-Done: cloud Opus patch applied on branch claude/repeatability-observability (34a9b4a); ruff clean, Lua compiles, unit tier 2024 passed / 32 skipped / 0 failed
-Next: engine tier and the smoke list on a master build and 26.2.0
-Blocked: nothing (publishing path to the public repo is Dustin's call; nothing is pushed)
+Phase: 2 of 4 (harness additions)
+Done: cloud patch on PR #1; unit tier 2024/32 skipped/0 failed; engine tier 67 passed, 1 pre-existing failure; smoke of every new verb on a master build; hook-install bug found and fixed
+Next: the Gemini items taken (damage wait kind, persisted event log, Lua randomseed, poll measurement)
+Blocked: nothing
 
 ## Goal (quoted)
 Dustin, 2026-12-05: "Goal is to increase your awareness of what happens ingame, boost efficient use of
@@ -62,4 +62,10 @@ brief, mutmut on the touched Python, cross-family pass after Phase C. Phase A an
 Discussions. Phase 3 gets its own full QA.
 
 ## Deviations
-(none yet)
+- Phase 1 found a bug the cloud tests could not: the bridge required type(engine) == "table", but the
+  engine's `engine` library is userdata (probed: "userdata / function"), so no hook installed on a real
+  engine and the damage ledger, deaths, arrivals and departures never logged. Fixed; the Lua test stub is
+  now userdata too, so the old check fails 8 tests.
+- Engine tier failure test_sandbox_engine (the sandbox shows /home and /home/dustin, not .ssh or .cache)
+  fails the same way on main: pre-existing, TRACKED; likely the parent folders of an engine binary that
+  lives under /home. To check during QA.

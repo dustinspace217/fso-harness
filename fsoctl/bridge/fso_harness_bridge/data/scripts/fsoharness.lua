@@ -1670,7 +1670,9 @@ function H.install_hooks()
 	for name, fn in pairs(H.HOOK_FNS) do
 		if not have[name] then
 			H.hooks_status[name] = "not in this build"
-		elseif not (type(engine) == "table" and type(engine.addHook) == "function") then
+		-- the engine's `engine` library is userdata, not a table (probed on a 26.3 build), so only
+		-- the function is checked
+		elseif engine == nil or type(engine.addHook) ~= "function" then
 			H.hooks_status[name] = "failed: engine.addHook missing"
 		else
 			local guarded = function()
