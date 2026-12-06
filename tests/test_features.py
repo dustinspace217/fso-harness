@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from fsoctl import features, observe
-from tests.release_layout import release
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -72,50 +71,45 @@ def test_a_release_apprun_is_scanned_through_the_engine_it_starts(tmp_runtime, t
     assert features.engine_file(apprun) == engine
     got = features.of(str(apprun))
     assert got["scanned"] is True and got["flags"]["-seed"] and got["hooks"] == ["On Ship Damage"]
-    # no exec line: the single engine in bin/ is taken; no engine at all: the script itself
-    apprun.write_text("#!/bin/sh\nrun it\n")
+    # a second engine in bin/ changes nothing: the exec line names the one that runs. (It also
+    # means bin/ holds one engine after the unlink below, which a guess would have taken.)
+    (root / "bin" / "fs2_open_25_0_1_x64_SSE2-FASTDBG").write_bytes(b"\0")
     assert features.engine_file(apprun) == engine
+    # the named engine gone, or a script with no such exec line (some other wrapper): the script
+    # itself, which then reads as unscanned
     engine.unlink()
     assert features.engine_file(apprun) == apprun
-
-
-def test_the_interrupt_hook_maps_agree():
-    """observe refuses an interrupt early and the bridge refuses it as the authority: both must
-    name the same hooks (QA FR9-6)."""
-    lua = (REPO / "fsoctl/bridge/fso_harness_bridge/data/scripts/fsoharness.lua").read_text()
-    block = lua[lua.index("H.INTERRUPT_HOOKS = {") + len("H.INTERRUPT_HOOKS = {"):]
-    block = block[:block.index("}\n\n")]
-    bridge = {k: tuple(re.findall(r'"(On [^"]+)"', v))
-              for k, v in re.findall(r"(\w+) = \{([^}]*)\}", block)}
-    assert bridge == observe._INTERRUPT_HOOKS
-
-
-def test_the_exec_line_picks_the_engine_and_only_an_apprun_gets_the_bin_guess(tmp_runtime,
-                                                                              tmp_path):
-    """QA FR10-3: with two engines in bin/ the exec line decides; without one, only a script
-    named AppRun may guess the single engine beside it (another wrapper may run some other
-    engine)."""
-    apprun, engine = release(tmp_path / "r")
-    (engine.parent / "fs2_open_25_0_1_x64_SSE2-FASTDBG").write_bytes(b"\0")
-    assert features.engine_file(apprun) == engine                  # the exec line, not a guess
-    apprun.write_text("#!/bin/sh\nrun it\n")
-    assert features.engine_file(apprun) == apprun                  # two engines: no guess
-    wrapper, _ = release(tmp_path / "w", apprun="#!/bin/sh\nexec gdb --args $@\n",
-                         name="run-fso.sh")
-    assert features.engine_file(wrapper) == wrapper                # not an AppRun: no guess
+    apprun.write_text("#!/bin/sh\nexec gdb --args $@\n")
+    assert features.engine_file(apprun) == apprun
+    assert features.of(str(apprun))["scanned"] is False
+    # a script carrying bytes that are not text (a self-extracting installer) is still just a
+    # script: no decoding error escapes
+    apprun.write_bytes(b"#!/bin/sh\n\xff\xfe\x00 payload\n")
+    assert features.engine_file(apprun) == apprun
+    # only the head of the file is read: an exec line beyond it is not looked for
+    engine.write_bytes(b"\0-seed\0")
+    line = b'exec "${HERE}"/bin/fs2_open_25_0_1_x64_SSE2 $@\n'
+    apprun.write_bytes(b"#!/bin/sh\n" + b"#" * features._LAUNCHER_READ_MAX + b"\n" + line)
+    assert features.engine_file(apprun) == apprun
+    apprun.write_bytes(b"#!/bin/sh\n" + line)
+    assert features.engine_file(apprun) == engine
 
 
 @pytest.mark.linux
 def test_an_unsearchable_bin_reads_as_the_script_not_a_traceback(tmp_runtime, tmp_path):
-    """QA FR10-8. Linux only: the case is made with a POSIX folder mode, which Windows does not
-    honour (FR12-1); skipped for root, who ignores it. On Python 3.14+ pathlib swallows the
-    error itself, so this pins the function's own handling on 3.12/3.13 (CI)."""
+    """Linux only: the case is made with a POSIX folder mode, which Windows does not honour;
+    skipped for root, who ignores it. On Python 3.14+ pathlib swallows the error itself, so this
+    pins the function's own handling on 3.12/3.13 (CI)."""
     if os.geteuid() == 0:
         pytest.skip("root ignores folder permissions")
-    locked, _ = release(tmp_path / "l")
-    (tmp_path / "l" / "bin").chmod(0)
+    root = tmp_path / "squashfs-root"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin" / "fs2_open_25_0_1_x64_SSE2").write_bytes(b"\0-seed\0")
+    apprun = root / "AppRun"
+    apprun.write_text('#!/bin/sh\nexec "${HERE}"/bin/fs2_open_25_0_1_x64_SSE2 $@\n')
+    (root / "bin").chmod(0)
     try:
-        assert features.engine_file(locked) == locked
-        assert features.of(str(locked))["scanned"] is False
+        assert features.engine_file(apprun) == apprun
+        assert features.of(str(apprun))["scanned"] is False
     finally:
-        (tmp_path / "l" / "bin").chmod(0o755)
+        (root / "bin").chmod(0o755)

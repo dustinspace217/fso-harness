@@ -2387,6 +2387,7 @@ test("an_interrupt_whose_hook_is_not_installed_is_refused_by_the_bridge", functi
 	local H = boot(W, { hooks = { "On Ship Damage" } })     -- On Ship Death Started not installed
 	local r = call(W, H, 1, "advance", { seconds = 5, interrupts = { "death" } })
 	truthy(not r.ok, "refused, whatever sent it (FR8-4)"); has(r.error, "On Ship Death Started", "names it")
+	eq(r.kind, "refused", "a refusal, not a script error: fsoctl maps the kind to its exit code")
 	eq(H.advancing, nil, "nothing started")
 	send(W, 2, "advance", { seconds = 5, interrupts = { "player_hit" } })
 	frames(H, 1)
@@ -2399,6 +2400,46 @@ test("a_damage_condition_without_the_damage_hook_is_refused_by_the_bridge", func
 	truthy(not r.ok, "refused, whatever sent it (FR9-3)"); has(r.error, "On Ship Damage", "names it")
 	local w = call(W, H, 2, "wait", { kind = "damage", value = {} })
 	truthy(not w.ok, "the bridge wait too"); has(w.error, "On Ship Damage", "and says why (FR10-7)")
+	eq(r.kind, "refused", "advance: a refusal"); eq(w.kind, "refused", "wait: a refusal")
+end)
+
+-- H.INTERRUPT_HOOKS is the only copy of which hook feeds which interrupt. Each row is checked by
+-- name: a dropped row would accept an interrupt that can never fire, a misspelled hook would
+-- refuse it for good.
+test("every_hook_fed_interrupt_names_its_hook_when_refused", function(W)
+	local H = boot(W, { hooks = { "On Mission About To End" } })      -- none of the feeding hooks
+	local rows = { { "player_hit", "On Ship Damage" }, { "death", "On Ship Death Started" },
+	               { "arrive", "On Ship Arrive" }, { "depart", "On Ship Depart" },
+	               { "message", "On Message Received or On HUD Message Received" } }
+	for i, row in ipairs(rows) do
+		local r = call(W, H, i, "advance", { seconds = 5, interrupts = { row[1] } })
+		truthy(not r.ok, row[1] .. " is refused"); eq(r.kind, "refused", row[1] .. " kind")
+		has(r.error, "the " .. row[1] .. " interrupt needs the " .. row[2] .. " hook", row[1])
+		eq(H.advancing, nil, "nothing started for " .. row[1])
+	end
+end)
+
+test("every_hook_fed_interrupt_is_accepted_when_its_hook_is_installed", function(W)
+	-- the other direction: a row naming a hook that does not exist would refuse for good
+	local H = boot(W, { hooks = ALL_HOOKS })
+	send(W, 1, "advance", { seconds = 5,
+	                        interrupts = { "player_hit", "death", "arrive", "depart", "message" } })
+	frames(H, 1)
+	truthy(H.advancing, "all five are accepted with every hook installed")
+end)
+
+test("the_message_interrupt_is_accepted_with_either_of_its_two_hooks", function(W)
+	local H = boot(W, { hooks = { "On HUD Message Received" } })
+	send(W, 1, "advance", { seconds = 5, interrupts = { "message" } })
+	frames(H, 1)
+	truthy(H.advancing, "the HUD hook alone is enough")
+end)
+
+test("the_message_interrupt_is_accepted_with_its_first_hook_alone", function(W)
+	local H = boot(W, { hooks = { "On Message Received" } })
+	send(W, 1, "advance", { seconds = 5, interrupts = { "message" } })
+	frames(H, 1)
+	truthy(H.advancing, "the message hook alone is enough")
 end)
 
 test("advance_stops_when_the_hull_falls_below_the_floor", function(W)

@@ -99,24 +99,20 @@ def engine_file(binary: Path) -> Path:
     engine that script starts. The script holds none of the engine's strings, so scanning it
     would find nothing. Used for the feature scan only: crash_report, --sound and the api_docs
     cache still go by the launched path (their gaps for an AppRun session: fso-harness DEF-Q-05).
-    A script whose engine cannot be found is returned as it is (and then reads as unscanned)."""
+    A script without that exec line, or whose named engine is not there, is returned as it is
+    (and then reads as unscanned): another wrapper may start some other engine."""
     try:
         with open(binary, "rb") as f:
             head = f.read(_LAUNCHER_READ_MAX)
         if not head.startswith(b"#!"):
             return binary
-        here = binary.resolve().parent
         m = _APPRUN_EXEC.search(head.decode("utf-8", errors="replace"))
-        if m and (here / m.group(1)).is_file():
-            return here / m.group(1)
-        # only a file named AppRun gets the guess: another wrapper script may run some other
-        # engine, and a wrong scan hands the bridge hooks that engine lacks (QA FR10-3)
-        if binary.name != "AppRun" or not (here / "bin").is_dir():
-            return binary
-        found = sorted((here / "bin").glob("fs2_open_*"))
+        engine = binary.resolve().parent / m.group(1) if m else None
+        if engine is not None and engine.is_file():
+            return engine
     except OSError:
-        return binary
-    return found[0] if len(found) == 1 else binary
+        pass
+    return binary
 
 
 def of(binary: str) -> dict:

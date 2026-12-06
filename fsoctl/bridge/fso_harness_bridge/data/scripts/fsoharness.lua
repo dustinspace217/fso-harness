@@ -2316,8 +2316,8 @@ H.waits = {}
 function H.claim_cond(cond)
 	if type(cond) ~= "table" then return cond end
 	if cond.kind == "damage" and H.hooks_status["On Ship Damage"] ~= "installed" then
-		-- no hit can be seen without the hook: refused here, the authority for every sender
-		-- (a replayed advance skips fsoctl's own check; QA FR9-3)
+		-- no hit can be seen without the hook: refused here, the one place that checks, so
+		-- every sender is covered (fsoctl, a replayed advance; QA FR9-3)
 		H.raise("a damage condition needs the On Ship Damage hook, which is not installed here ("
 		        .. tostring(H.hooks_status["On Ship Damage"]) .. ")", "see bridge_info")
 	end
@@ -2426,8 +2426,8 @@ local function interrupt_matcher(list)
 			H.raise("player_hull_below needs a percentage", "e.g. player_hull_below:50")
 		end
 		-- an interrupt fed by an engine hook can only fire if that hook is installed here: this
-		-- bridge's own status is the authority, whatever sent the advance (a replay re-sends it
-		-- without fsoctl's check; an install can fail) (QA FR7-1, FR8-4)
+		-- bridge's own status is the one check, whatever sent the advance (fsoctl, a replay;
+		-- and an install can fail) (QA FR7-1, FR8-4)
 		local need = H.INTERRUPT_HOOKS[r.name]
 		if need then
 			local live = false

@@ -409,25 +409,17 @@ def _poll_once(sid: str, kind: str, value: Any, log: dict | None) -> tuple[bool,
     return hit is not None, hit
 
 
-def damage_condition(sid: str, value: Any) -> dict:
+def damage_condition(value: Any) -> dict:
     """Turn a `damage` wait value into the bridge's condition.
 
-    Receives the session id and the value: "any" (or empty) for any hit, or comma-separated
-    filters target=SHIP, attacker=SHIP, lethal=1|0. Returns the filters as a dict; the bridge counts
+    Receives the value: "any" (or empty) for any hit, or comma-separated filters target=SHIP,
+    attacker=SHIP, lethal=1|0. Returns the filters as a dict; the bridge counts
     from the hit it has seen last when it takes the command (H.claim_cond), so no session counter
     is sent (a replayed command would carry the recording's). The bridge compares the names itself
-    (no sexp is built from them). Raises EXIT_USAGE on an unknown or malformed filter, and
-    EXIT_REFUSED when the session's build has no On Ship Damage hook (the wait could never be met).
+    (no sexp is built from them). Raises EXIT_USAGE on an unknown or malformed filter. A session
+    whose On Ship Damage hook is not installed is refused by the bridge when it takes the command
+    (the wait could never be met).
     """
-    sw = _require_game(sid).switches
-    hooks = sw.get("hooks")
-    if "hooks" in sw and hooks is None:        # the build could not be scanned (an AppImage)
-        raise HarnessError(EXIT_REFUSED, "this build's hooks are off (it could not be scanned), "
-                           "so no hit can be seen",
-                           "use an unpacked engine binary, not the AppImage")
-    if isinstance(hooks, list) and "On Ship Damage" not in hooks:
-        raise HarnessError(EXIT_REFUSED, "this build has no On Ship Damage hook, so no hit "
-                           "can be seen", "use an engine from 2026-11-07 or later (FSO #7894)")
     cond: dict[str, Any] = {}
     text = "" if value is None else str(value).strip()
     for part in ([] if text.lower() in ("", "any") else text.split(",")):
@@ -524,7 +516,7 @@ def wait_for(sid: str, kind: str, value: Any, timeout: float = 60.0, poll: float
     if kind == "log":
         log = {"pattern": _compile(str(value)), "cursor": _log_start(sess)}
     if kind == "damage":      # met by the next hit after this call that passes the filters
-        value = damage_condition(sid, value)
+        value = damage_condition(value)
     if log is None:
         # collision: "now" makes the bridge count from the contact it saw last when it takes the
         # command; only the polling fallback below needs the count read first

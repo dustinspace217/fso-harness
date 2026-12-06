@@ -437,15 +437,6 @@ def test_compare_gets_the_trace_or_an_error_never_a_raise(tmp_runtime):
 
 # ---- the damage wait's condition (game.damage_condition) --------------------------------------
 
-def _game(monkeypatch, hooks=("On Ship Damage",)):
-    """Make game._require_game answer with a session whose build has `hooks`; record calls."""
-    calls = []
-    sess = type("S", (), {"switches": {"hooks": list(hooks), "observe": 1}})()
-    monkeypatch.setattr(game, "_require_game", lambda sid: sess)
-    monkeypatch.setattr(game, "call", lambda *a, **k: calls.append(a) or {})
-    return calls
-
-
 @pytest.mark.parametrize("value, want", [
     ("any", {}),
     ("", {}),
@@ -454,32 +445,22 @@ def _game(monkeypatch, hooks=("On Ship Damage",)):
                                                    "lethal": True}),
     ("LETHAL=0", {"lethal": False}),
 ])
-def test_damage_condition_parses_filters_and_sends_no_counter(monkeypatch, value, want):
-    calls = _game(monkeypatch)
+def test_damage_condition_parses_filters_and_sends_no_counter(value, want):
     # no "since": the bridge counts from its own last hit when it takes the command, so a
     # replayed command never carries the recording session's count (QA CR-4/SL-2)
-    assert game.damage_condition("s1", value) == want
-    assert calls == []
+    assert game.damage_condition(value) == want
 
 
 @pytest.mark.parametrize("value", ["target", "colour=red", "target=", "lethal=yes"])
-def test_damage_condition_refuses_malformed_filters(monkeypatch, value):
-    _game(monkeypatch)
+def test_damage_condition_refuses_malformed_filters(value):
     with pytest.raises(HarnessError) as e:
-        game.damage_condition("s1", value)
+        game.damage_condition(value)
     assert e.value.code == EXIT_USAGE
 
 
-def test_damage_condition_keeps_sexp_characters_in_names(monkeypatch):
-    _game(monkeypatch)                 # a name is compared in the bridge, never put in a sexp
-    assert game.damage_condition("s1", "target=A;x")["target"] == "A;x"
-
-
-def test_damage_wait_is_refused_on_a_build_without_the_damage_hook(monkeypatch):
-    _game(monkeypatch, hooks=("On Ship Arrive",))
-    with pytest.raises(HarnessError) as e:
-        game.damage_condition("s1", "any")
-    assert e.value.code == EXIT_REFUSED and "On Ship Damage" in e.value.message
+def test_damage_condition_keeps_sexp_characters_in_names():
+    # a name is compared in the bridge, never put in a sexp
+    assert game.damage_condition("target=A;x")["target"] == "A;x"
 
 
 # ---- the event log's on-disk copy (observe.events_from_files) -------------------------------
@@ -532,7 +513,6 @@ def test_a_linked_events_file_is_refused(tmp_runtime, tmp_path, monkeypatch):
 def test_a_damage_wait_sends_its_filters_to_the_bridge(obs):
     # QA MU-13: wait_for must send the parsed filters, not drop them
     s, sent, answers, _ = obs
-    s.switches["hooks"] = ["On Ship Damage"]
     answers.append({"met": True, "detail": {}, "frame": 1, "t": 1.0})
     game.wait_for(s.id, "damage", "target=Alpha 1,lethal=1", timeout=5)
     assert sent[0][0] == "wait" and sent[0][1]["value"] == {"target": "Alpha 1", "lethal": True}
@@ -598,33 +578,6 @@ def test_a_stopped_sessions_events_say_when_the_disk_copy_is_incomplete(tmp_runt
     assert observe.events(t.id, since=5)["dropped"] is False
 
 
-def test_a_damage_wait_is_refused_when_the_builds_hooks_are_off(monkeypatch):
-    # QA FR6-1: an unscanned build (an AppImage) runs with no hooks, so a hit is never seen
-    calls = _game(monkeypatch, hooks=())
-    game._require_game("s1").switches["hooks"] = None
-    with pytest.raises(HarnessError) as e:
-        game.damage_condition("s1", "any")
-    assert e.value.code == EXIT_REFUSED and "could not be scanned" in e.value.message
-    assert calls == []
-
-
-@pytest.mark.parametrize("interrupt", ["death", "death:Alpha 2", "arrive", "depart", "message",
-                                       "player_hit"])
-def test_an_interrupt_whose_hooks_are_off_is_refused(obs, interrupt):
-    # QA FR7-1: with its hooks off an interrupt never fires and the advance would say nothing
-    s, sent, _, _ = obs
-    s.switches["hooks"] = None                           # an unscanned build (an AppImage)
-    with pytest.raises(HarnessError) as e:
-        observe.advance(s.id, observe.Advance(seconds=5, interrupts=[interrupt]))
-    assert e.value.code == EXIT_REFUSED and "could not be scanned" in e.value.message
-    s.switches["hooks"] = ["On Ship Damage"]             # a build that lacks the hook
-    if interrupt != "player_hit":
-        with pytest.raises(HarnessError) as e:
-            observe.advance(s.id, observe.Advance(seconds=5, interrupts=[interrupt]))
-        assert "does not have" in e.value.message
-    assert sent == []
-
-
 def test_a_cut_off_copy_reads_as_dropped_for_every_window(tmp_runtime, monkeypatch):
     # QA FR7-4: full next-to-last file, no last file (the marker never landed)
     monkeypatch.setattr(launcher, "alive", lambda sess: False)
@@ -657,19 +610,6 @@ def test_the_cap_marker_past_the_page_does_not_mark_the_page(tmp_runtime, monkey
                   + json.dumps({"i": 6, "k": "events_on_disk_full"}) + "\n")
     assert observe.events(s.id, 0, 3)["dropped"] is False
     assert observe.events(s.id, 4, 50)["dropped"] is True
-
-
-def test_interrupt_hooks_pass_sessions_without_a_list_and_accept_either_message_hook(obs):
-    # QA FR8-8: no "hooks" key is a session from before the list (unknown, so passed); message
-    # needs either of its two hooks, not both
-    s, sent, answers, _ = obs
-    s.switches.pop("hooks", None)
-    answers.append({"stopped_because": "time"})
-    observe.advance(s.id, observe.Advance(seconds=5, interrupts=["death"]))
-    s.switches["hooks"] = ["On HUD Message Received"]
-    answers.append({"stopped_because": "time"})
-    observe.advance(s.id, observe.Advance(seconds=5, interrupts=["message"]))
-    assert [c[0] for c in sent] == ["advance", "advance"]
 
 
 def test_a_cap_marker_just_past_the_page_does_not_mark_it(tmp_runtime, monkeypatch):

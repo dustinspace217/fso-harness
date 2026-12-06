@@ -332,6 +332,20 @@ def test_launch_reports_refresh_bridge_errors_and_unknown_renderer(tmp_runtime, 
     assert r2["bridge_refreshed"] is False
 
 
+def test_launch_names_a_requested_seed_it_did_not_pass(tmp_runtime, fs2, scopes, monkeypatch):
+    # a build whose scan found other names but no -seed flag: the seed is left out (the engine
+    # would stop on an unknown flag), and the reply must say so, not only show seed null
+    hb = {"state": "GS_STATE_MAIN_MENU", "errors": 0, "last_error": None, "switches": {}}
+    monkeypatch.setattr(channel.Channel, "wait_ready", lambda self, timeout, alive: hb)
+    monkeypatch.setattr(launcher.procs, "loaded_libraries", lambda pid: "")
+    flags = dict.fromkeys(launcher.features.FLAGS, False)
+    monkeypatch.setattr(launcher.features, "of", lambda binary: {
+        "flags": flags, "hooks": ["On Mission About To End"], "scanned": True})
+    r = launcher.launch(LaunchRequest(binary="/bin/true", seed=7))
+    assert session.load(r["id"]).switches["seed"] is None
+    assert any(w.startswith("--seed 7 was not passed") for w in r["warnings"])
+
+
 def test_qtfred_readiness_timeout_is_a_timeout(tmp_runtime, monkeypatch):
     s = _mk(kind="qtfred")
     monkeypatch.setattr(launcher.xwin, "main_window", lambda *a: None)

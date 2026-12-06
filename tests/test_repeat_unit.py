@@ -166,3 +166,16 @@ def test_a_build_whose_strings_are_hidden_is_reported_as_unscanned():
     assert any("could not be scanned" in n for n in note)
     assert launcher._repeat_switches(LaunchRequest(binary="x", kind="qtfred")) == {
         "seed": None, "hooks": [], "poll_events": False, "observe": 0}
+
+
+def test_a_requested_seed_that_is_not_passed_is_named_in_the_warnings():
+    # the reply would otherwise only show seed null, like a launch that asked for none
+    req = LaunchRequest(binary="x", seed=7)
+    assert "--seed 7 was not passed" in launcher._dropped_seed(req, {"seed": None})
+    assert launcher._dropped_seed(req, {"seed": 7}) is None                  # it was passed
+    assert launcher._dropped_seed(LaunchRequest(binary="x"), {"seed": None}) is None    # none asked
+    assert launcher._dropped_seed(LaunchRequest(binary="x", seed=0), {"seed": None}) is None
+    multi = LaunchRequest(binary="x", seed=7, role="client", match="m0a1b2c3d")
+    assert launcher._dropped_seed(multi, {"seed": None}) is None    # a netgame never takes one
+    fred = LaunchRequest(binary="x", seed=7, kind="qtfred")
+    assert launcher._dropped_seed(fred, {"seed": None}) is None     # nor does the editor
