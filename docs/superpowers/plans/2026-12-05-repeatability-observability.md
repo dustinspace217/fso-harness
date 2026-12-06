@@ -3,7 +3,7 @@
 ## Status (updated 2026-12-06)
 Phase: 2 of 4 done and merged (PR #1 as 98cd6cb, its cleanup as aede4e1)
 Done: Phases 1-2 with their QA; the cleanup PR (issue #18 stays open for two items, DEF-Q-06); the MCP instructions now point at the watching tools
-Next: Phase 3 (headless backend against a local FSO #7897 build); open issues #14, #17, #18, #19, #20
+Next: Phase 3 (headless backend against a local FSO #7897 build); open issues #14, #17, #18, #19, #20, #22
 Blocked: nothing
 
 ## Goal (quoted)
@@ -218,6 +218,7 @@ Discussions. Phase 3 gets its own full QA.
 | DEF-Q-05 | MEDIUM | AppRun sessions: crash_report core match, --sound, unquoted arguments, docs cache key, qtFRED AppRun | own PR, indefinite (#17) | open |
 | DEF-Q-06 | LOW | Unscanned handling and events cap marker could be simpler (the rest of the cleanup is done) | indefinite (#18) | open |
 | DEF-Q-07 | LOW | Bridge `check` does not refuse a hook-less damage condition (unreachable fallback) | indefinite (#20) | open |
+| DEF-Q-08 | LOW | CI never runs the MCP self-test (instruction cap, prompt headings, tool mapping); found in review of the MCP instructions change, pre-existing; full detail in issue #22 | next CI workflow change (#22) | open |
 
 ### Resolved
 | ID | Severity | Title | Resolved by |
