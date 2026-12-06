@@ -143,7 +143,22 @@ def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
     assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "poll_events": True,
                   "observe": launcher.OBSERVE_LEVEL}
     # a build without -seed gets none: the engine would show a dialog for an unknown flag (WP-11)
-    monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": False}, "hooks": []})
+    monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": False},
+                                                   "hooks": ["On Ship Damage"], "scanned": True})
     assert launcher._repeat_switches(LaunchRequest(binary="x", seed=3))["seed"] is None
+    # a build that could not be scanned (an AppImage) keeps its seed; its hooks are off and
+    # unlisted, not "absent" (FR6-1)
+    monkeypatch.setattr(features, "of", lambda b: {"flags": dict.fromkeys(features.FLAGS, False),
+                                                   "hooks": [], "scanned": False})
+    sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
+    assert sw["seed"] == 3 and sw["hooks"] is None
+
+
+def test_a_build_whose_strings_are_hidden_is_reported_as_unscanned():
+    # QA FR6-1: a Linux release AppImage keeps its engine in a compressed squashfs
+    assert features.scan_bytes(b"\x7fELF compressed squashfs payload")["scanned"] is False
+    assert features.scan_bytes(b"\0-seed\0")["scanned"] is True
+    note = features.repeatability(3, [], {"flags": {}, "hooks": [], "scanned": False})["notes"]
+    assert any("could not be scanned" in n for n in note)
     assert launcher._repeat_switches(LaunchRequest(binary="x", kind="qtfred")) == {
         "seed": None, "hooks": [], "poll_events": False, "observe": 0}

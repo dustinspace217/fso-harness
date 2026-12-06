@@ -2039,8 +2039,21 @@ end
 
 -- Write the current events chunk if records were added since the last write; start the next chunk
 -- once this one is full. Called about once per mission second and when a mission ends.
+-- Write the last file's "copy stops here" record; retried each flush until it lands, since a
+-- copy that is cut off without it reads as complete (QA FR6-4). E.full is set either way: the
+-- copy itself stops at the cap.
+function H.flush_final()
+	local E = H.evfile
+	E.full = true
+	if write_atomic(string.format("events-%04d.txt", E.chunk), table.concat(E.lines, "\n") .. "\n") then
+		E.written = E.base + #E.lines
+		E.final_pending, E.dirty = false, false
+	end
+end
+
 function H.flush_evfile()
 	local E = H.evfile
+	if E.final_pending then H.flush_final() return end
 	if not E.dirty or E.full then return end
 	-- a failed write (a reader holding the file on Windows) stays dirty and is tried again; the
 	-- chunk is left behind only once it is on disk
@@ -2068,10 +2081,8 @@ function H.flush_evfile()
 			-- session can tell a cut-off copy from a complete one (QA WP-3)
 			E.closing = true
 			H.log_event("events_on_disk_full", { records = E.written })
-			local okw = write_atomic(string.format("events-%04d.txt", E.chunk),
-			                         table.concat(E.lines, "\n") .. "\n")
-			if okw then E.written = E.base + #E.lines end
-			E.full = true
+			E.final_pending = true
+			H.flush_final()
 		end
 	end
 end
@@ -2533,9 +2544,11 @@ local function advance_tick(A)
 	if A.cancelled then
 		-- a caller that timed out cancels: pause as for any stop, so a slow caller still finds
 		-- the game waiting for it (QA WP-2)
-		A.cancelled, A.hit, A.reason = false, nil, "cancelled"
-		if A.phase == "resume" then advance_finish(A) return true end
+		A.cancelled = false
+		-- already pausing: it stopped for its own reason, which the reply keeps (QA FR6-6)
 		if A.phase == "pausing" then return false end
+		A.hit, A.reason = nil, "cancelled"
+		if A.phase == "resume" then advance_finish(A) return true end
 	end
 	if A.deadline and H.now_real() >= A.deadline and A.phase ~= "pausing" then
 		-- the caller is gone (it would have cancelled): stop and pause as for any reason

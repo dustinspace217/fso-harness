@@ -130,7 +130,10 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
             if not isinstance(i, int) or isinstance(i, bool):
                 continue
             first = i if first is None else min(first, i)
-            if (prev is not None and i != prev + 1) or rec.get("k") == "events_on_disk_full":
+            # judged over the caller's window only, like the live log's dropped (QA FR6-7): a gap
+            # counts when a missing number (prev+1 .. i-1) is at or after `since`
+            if (prev is not None and i != prev + 1 and i - 1 >= since) \
+                    or (i >= since and rec.get("k") == "events_on_disk_full"):
                 gap = True
             prev = i
             if i < since:
@@ -262,8 +265,9 @@ def advance(sid: str, req: Advance) -> dict:
     args: dict[str, Any] = {"pause_after": req.pause_after,
                             "interrupts": check_interrupts(list(req.interrupts))}
     hooks = sess.switches.get("hooks")
-    if "player_hit" in args["interrupts"] and isinstance(hooks, list) \
-            and "On Ship Damage" not in hooks:
+    if "player_hit" in args["interrupts"] and (
+            ("hooks" in sess.switches and hooks is None)          # unscanned build: hooks off
+            or (isinstance(hooks, list) and "On Ship Damage" not in hooks)):
         raise HarnessError(EXIT_REFUSED, "player_hit needs the On Ship Damage hook, which this "
                            "build does not have", "use player_hull_below:N instead")
     if req.seconds is not None:

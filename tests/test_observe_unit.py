@@ -80,10 +80,12 @@ def test_input_actions_carry_an_approximate_stamp(tmp_runtime):
     record.append(s, "keys", {"keys": ["Return"]})
     assert "at" not in record.load(s.id)[1]
     # under a popup (still GAME_PLAY) in the mission's second run: both must reach replay
-    _heartbeat(s, state=GP, gameplay_frames=41, mission_time=4.0, popup="Warp out?", run_epoch=1)
+    _heartbeat(s, state=GP, gameplay_frames=41, mission_time=4.0, popup="Warp out?", run_epoch=1,
+               run_frames=6)
     record.append(s, "click", {"x": 1, "y": 1})
     at = record.load(s.id)[2]["at"]
     assert at["dialog"] is True and at["epoch"] == 1
+    assert at["run_frame"] == 6                     # frames since its run began (FR6-2)
 
 
 # ---- replay alignment -------------------------------------------------------------------------
@@ -104,6 +106,10 @@ def test_hold_for_each_alignment(tmp_runtime):
     # its popup can come later in a replay (CR-1, FR2-2)
     pop = {"at": {**ent["at"], "dialog": True}}
     assert record._hold_for(s, pop, "time") == ({"dialog": True, "epoch": 1}, 4 * 10 + 30)
+    # an entry from a later run than the heartbeat's is sized from that run's start (FR6-3)
+    _heartbeat(s, state=GP, gameplay_frames=100, mission_time=10.0, run_epoch=1)
+    later = {"at": {"frame": 160, "t": 14.0, "state": GP, "epoch": 2}}
+    assert record._hold_for(s, later, "time") == ({"t": 14.0, "epoch": 2}, 14 * 10 + 30)
     # a key or click stamped from the heartbeat keeps its time too: its flag can be stale (FR1-7)
     key = {"at": {**ent["at"], "dialog": True, "approx": True}}
     assert record._hold_for(s, key, "time") == ({"dialog": True, "t": 14.0, "epoch": 1},
@@ -583,3 +589,15 @@ def test_a_stopped_sessions_events_say_when_the_disk_copy_is_incomplete(tmp_runt
     _channel_file(u, "events-0000.txt", json.dumps({"i": 1, "k": "m"}) + "\n"
                   + json.dumps({"i": 2, "k": "events_on_disk_full"}) + "\n")
     assert observe.events(u.id)["dropped"] is True
+    # a gap before the caller's window is not this page's loss (FR6-7)
+    assert observe.events(t.id, since=5)["dropped"] is False
+
+
+def test_a_damage_wait_is_refused_when_the_builds_hooks_are_off(monkeypatch):
+    # QA FR6-1: an unscanned build (an AppImage) runs with no hooks, so a hit is never seen
+    calls = _game(monkeypatch, hooks=())
+    game._require_game("s1").switches["hooks"] = None
+    with pytest.raises(HarnessError) as e:
+        game.damage_condition("s1", "any")
+    assert e.value.code == EXIT_REFUSED and "could not be scanned" in e.value.message
+    assert calls == []

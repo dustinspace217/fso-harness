@@ -88,6 +88,8 @@ def _approx_at(sess: Any) -> dict | None:
           "state": hb.get("state"), "approx": True, "dialog": hb.get("popup") is not None}
     if isinstance(hb.get("run_epoch"), int):     # older bridges put no epoch in the heartbeat
         at["epoch"] = hb["run_epoch"]
+    if isinstance(hb.get("run_frames"), int):    # frames since the run began (QA FR6-2)
+        at["run_frame"] = hb["run_frames"]
     return at
 
 
@@ -261,6 +263,13 @@ def _hold_for(sess: session.Session, ent: dict, align: str) -> tuple[dict, float
     hold: dict[str, Any] = {}
     if isinstance(at.get("epoch"), int):
         hold["epoch"] = at["epoch"]
+    # the heartbeat is read before the entry's run has begun when the replay has not restarted
+    # yet: its clock and frame count belong to the run before, so the wait is sized from that
+    # run's start (0) instead (QA FR6-3)
+    later_run = isinstance(at.get("epoch"), int) and isinstance(hb.get("run_epoch"), int) \
+        and hb["run_epoch"] < at["epoch"]
+    if later_run:
+        hb = {**hb, "mission_time": 0.0, "run_frames": 0}
     if align == "time" and isinstance(at.get("t"), (int, float)):
         hold["t"] = at["t"]
         now = hb.get("mission_time")

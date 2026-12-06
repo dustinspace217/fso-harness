@@ -419,7 +419,12 @@ def damage_condition(sid: str, value: Any) -> dict:
     (no sexp is built from them). Raises EXIT_USAGE on an unknown or malformed filter, and
     EXIT_REFUSED when the session's build has no On Ship Damage hook (the wait could never be met).
     """
-    hooks = _require_game(sid).switches.get("hooks")
+    sw = _require_game(sid).switches
+    hooks = sw.get("hooks")
+    if "hooks" in sw and hooks is None:        # the build could not be scanned (an AppImage)
+        raise HarnessError(EXIT_REFUSED, "this build's hooks are off (it could not be scanned), "
+                           "so no hit can be seen",
+                           "use an unpacked engine binary, not the AppImage")
     if isinstance(hooks, list) and "On Ship Damage" not in hooks:
         raise HarnessError(EXIT_REFUSED, "this build has no On Ship Damage hook, so no hit "
                            "can be seen", "use an engine from 2026-11-07 or later (FSO #7894)")

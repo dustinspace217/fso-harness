@@ -2312,6 +2312,56 @@ test("damage_rows_with_equal_totals_sort_the_same_every_run", function(W)
 	eq(rows[1].source .. rows[2].source .. rows[3].source, "ASTEROIDCOLLISIONSHOCKWAVE", "by name")
 end)
 
+-- ---- QA round 10 (fix-round seat FR6) -----------------------------------------------------------
+test("the_copys_last_record_is_retried_until_it_lands", function(W)
+	local H = boot(W)
+	H.EVFILE_CHUNK, H.EVFILE_MAX_CHUNKS = 2, 2
+	local real_open = cf.openFile
+	cf.openFile = function(name, mode, path)           -- the disk fills just as the copy caps
+		if name == "events-0001.txt.tmp" then return nil end
+		return real_open(name, mode, path)
+	end
+	for n = 1, 3 do H.log_event("message", { text = "m" .. n }) end
+	eq(H.evfile.full, true, "the copy stops at the cap")
+	truthy(H.evfile.final_pending, "its marker is still to be written (FR6-4)")
+	cf.openFile = real_open
+	H.flush_evfile()
+	has(cache(W)["events-0001.txt"] or "", "events_on_disk_full", "then it lands")
+	eq(H.evfile.final_pending, false, "and is not retried again")
+end)
+
+test("a_cancel_while_pausing_keeps_the_real_stop_reason", function(W)
+	local H = boot(W)
+	send(W, 1, "advance", { seconds = 0.001 })
+	frames(H, 1)
+	W.mission_time = 11
+	frames(H, 1)                                    -- time is up: pausing
+	call(W, H, 2, "advance_cancel", { seq = 1 })
+	W.state = "GS_STATE_GAME_PAUSED"
+	frames(H, 1)
+	eq(reply(W, 1).result.stopped_because, "time", "the reply keeps why it stopped (FR6-6)")
+end)
+
+test("the_off_gameplay_flush_runs_at_most_once_a_second", function(W)
+	local H = boot(W)
+	wall_clock(W)
+	W.state = "GS_STATE_GAME_PAUSED"
+	frames(H, 1)
+	H.log_event("message", { text = "one" })
+	W.clock = 101.5
+	frames(H, 1)
+	has(cache(W)["events-0000.txt"] or "", "one", "flushed")
+	H.log_event("message", { text = "two" })
+	W.clock = 101.9
+	frames(H, 3)
+	eq(string.find(cache(W)["events-0000.txt"], "two", 1, true), nil,
+	   "not again within the same second (FR6-8)")
+	W.clock = 102.6
+	frames(H, 1)
+	has(cache(W)["events-0000.txt"], "two", "then on the next second")
+	time = nil
+end)
+
 test("advance_stops_when_the_hull_falls_below_the_floor", function(W)
 	local H = boot(W)
 	send(W, 1, "advance", { seconds = 60, interrupts = { "player_hull_below:40" },

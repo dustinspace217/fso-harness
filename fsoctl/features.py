@@ -31,6 +31,7 @@ HOOKS = ("On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship D
          "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
          "On Mission About To End", "On Load Complete")
 _CACHE = "engine-features.json"
+_FORMAT = "2"
 _CACHE_MAX_ENTRIES = 64        # builds remembered; the oldest entries go first
 
 
@@ -40,15 +41,22 @@ def _key(binary: Path) -> str:
     when it was made, so after fsoctl adds a hook or flag a cached build would report the new name
     missing for good (QA CR-6, 2026-12-05)."""
     st = binary.stat()
-    names = hashlib.sha256("\0".join(FLAGS + HOOKS).encode()).hexdigest()[:12]
+    # _FORMAT: bumped when the cached answer's shape changes ("scanned" added, QA FR6-1)
+    names = hashlib.sha256("\0".join((_FORMAT, *FLAGS, *HOOKS)).encode()).hexdigest()[:12]
     return f"{binary.resolve()}|{st.st_size}|{st.st_mtime_ns}|{names}"
 
 
 def scan_bytes(data) -> dict:
-    """Return {"flags": {name: bool}, "hooks": [names]} for an engine image (bytes or mmap)."""
+    """Return {"flags": {name: bool}, "hooks": [names], "scanned": bool} for an engine image
+    (bytes or mmap). scanned is False when none of the names was found: every engine this harness
+    supports has -seed and On Mission About To End, so finding nothing means the file hides its
+    strings (a Linux release AppImage keeps the engine in a compressed squashfs), not that the
+    build lacks them all (QA FR6-1)."""
     def has(name: str) -> bool:
         return data.find(b"\0" + name.encode() + b"\0") >= 0
-    return {"flags": {f: has(f) for f in FLAGS}, "hooks": [h for h in HOOKS if has(h)]}
+    flags = {f: has(f) for f in FLAGS}
+    hooks = [h for h in HOOKS if has(h)]
+    return {"flags": flags, "hooks": hooks, "scanned": any(flags.values()) or bool(hooks)}
 
 
 def _scan_file(binary: Path) -> dict:
@@ -91,7 +99,7 @@ def of(binary: str) -> dict:
     try:
         key = _key(b)
     except OSError:
-        return {"flags": dict.fromkeys(FLAGS, False), "hooks": []}
+        return {"flags": dict.fromkeys(FLAGS, False), "hooks": [], "scanned": False}
     cache = paths.runtime_root() / _CACHE
     entries = _load_cache(cache)
     hit = entries.get(key)
@@ -101,7 +109,7 @@ def of(binary: str) -> dict:
     try:
         found = _scan_file(b)
     except (OSError, ValueError):
-        return {"flags": dict.fromkeys(FLAGS, False), "hooks": []}
+        return {"flags": dict.fromkeys(FLAGS, False), "hooks": [], "scanned": False}
     entries.pop(key, None)
     entries[key] = found
     _store(cache, entries)
@@ -137,6 +145,9 @@ def repeatability(seed: int | None, extra_args: list[str], feats: dict,
     if seed and not multiplayer:
         notes.append("on engines without FSO PR #7893, -seed does not cover the AI's static "
                      "random table, table random ranges or a few shuffles")
-    if not (flags.get("-headless") and flags.get("-fixed_dt")):
+    if feats.get("scanned") is False:
+        notes.append("the build could not be scanned (an AppImage keeps its engine compressed), so "
+                     "its optional engine hooks are off: no deaths, arrivals or damage in events")
+    elif not (flags.get("-headless") and flags.get("-fixed_dt")):
         notes.append("this build has no -headless/-fixed_dt (FSO PR #7897)")
     return {"level": level, "seed": seed if not multiplayer else None, "notes": notes}

@@ -118,8 +118,17 @@ Discussions. Phase 3 gets its own full QA.
   was measured small. Fix direction: turn the trace on only for fixed-step sessions, compare and
   replay, or by switch. Obsolete if Phase 3 makes every harness session fixed-step.
 
+- **DEF-Q-03** · found by FR6-1 (fix-round seat after round 9) · decided at round 10 · defer target:
+  indefinite (proposal to Dustin) · MEDIUM · A Linux release or nightly AppImage keeps its engine in a
+  compressed squashfs, so the feature scan finds none of its strings: the launch keeps its seed but
+  runs with every optional hook off (no deaths, arrivals, messages or damage in events), and says so
+  in repeatability and hooks_status. Fix direction: scan the engine inside the AppImage (unsquashfs
+  with the runtime's offset, or the runtime's --appimage-extract into the cache), cached by the
+  AppImage's key. Obsolete if the harness only ever launches unpacked engines.
+
 ## Deferments register
 | ID | Severity | Title | Defer target | Status |
 |---|---|---|---|---|
 | DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14) | open |
 | DEF-Q-02 | LOW | Trace runs in every session though only fixed-step runs compare | Phase 3 | open |
+| DEF-Q-03 | MEDIUM | AppImage engines cannot be scanned: hooks off on release AppImages | indefinite | open |

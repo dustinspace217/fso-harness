@@ -1117,10 +1117,13 @@ def _repeat_switches(req: LaunchRequest) -> dict:
     if req.kind != "game":
         return {"seed": None, "hooks": [], "poll_events": False, "observe": 0}
     feats = features.of(req.binary)
-    # -seed only to a build that has it: an engine shows a dialog for a flag it does not know
-    # (cmdline.cpp os_validate_parms), and repeatability then reports the run as unseeded (WP-11)
-    seed = resolve_seed(req) if feats["flags"].get("-seed") else None
-    return {"seed": seed, "hooks": feats["hooks"],
+    # -seed only to a build whose scan says it lacks it: an engine shows a dialog for a flag it
+    # does not know (cmdline.cpp os_validate_parms; WP-11). A build that could not be scanned (an
+    # AppImage) keeps the seed: every supported engine has -seed (QA FR6-1); its hook list is left
+    # out, so the bridge says "not listed by the harness" instead of "not in this build".
+    scanned = feats.get("scanned", True)
+    seed = resolve_seed(req) if feats["flags"].get("-seed") or not scanned else None
+    return {"seed": seed, "hooks": feats["hooks"] if scanned else None,
             # The bridge compares mission event states once per mission second for the event
             # log (two sexp evaluations per event, at most 100 events).
             "poll_events": True,
