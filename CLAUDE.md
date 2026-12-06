@@ -207,6 +207,16 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   - No sandbox, no private network, no matches, no sound, no editors, no input verbs on
     Windows yet: each refuses by name (`platform.needs_linux`). Never make one "work" by
     weakening the refusal.
+- **Optional engine hooks only by name from the binary** (2026-12-05): `engine.addHook` with a
+  name the build lacks raises LuaError, which ends a `-noninteractive` session. fsoctl/features.py
+  finds each hook name (and each flag) as a NUL-delimited string in the engine binary, caches it
+  by path+size+mtime, and the launch passes the list in `switches.hooks`; the bridge's
+  `H.install_hooks` subscribes to nothing else. Never call addHook with a name not in that list.
+- **Seeds:** every game launch passes `-seed` (random 1..2^31-1 unless `--seed`; `--seed 0` for
+  none; never for multiplayer, which seeds from the netgame); `-seed` in extra args is refused so
+  the record always names the seed. replay and compare reuse one seed. `switches.observe` marks a
+  bridge with the observation commands (wait, advance, events, sitrep, trace); `poll_events`
+  lets it evaluate event states (two sexps per event per mission second), off in the unit tier.
 - **Text files are UTF-8 by name** (`encoding="utf-8"` on every open/read_text/write_text;
   ruff's PLW1514 sees `open()` only, so tests/test_text_encoding.py reads the syntax tree
   and fails on any call without it).

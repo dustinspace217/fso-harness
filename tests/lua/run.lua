@@ -1323,6 +1323,495 @@ test("state_name_works_on_builds_whose_gamestate_has_no_isValid", function(W)
 end)
 
 
+-- ---- repeatability and observability (2026-12-05) ---------------------------------------------
+
+-- Leave a command that asks to be held until `hold` ({frame = N} or {t = T}).
+local function send_held(W, seq, cmd, hold, args)
+	cache(W)[string.format("cmd-%06d.json", seq)] =
+		json.encode({ seq = seq, cmd = cmd, args = args or json.null, hold = hold })
+end
+
+-- Run hook `name` once with hook variables `hv`, as the engine would (the bridge subscribed to
+-- it through the engine.addHook stub).
+local function fire(W, name, hv)
+	local fn = W.hooks_added[name]
+	truthy(fn, "hook " .. name .. " installed")
+	stubs.world.hv = hv
+	fn()
+	stubs.world.hv = nil
+end
+
+-- A weapon (or beam) object fired by `parent`, typed by breed as the engine hands it over.
+local function shot(parent, breed, class, extra)
+	local t = { getBreedName = function() return breed or "Weapon" end,
+	            Class = { Name = class or "Subach HL-7" }, Parent = parent or stubs.ghost() }
+	if breed == "Beam" then t.ParentShip = parent end
+	for k, v in pairs(extra or {}) do t[k] = v end
+	return stubs.handle(t)
+end
+
+local ALL_HOOKS = { "On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
+                    "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
+                    "On Mission About To End" }
+
+test("reply_says_when_the_bridge_took_the_command", function(W)
+	local H = boot(W)
+	frames(H, 3)
+	W.mission_time = 12.5
+	local r = call(W, H, 1, "sync")
+	eq(r.at.frame, 4, "gameplay frame")
+	eq(r.at.t, 12.5, "mission time")
+	eq(r.at.state, "GS_STATE_GAME_PLAY", "state")
+	eq(H.claims[1], nil, "claim forgotten after the reply")
+end)
+
+test("held_commands_wait_for_their_frame_and_time_and_keep_their_order", function(W)
+	local H = boot(W)
+	send_held(W, 1, "sync", { frame = 5 })
+	send(W, 2, "sync")                                    -- issued after 1: waits behind it
+	frames(H, 4)
+	eq(reply(W, 1), nil, "held until frame 5")
+	eq(reply(W, 2), nil, "later command waits behind a held one")
+	truthy(cache(W)["cmd-000001.json"], "a held command stays unclaimed (withdrawable)")
+	frames(H, 1)
+	eq(reply(W, 1).result.frame, 5, "ran on frame 5")
+	eq(reply(W, 2).result.frame, 5, "then the next one")
+	send_held(W, 3, "sync", { t = 20 })
+	frames(H, 2)
+	eq(reply(W, 3), nil, "held until mission time 20")
+	W.mission_time = 20
+	frames(H, 1, true)
+	eq(reply(W, 3), nil, "a popup frame releases nothing")
+	W.state = "GS_STATE_GAME_PAUSED"
+	frames(H, 1)
+	eq(reply(W, 3), nil, "a paused frame releases nothing")
+	W.state = "GS_STATE_GAME_PLAY"
+	frames(H, 1)
+	eq(reply(W, 3).result.t, 20, "released at its time")
+	eq(reply(W, 3).at.epoch, 0, "the stamp names the run")
+	send_held(W, 4, "sync", { t = 5, epoch = 1 })            -- a time from the next run
+	frames(H, 2)
+	eq(reply(W, 4), nil, "an earlier run's later time does not release it")
+	W.mission_time = 6                                        -- restart: clock back, epoch 1
+	frames(H, 1)
+	eq(reply(W, 4).at.epoch, 1, "released in its own run")
+end)
+
+test("hooks_are_subscribed_only_when_the_build_has_them", function(W)
+	local H = boot(W, { hooks = { "On Ship Damage", "On Ship Arrive" } })
+	truthy(W.hooks_added["On Ship Damage"], "damage subscribed")
+	truthy(W.hooks_added["On Ship Arrive"], "arrive subscribed")
+	eq(W.hooks_added["On Ship Depart"], nil, "depart never asked for")
+	local r = call(W, H, 1, "bridge_info")
+	eq(r.result.hooks["On Ship Damage"], "installed", "status")
+	eq(r.result.hooks["On Ship Depart"], "not in this build", "status of a missing hook")
+	-- No hook list (an older fsoctl, or the unit tier's plain boot): nothing is subscribed.
+	W.hooks_added = {}
+	cache(W)["switches.txt"] = nil
+	boot(W)
+	eq(next(W.hooks_added), nil, "no list, no subscriptions")
+end)
+
+test("a_failing_addhook_is_reported_not_raised", function(W)
+	engine = { addHook = function(name)
+		if name == "On Ship Arrive" then stubs.real_error("Invalid hook name") end
+		return name ~= "On Ship Depart"
+	end }
+	local H = boot(W, { hooks = { "On Ship Arrive", "On Ship Depart", "On Ship Damage" } })
+	has(H.hooks_status["On Ship Arrive"], "failed: ", "raised")
+	has(H.hooks_status["On Ship Depart"], "returned false", "false")
+	eq(H.hooks_status["On Ship Damage"], "installed", "the others still go in")
+	engine = nil
+	H = boot(W, { hooks = { "On Ship Arrive" } })
+	eq(H.hooks_status["On Ship Arrive"], "failed: engine.addHook missing", "no engine library")
+end)
+
+test("damage_is_summed_per_second_and_kept_in_the_ledger", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	local mara = flyer("Mara 1", 7)
+	local laser = shot(mara)
+	for _ = 1, 3 do
+		fire(W, "On Ship Damage", { Target = W.player, Attacker = mara, Source = laser,
+		                            SourceKind = "WEAPON", HullDamage = 5, ShieldDamage = 2,
+		                            LethalHit = false })
+	end
+	eq(#H.read_events(0, 100, { "damage" }).events, 1, "one record per second, flushed on read")
+	W.mission_time = 11
+	fire(W, "On Ship Damage", { Target = W.player, Attacker = mara, Source = laser,
+	                            SourceKind = "WEAPON", HullDamage = 1, ShieldDamage = 0,
+	                            LethalHit = true })
+	frames(H, 1)
+	local recs = H.read_events(0, 100, { "damage" }).events
+	eq(#recs, 2, "a second record for the next second")
+	eq(recs[1].hits, 3, "hits"); eq(recs[1].hull, 15, "hull"); eq(recs[1].shield, 6, "shield")
+	eq(recs[1].attacker, "Mara 1", "attacker"); eq(recs[1].weapon, "Subach HL-7", "weapon")
+	eq(recs[1].target, "Alpha 1", "target"); eq(recs[1].source, "WEAPON", "source kind")
+	eq(recs[2].lethal, 1, "lethal hits counted")
+	local lethal = H.read_events(0, 100, { "player_lethal_hit" }).events
+	eq(#lethal, 1, "the player's lethal hit has its own record")
+	eq(lethal[1].via, "weapon", "via")
+	local d = call(W, H, 1, "damage", { target = "alpha 1" }).result
+	eq(d.available, true, "hook installed")
+	eq(d.total_rows, 1, "one (target, attacker, weapon) row")
+	eq(d.rows[1].hull, 16, "ledger hull"); eq(d.rows[1].hits, 4, "ledger hits")
+	eq(#call(W, H, 2, "damage", { target = "Iota" }).result.rows, 0, "filtered by target")
+end)
+
+test("damage_ledger_starts_again_on_a_new_run", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	frames(H, 1)
+	fire(W, "On Ship Damage", { Target = W.player, SourceKind = "COLLISION", HullDamage = 3,
+	                            ShieldDamage = 0 })
+	eq(call(W, H, 1, "damage", {}).result.total_rows, 1, "one row")
+	W.mission_time = 1                                      -- clock jumped back: a restart
+	frames(H, 1)
+	eq(call(W, H, 2, "damage", {}).result.total_rows, 0, "a restart clears the ledger")
+end)
+
+test("death_names_the_ship_behind_the_weapon_or_beam", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	frames(H, 1)                         -- the run's first frame starts its record (and outcome)
+	local iota = W.ships[2]
+	fire(W, "On Ship Death Started", { Ship = iota, Killer = shot(W.player) })
+	local mara = flyer("Mara 1", 7)
+	fire(W, "On Ship Death Started", { Ship = mara, Killer = shot(W.player, "Beam", "TerSlash") })
+	fire(W, "On Ship Death Started", { Ship = shot(mara) })      -- not a ship: ignored
+	local d = H.read_events(0, 100, { "death" }).events
+	eq(#d, 2, "two ship deaths")
+	eq(d[1].ship, "Iota", "ship"); eq(d[1].killer, "Alpha 1", "killer")
+	eq(d[1].killer_kind, "weapon", "kind"); eq(d[1].weapon, "Subach HL-7", "weapon")
+	eq(d[2].killer, "Alpha 1", "beam's parent ship"); eq(d[2].weapon, "TerSlash", "beam class")
+	eq(H.termination, nil, "not the player")
+	fire(W, "On Ship Death Started", { Ship = W.player, Killer = shot(mara) })
+	eq(H.termination, "player_died", "the player's death ends the run")
+	eq(call(W, H, 1, "summary").result.termination, "player_died", "summary")
+end)
+
+test("arrivals_departures_subsystems_and_messages_are_logged", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	local iota = W.ships[2]
+	fire(W, "On Ship Arrive", { Ship = iota })
+	fire(W, "On Ship Depart", { Ship = iota, Method = "WARP_OUT" })
+	fire(W, "On Subsystem Destroyed", { Ship = iota, Subsystem = stubs.handle({ Name = "engine" }) })
+	fire(W, "On Message Received", { Name = "Hello", SenderString = "Command",
+	                                 Message = string.rep("x", 400), Builtin = false })
+	fire(W, "On HUD Message Received", { Text = "Alpha 2 destroyed" })
+	local e = H.read_events(0, 100).events
+	local kinds = {}
+	for _, r in ipairs(e) do kinds[#kinds + 1] = r.k end
+	eq(table.concat(kinds, ","), "arrive,depart,subsystem,message,hud", "kinds in order")
+	eq(e[2].method, "WARP_OUT", "depart method"); eq(e[3].subsystem, "engine", "subsystem")
+	eq(#e[4].text, 303, "long message clipped"); eq(e[4].sender, "Command", "sender")
+	fire(W, "On Mission About To End", {})                -- a hook with no variables
+	eq(H.termination, "mission_end", "the mission ended without the player dying")
+	eq(H.read_events(0, 100, { "mission_end" }).events[1].k, "mission_end", "logged")
+end)
+
+test("a_failing_hook_is_counted_not_raised", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	local errors = H.errors
+	fire(W, "On Ship Arrive", { Ship = stubs.handle({
+		getBreedName = function() stubs.real_error("boom") end }) })
+	eq(W.fatal, nil, "no fatal")
+	eq(H.errors, errors + 1, "counted")
+	has(H.last_error, "boom", "kept for bridge_info")
+end)
+
+test("events_read_from_a_cursor_with_kinds_and_a_dropped_flag", function(W)
+	local H = boot(W)
+	for i = 1, 6 do H.log_event(i % 2 == 0 and "b" or "a", { n = i }) end
+	local r = H.read_events(0, 4)
+	eq(#r.events, 4, "limit"); eq(r.next, 5, "cursor"); eq(r.events[1].n, 1, "oldest first")
+	r = H.read_events(r.next, 100)
+	eq(#r.events, 2, "the rest"); eq(r.next, 7, "cursor at the end")
+	r = H.read_events(0, 100, { "b" })
+	eq(#r.events, 3, "kind filter")
+	eq(r.events[1].i, 2, "records keep their index")
+	H.EVENT_CAP = 3
+	H.log_event("a", { n = 7 })
+	eq(H.evlog.first, 5, "oldest records dropped past the cap")
+	eq(H.read_events(2, 100).dropped, true, "a cursor behind the log says so")
+	eq(H.read_events(0, 100).dropped, false, "from the start is not a loss")
+	eq(H.read_events(5, 100).dropped, false, "a current cursor loses nothing")
+	local c = call(W, H, 1, "events", { since = 5, kinds = { "a" } }).result
+	eq(c.events[1].n, 7, "the events command reads the same log")
+	H.HEARTBEAT_EVERY = 1                    -- the heartbeat goes out at the start of each frame
+	frames(H, 1)
+	eq(heartbeat(W).events_next, H.evlog.next, "the heartbeat carries the log's end")
+end)
+
+test("state_changes_and_new_runs_are_logged", function(W)
+	local H = boot(W, { seed = 42 })
+	frames(H, 1)
+	local m = H.read_events(0, 100, { "mission" }).events
+	eq(#m, 1, "a mission record on the first gameplay frame")
+	eq(m[1].seed, 42, "carries the seed"); eq(m[1].epoch, 0, "epoch")
+	eq(#H.read_events(0, 100, { "state" }).events, 1, "the first state seen")
+	W.state = "GS_STATE_GAME_PAUSED"
+	frames(H, 1)
+	local s = H.read_events(0, 100, { "state" }).events
+	eq(s[2].from, "GS_STATE_GAME_PLAY", "from"); eq(s[2].to, "GS_STATE_GAME_PAUSED", "to")
+	W.state = "GS_STATE_GAME_PLAY"
+	W.mission_time = 2
+	frames(H, 1)
+	eq(#H.read_events(0, 100, { "mission" }).events, 2, "a restart is a new run")
+end)
+
+test("goal_changes_are_logged_once_per_change", function(W)
+	local H = boot(W)
+	frames(H, 1)
+	W.goals[1].isGoalSatisfied = 1
+	frames(H, 1)
+	eq(#H.read_events(0, 100, { "goal" }).events, 0, "compared once per mission second")
+	W.mission_time = 11
+	frames(H, 3)
+	local g = H.read_events(0, 100, { "goal" }).events
+	eq(#g, 1, "one change"); eq(g[1].status, "complete", "status"); eq(g[1].was, "incomplete", "was")
+	eq(#W.sexps, 0, "event states are not polled without the switch")
+end)
+
+test("event_changes_are_polled_only_when_asked", function(W)
+	local H = boot(W, { poll_events = true })
+	frames(H, 1)
+	truthy(#W.sexps > 0, "event states read")
+	W.sexp_fn = function(text) return string.find(text, "is-event-true", 1, true) ~= nil
+		and string.find(text, "Arrival", 1, true) ~= nil end
+	W.mission_time = 11
+	frames(H, 1)
+	local e = H.read_events(0, 100, { "event" }).events
+	eq(#e, 1, "one event changed"); eq(e[1].name, "Arrival", "name"); eq(e[1].status, "true", "status")
+end)
+
+test("trace_writes_one_checkpoint_per_mission_second", function(W)
+	local H = boot(W)
+	H.TRACE_CHUNK = 2
+	frames(H, 3)
+	eq(H.trace.n, 1, "one checkpoint for second 10")
+	local lines = cache(W)["trace-0000.txt"]
+	truthy(lines, "trace file written")
+	local cp = json.decode(string.match(lines, "^[^\n]+"))
+	eq(cp.k, 10, "second"); eq(cp.n, 2, "ships"); truthy(cp.ships["Iota"], "per-ship hash")
+	local before = cp.h
+	W.mission_time = 11
+	frames(H, 1)
+	W.mission_time = 12
+	W.ships[2].Position = { x = 1, y = 2, z = 3.3 }
+	frames(H, 1)
+	eq(H.trace.n, 3, "three checkpoints"); truthy(cache(W)["trace-0001.txt"], "second chunk")
+	local cp3 = json.decode(string.match(cache(W)["trace-0001.txt"], "^[^\n]+"))
+	truthy(cp3.h ~= before, "a moved ship changes the hash")
+	eq(cp3.ships["Alpha 1"], cp.ships["Alpha 1"], "an unmoved ship keeps its hash")
+	local st = call(W, H, 1, "trace_status").result
+	eq(st.checkpoints, 3, "status count"); eq(st.chunks, 2, "chunks"); eq(st.last.k, 12, "last")
+	eq(H.hash("abc"), H.hash("abc"), "hash is a function of its text")
+	truthy(H.hash("abc") ~= H.hash("abd"), "and tells texts apart")
+end)
+
+test("trace_stops_at_its_file_cap_and_says_so", function(W)
+	local H = boot(W)
+	H.TRACE_CHUNK, H.TRACE_MAX_CHUNKS = 1, 2
+	for t = 10, 14 do W.mission_time = t frames(H, 1) end
+	eq(H.trace.full, true, "full"); eq(H.trace.n, 2, "kept two")
+	eq(cache(W)["trace-0002.txt"], nil, "no third file")
+end)
+
+test("wait_replies_on_the_first_frame_its_condition_holds", function(W)
+	local H = boot(W)
+	send(W, 1, "wait", { kind = "mission_time", value = 15 })
+	frames(H, 3)
+	eq(reply(W, 1), nil, "not yet")
+	W.mission_time = 15
+	frames(H, 1)
+	local r = reply(W, 1)
+	eq(r.result.met, true, "met"); eq(r.result.t, 15, "at the time"); eq(r.result.frame, 4, "frame")
+	eq(r.at.frame, 1, "taken on the first frame")
+	r = call(W, H, 2, "wait", { kind = "mission_time", value = 1 })
+	eq(r.result.met, true, "already met: replies at once")
+	r = call(W, H, 3, "wait", { kind = "bogus" })
+	eq(r.ok, false, "a bad kind is refused at once")
+end)
+
+test("wait_cancel_drops_the_wait", function(W)
+	local H = boot(W)
+	send(W, 1, "wait", { kind = "mission_time", value = 100 })
+	frames(H, 1)
+	local r = call(W, H, 2, "wait_cancel", { seq = 1 })
+	eq(r.result.cancelled, true, "cancelled")
+	frames(H, 2)
+	eq(#H.timers, 0, "timer gone"); eq(reply(W, 1), nil, "a cancelled wait never replies")
+	eq(call(W, H, 3, "wait_cancel", { seq = 1 }).result.cancelled, false, "nothing left to cancel")
+end)
+
+test("advance_runs_for_its_seconds_then_pauses", function(W)
+	local H = boot(W)
+	send(W, 1, "advance", { seconds = 2 })
+	frames(H, 1)
+	W.mission_time = 11
+	frames(H, 1)
+	eq(reply(W, 1), nil, "still running")
+	W.mission_time = 12
+	frames(H, 1)
+	eq(W.posted[#W.posted], "GS_EVENT_PAUSE_GAME", "pause posted at the time")
+	eq(reply(W, 1), nil, "replies once the pause shows")
+	W.state = "GS_STATE_GAME_PAUSED"
+	frames(H, 1)
+	local r = reply(W, 1).result
+	eq(r.stopped_because, "time", "why"); eq(r.paused, true, "paused")
+	eq(r.ran_seconds, 2, "ran"); eq(r.frames, 2, "gameplay frames after the start")
+	eq(r.mission_time, 12, "time"); eq(r.player.name, "Alpha 1", "player")
+	eq(H.advancing, nil, "finished")
+end)
+
+test("advance_from_pause_resumes_first", function(W)
+	W.state = "GS_STATE_GAME_PAUSED"
+	local H = boot(W)
+	send(W, 1, "advance", { seconds = 1, pause_after = false })
+	frames(H, 1)
+	eq(W.posted[#W.posted], "GS_EVENT_PREVIOUS_STATE", "resume posted")
+	W.state = "GS_STATE_GAME_PLAY"
+	frames(H, 1)
+	W.mission_time = 11
+	frames(H, 1)
+	local r = reply(W, 1).result
+	eq(r.stopped_because, "time", "why"); eq(r.paused, false, "left running when asked")
+end)
+
+test("advance_gives_up_when_the_game_will_not_resume", function(W)
+	W.state = "GS_STATE_GAME_PAUSED"
+	local H = boot(W)
+	H.ADVANCE_RESUME_FRAMES = 3
+	send(W, 1, "advance", { seconds = 1 })
+	frames(H, 5)
+	eq(reply(W, 1).result.stopped_because, "could_not_resume", "bounded")
+end)
+
+test("advance_stops_on_an_interrupt_and_reports_what_happened", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	send(W, 1, "advance", { seconds = 60, interrupts = { "death:iota" }, pause_after = false })
+	frames(H, 1)
+	local leo = flyer("Leo", 3)
+	fire(W, "On Ship Death Started", { Ship = leo })
+	frames(H, 1)
+	eq(reply(W, 1), nil, "another ship's death does not stop it")
+	fire(W, "On Ship Death Started", { Ship = W.ships[2] })
+	frames(H, 1)
+	local r = reply(W, 1).result
+	eq(r.stopped_because, "interrupt", "why"); eq(r.interrupt.ship, "Iota", "which")
+	eq(r.event_counts.death, 2, "counts"); eq(#r.events, 2, "digest")
+	eq(r.cursor, H.evlog.next, "cursor for the next events read")
+	eq(H.watchers[next(H.watchers) or 0], nil, "watcher removed")
+end)
+
+test("advance_stops_when_the_hull_falls_below_the_floor", function(W)
+	local H = boot(W)
+	send(W, 1, "advance", { seconds = 60, interrupts = { "player_hull_below:40" },
+	                        pause_after = false })
+	frames(H, 2)
+	eq(reply(W, 1), nil, "hull 50%")
+	W.player.HitpointsLeft = 30
+	frames(H, 1)
+	local r = reply(W, 1).result
+	eq(r.interrupt.k, "player_hull_below", "kind"); eq(r.interrupt.hull_pct, 30, "hull")
+end)
+
+test("advance_stops_on_its_condition_and_on_player_death", function(W)
+	local H = boot(W)
+	send(W, 1, "advance", { ["until"] = { kind = "mission_time", value = 13 }, pause_after = false })
+	frames(H, 1)
+	W.mission_time = 13
+	frames(H, 1)
+	eq(reply(W, 1).result.stopped_because, "condition", "until")
+	send(W, 2, "advance", { seconds = 30, pause_after = false })
+	frames(H, 1)
+	W.player = stubs.ghost()
+	frames(H, 1)
+	local r = reply(W, 2).result
+	eq(r.stopped_because, "player_dead", "dead"); eq(r.player, nil, "no player ship")
+end)
+
+test("advance_refuses_what_it_cannot_do", function(W)
+	local H = boot(W)
+	has(call(W, H, 1, "advance", { seconds = 1, interrupts = { "bogus" } }).error,
+	    "unknown interrupt bogus")
+	has(call(W, H, 2, "advance", { seconds = 1, interrupts = { "player_hull_below:x" } }).error,
+	    "needs a percentage")
+	has(call(W, H, 3, "advance", {}).error, "give seconds, until, or both")
+	has(call(W, H, 4, "advance", { seconds = 0 }).error, "seconds must be")
+	has(call(W, H, 5, "advance", { ["until"] = { kind = "destroyed", value = "Nobody" } }).error,
+	    "no ship named Nobody")
+	send(W, 6, "advance", { seconds = 10 })
+	frames(H, 1)
+	has(call(W, H, 7, "advance", { seconds = 1 }).error, "already running")
+	W.state = "GS_STATE_MAIN_MENU"
+	W.in_mission = false
+	has(call(W, H, 8, "sitrep").error, "not in a mission")
+end)
+
+test("advance_cancel_ends_the_advance_with_a_reply", function(W)
+	local H = boot(W)
+	send(W, 1, "advance", { seconds = 30, pause_after = false })
+	frames(H, 1)
+	eq(call(W, H, 2, "advance_cancel", { seq = 9 }).result.cancelled, false, "wrong seq")
+	eq(call(W, H, 3, "advance_cancel", { seq = 1 }).result.cancelled, true, "cancelled")
+	eq(reply(W, 1).result.stopped_because, "cancelled", "the advance answers")
+	eq(H.advancing, nil, "free for the next")
+end)
+
+test("sitrep_lists_threats_incoming_and_the_player", function(W)
+	local me = flyer("Alpha 1", 1, { HitpointsLeft = 60, HitpointsMax = 120,
+		Shields = { CombinedMax = 200, CombinedLeft = 150 } })
+	local near = flyer("Mara 1", 2, { Team = stubs.team("Hostile"), Target = me,
+		Position = vec(0, 0, 300) })
+	local far = flyer("Mara 2", 3, { Team = stubs.team("Hostile"), Position = vec(0, 0, 9000) })
+	local mid = flyer("Mara 3", 4, { Team = stubs.team("Hostile"), Position = vec(-500, 0, 0) })
+	local friend = flyer("Alpha 2", 5, { Position = vec(0, 10, 0) })
+	rawset(me, "Target", near)
+	W.ships = { me, near, far, mid, friend }
+	W.player = me
+	W.weapons = { shot(near, "Weapon", "Javelin", { HomingObject = me, Position = vec(0, 0, 100),
+		Physics = stubs.handle({ Velocity = vec(0, 0, -50) }) }),
+		shot(near, "Weapon", "Javelin", { HomingObject = friend, Position = vec(0, 0, 50),
+		Physics = stubs.handle({ Velocity = vec(0, 0, -50) }) }) }
+	local H = boot(W, { hooks = ALL_HOOKS })
+	fire(W, "On Ship Death Started", { Ship = friend })
+	local r = call(W, H, 1, "sitrep").result
+	local p = r.player
+	eq(p.hull_pct, 50, "hull"); eq(p.shield_pct, 75, "shields"); eq(p.weapon_energy_pct, 80, "energy")
+	eq(p.afterburner_pct, 25, "afterburner"); eq(p.countermeasures, 12, "countermeasures")
+	eq(p.speed, 50, "speed"); eq(p.secondary_ammo[1].weapon, "Harpoon", "bank")
+	eq(p.target.name, "Mara 1", "target"); eq(p.target.range, 300, "target range")
+	eq(p.target.direction.forward, 1, "target ahead")
+	eq(#r.threats, 2, "hostiles in range only"); eq(r.threats_in_range, 2, "count")
+	eq(r.threats[1].name, "Mara 1", "nearest first"); eq(r.threats[1].targeting_me, true, "on me")
+	eq(r.threats[2].targeting_me, false, "not on me")
+	eq(#r.incoming, 1, "only weapons homing on me"); eq(r.incoming[1].eta, 2, "eta")
+	eq(r.goals[1].status, "incomplete", "goals")
+	eq(r.recent[#r.recent].ship, "Alpha 2", "recent deaths")
+	eq(#call(W, H, 2, "sitrep", { radius = 400 }).result.threats, 1, "radius")
+end)
+
+test("summary_has_the_sim_result_shape", function(W)
+	local H = boot(W, { seed = 99 })
+	frames(H, 2)
+	local r = call(W, H, 1, "summary").result
+	eq(r.schema, 1, "schema"); eq(r.seed, 99, "seed"); eq(r.termination, "running", "running")
+	eq(r.goals[1].type, "primary", "goal type"); eq(r.goals[1].status, "incomplete", "goal status")
+	eq(r.simulated_seconds, 10, "mission time"); eq(r.gameplay_frames, 3, "frames")
+	eq(r.trace_checkpoints, 1, "trace")
+	W.in_mission = false
+	W.state = "GS_STATE_MAIN_MENU"
+	eq(call(W, H, 2, "summary").result.termination, "not_in_mission", "outside a mission")
+end)
+
+test("heartbeat_counts_gameplay_frames", function(W)
+	local H = boot(W)
+	H.HEARTBEAT_EVERY = 1
+	frames(H, 3)
+	frames(H, 2, true)
+	eq(heartbeat(W).gameplay_frames, 3, "popup frames are not gameplay frames")
+end)
+
+
 -- ---- runner -----------------------------------------------------------------------------------
 
 if arg[2] == "--list" then

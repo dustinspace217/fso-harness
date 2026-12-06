@@ -1,0 +1,358 @@
+"""Observation verbs, reply stamps, held commands, replay alignment and trace comparison
+(2026-12-05).
+
+What these pin: a held command carries its hold and gets a longer timeout; every journal entry
+records when it ran; replay holds gameplay actions until their recorded mission time (a keyboard
+action behind a held sync); wait_for waits in the bridge when the bridge has `wait` and cancels
+it on a timeout; advance and the read verbs check their arguments before the bridge sees them;
+diverge finds the first second two traces differ.
+"""
+import json
+
+import pytest
+
+from fsoctl import channel, game, launcher, observe, paths, record, session
+from fsoctl.errors import EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
+from tests.fake_bridge import FakeBridge
+
+GP = "GS_STATE_GAME_PLAY"
+
+
+def _s(**kw):
+    base = dict(kind="game", binary="/bin/true", fs2path="/tmp", mods=["MVPS"], mission="m.fs2",
+                renderer="opengl", width=800, height=600,
+                switches={"skip_movies": True, "pilot_mode": "create", "pilot_name": "P",
+                          "seed": 5, "observe": 1},
+                allow_eval=False, extra_args=[])
+    base.update(kw)
+    return session.new_session(**base)
+
+
+def _channel_file(sess, name: str, text: str) -> None:
+    """Write a file into the session's bridge channel folder, as the bridge would."""
+    d = session.prefs_dir(sess) / paths.CHANNEL_REL
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(text, encoding="utf-8")
+
+
+def _heartbeat(sess, **hb) -> None:
+    _channel_file(sess, "ready.json", json.dumps(hb))
+
+
+# ---- channel: holds and stamps ----------------------------------------------------------------
+
+def test_holding_puts_the_hold_on_the_envelope_and_grows_the_timeout(tmp_runtime, monkeypatch):
+    s = _s()
+    ch = channel.Channel(s)
+    budgets = []
+    real = ch._exchange
+    monkeypatch.setattr(ch, "_exchange", lambda seq, cmd, args, timeout, alive:
+                        budgets.append(timeout) or real(seq, cmd, args, timeout, alive))
+    with FakeBridge(ch.dir) as fb:
+        with channel.holding({"t": 12.5, "epoch": 0}, 40):
+            ch.send("sexp", {"expr": "( true )"}, timeout=5)
+        ch.send("sexp", {"expr": "( true )"}, timeout=5)
+    assert fb.envelopes[0]["hold"] == {"t": 12.5, "epoch": 0}
+    assert "hold" not in fb.envelopes[1]                   # the hold ends with the block
+    assert budgets == [45, 5]
+
+
+def test_the_reply_stamp_goes_into_the_journal(tmp_runtime):
+    s = _s()
+    ch = channel.Channel(s)
+    with FakeBridge(ch.dir, state=GP):
+        ch.send("sexp", {"expr": "( true )"})
+        ch.send("events", {})                              # a read: never journaled
+    entries = record.load(s.id)
+    assert [e["kind"] for e in entries] == ["sexp"]
+    assert entries[0]["at"]["state"] == GP and isinstance(entries[0]["at"]["frame"], int)
+    assert ch.last_at["state"] == GP
+
+
+def test_input_actions_carry_an_approximate_stamp(tmp_runtime):
+    s = _s()
+    _heartbeat(s, state=GP, gameplay_frames=40, mission_time=3.5)
+    record.append(s, "keys", {"keys": ["Return"]})
+    assert record.load(s.id)[0]["at"] == {"frame": 40, "t": 3.5, "state": GP, "approx": True}
+    _heartbeat(s, state=GP, frame=3)                       # an older bridge: no gameplay count
+    record.append(s, "keys", {"keys": ["Return"]})
+    assert "at" not in record.load(s.id)[1]
+
+
+# ---- replay alignment -------------------------------------------------------------------------
+
+def test_hold_for_each_alignment(tmp_runtime):
+    s = _s()
+    _heartbeat(s, state=GP, gameplay_frames=100, mission_time=10.0)
+    ent = {"at": {"frame": 160, "t": 14.0, "state": GP, "epoch": 1}}
+    assert record._hold_for(s, ent, "wall") is None
+    assert record._hold_for(s, ent, "time") == ({"t": 14.0, "epoch": 1}, 4 * 10 + 30)
+    assert record._hold_for(s, ent, "frame") == ({"frame": 160, "epoch": 1}, 60 / 5 + 30)
+    # Taken outside normal gameplay, or never stamped: no hold (the bridge holds on gameplay only).
+    assert record._hold_for(s, {"at": {**ent["at"], "state": "GS_STATE_MAIN_MENU"}}, "time") is None
+    assert record._hold_for(s, {"t": 1.0}, "time") is None
+    # Already past the stamp: no wait beyond the slack.
+    assert record._hold_for(s, {"at": {"t": 5.0, "state": GP}}, "time") == ({"t": 5.0}, 30)
+
+
+def test_replay_holds_gameplay_actions_and_syncs_before_input(tmp_runtime, monkeypatch):
+    src, new = _s(), _s()
+    for kind, args, at in [
+            ("click", {"x": 1, "y": 2}, None),
+            ("sexp", {"expr": "( true )"}, {"frame": 30, "t": 12.0, "state": GP, "epoch": 0}),
+            ("keys", {"keys": ["a"]}, {"frame": 40, "t": 13.0, "state": GP, "approx": True})]:
+        record.write(src, record.entry(src, kind, args), "ok", at=at)
+    monkeypatch.setattr(launcher, "launch", lambda req: {"id": new.id})
+    monkeypatch.setattr(record, "_wait_state", lambda sess, want: None)
+    issued = []
+
+    def held():
+        h = channel._HOLD.get()
+        return h and h[0]
+
+    monkeypatch.setattr(record, "_issue", lambda sid, kind, args: issued.append((kind, held())))
+    monkeypatch.setattr(game, "call", lambda sid, cmd, args=None, timeout=10:
+                        issued.append((cmd, held())))
+    r = record.replay(src.id, speed=1000)
+    assert (r["held"], r["align"], r["replayed"]) == (2, "time", 3)
+    assert issued == [("click", None), ("sexp", {"t": 12.0, "epoch": 0}),
+                      ("sync", {"t": 13.0}), ("keys", None)]
+    issued.clear()
+    assert record.replay(src.id, speed=1000, align="wall")["held"] == 0
+    assert all(h is None for _, h in issued)
+
+
+def test_replay_refuses_an_unknown_alignment():
+    with pytest.raises(HarnessError) as e:
+        record.check_align("beat")
+    assert e.value.code == EXIT_USAGE
+
+
+# ---- wait_for in the bridge -------------------------------------------------------------------
+
+@pytest.fixture
+def obs(tmp_runtime, monkeypatch):
+    """A running game session whose bridge calls are recorded and answered from `answers`
+    (an exception in the list is raised instead)."""
+    s = _s()
+    monkeypatch.setattr(game.launcher, "require_running", lambda sid: s)
+    monkeypatch.setattr(game.launcher, "alive", lambda sess: True)
+    sent, answers, reaped = [], [], []
+
+    def fake_call(sid, cmd, args=None, timeout=None):
+        sent.append((cmd, args, timeout))
+        a = answers.pop(0) if answers else {}
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    monkeypatch.setattr(game, "call", fake_call)
+    monkeypatch.setattr(channel.Channel, "reap_reply",
+                        lambda self, seq, within=2.0: reaped.append(seq) or True)
+    return s, sent, answers, reaped
+
+
+def _timeout(fate="taken_unknown"):
+    return HarnessError(EXIT_TIMEOUT, "no reply", "h", details={"seq": 9, "fate": fate})
+
+
+def test_wait_for_waits_in_the_bridge(obs):
+    s, sent, answers, _ = obs
+    answers.append({"met": True, "detail": 12.0, "frame": 40, "t": 12.0})
+    r = game.wait_for(s.id, "mission_time", 12.0, timeout=20)
+    assert (r["met"], r["frame"], r["mission_time"]) == (True, 40, 12.0)
+    assert sent == [("wait", {"kind": "mission_time", "value": 12.0}, 20)]
+
+
+@pytest.mark.parametrize("first", [
+    HarnessError(EXIT_REFUSED, "unknown command wait", "see `fsoctl --help`"),
+    {"echo": {}}])                                         # a reply without "met"
+def test_wait_for_polls_when_the_bridge_has_no_wait(obs, first):
+    s, sent, answers, _ = obs
+    answers += [first, {"met": True, "detail": "x"}]
+    assert game.wait_for(s.id, "state", GP, timeout=5)["detail"] == "x"
+    assert [c for c, _, _ in sent] == ["wait", "check"]
+
+
+def test_wait_for_polls_for_a_session_without_the_commands(obs, monkeypatch):
+    s, sent, answers, _ = obs
+    s.switches = {}
+    answers.append({"met": True, "detail": "x"})
+    game.wait_for(s.id, "state", GP, timeout=5)
+    assert [c for c, _, _ in sent] == ["check"]
+
+
+def test_a_timed_out_wait_is_cancelled_and_reaped(obs):
+    s, sent, answers, reaped = obs
+    answers += [_timeout(), {"cancelled": True, "last": 11.5}]
+    with pytest.raises(HarnessError) as e:
+        game.wait_for(s.id, "mission_time", 99.0, timeout=3)
+    assert e.value.code == EXIT_TIMEOUT
+    assert "not met in 3s" in e.value.message and "11.5" in e.value.message
+    assert sent[1] == ("wait_cancel", {"seq": 9}, 5) and reaped == [9]
+
+
+def test_a_withdrawn_wait_needs_no_cancel(obs):
+    s, sent, answers, reaped = obs
+    answers.append(_timeout("withdrawn"))
+    with pytest.raises(HarnessError):
+        game.wait_for(s.id, "mission_time", 99.0, timeout=3)
+    assert [c for c, _, _ in sent] == ["wait"] and reaped == []
+
+
+# ---- observe verbs ----------------------------------------------------------------------------
+
+def test_verbs_refuse_a_session_without_the_commands(obs):
+    s, sent, _, _ = obs
+    s.switches = {}
+    for verb in (lambda: observe.events(s.id), lambda: observe.sitrep(s.id),
+                 lambda: observe.summary(s.id), lambda: observe.damage(s.id),
+                 lambda: observe.advance(s.id, observe.Advance(seconds=1))):
+        with pytest.raises(HarnessError) as e:
+            verb()
+        assert e.value.code == EXIT_REFUSED and "launch it again" in e.value.hint
+    assert sent == []
+
+
+def test_read_verbs_pass_their_arguments(obs):
+    s, sent, _, _ = obs
+    observe.events(s.id, since=12, limit=5, kinds=["death"])
+    observe.damage(s.id, target="Alpha 1", limit=3)
+    observe.sitrep(s.id, radius=900, limit=2)
+    assert [(c, a) for c, a, _ in sent] == [
+        ("events", {"since": 12, "limit": 5, "kinds": ["death"]}),
+        ("damage", {"limit": 3, "target": "Alpha 1"}),
+        ("sitrep", {"radius": 900, "limit": 2})]
+
+
+@pytest.mark.parametrize("call", [lambda sid: observe.events(sid, since=-1),
+                                  lambda sid: observe.events(sid, limit=0),
+                                  lambda sid: observe.damage(sid, limit=501),
+                                  lambda sid: observe.sitrep(sid, radius=0)])
+def test_read_verbs_refuse_bad_ranges(obs, call):
+    s, sent, _, _ = obs
+    with pytest.raises(HarnessError) as e:
+        call(s.id)
+    assert e.value.code == EXIT_USAGE and sent == []
+
+
+def test_advance_sends_its_request_with_a_matching_timeout(obs):
+    s, sent, _, _ = obs
+    observe.advance(s.id, observe.Advance(seconds=5, interrupts=["death:Alpha 2", "player_hit"],
+                                          pause_after=False))
+    assert sent[-1] == ("advance", {"pause_after": False, "seconds": 5,
+                                    "interrupts": ["death:Alpha 2", "player_hit"]}, 80)
+    observe.advance(s.id, observe.Advance(until_kind="mission_time", until_value="30"))
+    assert sent[-1] == ("advance", {"pause_after": True, "interrupts": [],
+                                    "until": {"kind": "mission_time", "value": 30.0}}, 600)
+
+
+@pytest.mark.parametrize("req, code", [
+    (observe.Advance(), EXIT_USAGE),
+    (observe.Advance(seconds=0), EXIT_USAGE),
+    (observe.Advance(seconds=3601), EXIT_USAGE),
+    (observe.Advance(seconds=1, interrupts=["bogus"]), EXIT_USAGE),
+    (observe.Advance(seconds=1, interrupts=["death:"]), EXIT_USAGE),
+    (observe.Advance(seconds=1, interrupts=["player_hull_below:x"]), EXIT_USAGE),
+    (observe.Advance(until_kind="log", until_value="x"), EXIT_USAGE),
+    (observe.Advance(until_kind="nope", until_value="x"), EXIT_USAGE),
+    (observe.Advance(until_kind="mission_time", until_value="soon"), EXIT_USAGE),
+    (observe.Advance(until_kind="destroyed", until_value='Alpha" 1'), EXIT_REFUSED)])
+def test_advance_refuses_bad_requests_before_the_bridge(obs, req, code):
+    s, sent, _, _ = obs
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, req)
+    assert e.value.code == code and sent == []
+
+
+def test_advance_is_refused_in_multiplayer(obs):
+    s, sent, _, _ = obs
+    s.role = "host"
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1))
+    assert e.value.code == EXIT_REFUSED and sent == []
+
+
+def test_a_timed_out_advance_is_cancelled_and_reaped(obs):
+    s, sent, answers, reaped = obs
+    answers += [_timeout(), {"cancelled": True}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert e.value.code == EXIT_TIMEOUT and "cancelled" in e.value.message
+    assert sent[1] == ("advance_cancel", {"seq": 9}, 5) and reaped == [9]
+
+
+# ---- diverge ----------------------------------------------------------------------------------
+
+def _cp(k, h, ships, epoch=0, mission="m.fs2"):
+    return {"k": k, "t": float(k), "f": k * 60, "epoch": epoch, "mission": mission, "n": len(ships),
+            "h": h, "ships": ships}
+
+
+def _trace(sess, chunks):
+    for i, cps in enumerate(chunks):
+        _channel_file(sess, f"trace-{i:04d}.txt",
+                      "".join(json.dumps(c) + "\n" for c in cps))
+
+
+def test_read_trace_reads_chunks_in_order_and_skips_junk(tmp_runtime):
+    s = _s()
+    _trace(s, [[_cp(1, "a", {})], [_cp(2, "b", {})]])
+    _channel_file(s, "trace-0001.txt", json.dumps(_cp(2, "b", {})) + "\nnot json\n{\"k\": \"x\"}\n")
+    _channel_file(s, "trace-0003.txt", json.dumps(_cp(9, "z", {})) + "\n")   # after a gap
+    assert [c["k"] for c in observe.read_trace(s.id)] == [1, 2]
+
+
+def test_first_divergence_names_the_second_and_the_ships():
+    a = [_cp(1, "x", {"A": "1", "B": "1"}), _cp(2, "y", {"A": "1", "B": "2"}),
+         _cp(3, "z", {"A": "1", "C": "1"})]
+    b = [_cp(1, "x", {"A": "1", "B": "1"}), _cp(2, "q", {"A": "1", "B": "3"}),
+         _cp(3, "w", {"A": "1", "D": "1"})]
+    r = observe.first_divergence(a, b)
+    assert r["diverged"] is True and r["same_until"] == {"epoch": 0, "second": 1}
+    assert r["first"]["second"] == 2 and r["first"]["ships_differ"] == ["B"]
+    assert r["checkpoints"] == {"a": 3, "b": 3, "common": 3}
+    assert observe.first_divergence(a, a)["diverged"] is False
+    assert observe.first_divergence(a, [])["diverged"] is None      # nothing to compare
+
+
+def test_first_divergence_aligns_by_run_and_second():
+    a = [_cp(1, "x", {}, epoch=0), _cp(1, "y", {"A": "1"}, epoch=1)]
+    b = [_cp(1, "x", {}, epoch=0), _cp(1, "y", {"A": "1"}, epoch=1)]
+    assert observe.first_divergence(a, b)["diverged"] is False
+    c = [_cp(1, "x", {}, epoch=0), _cp(1, "y2", {"A": "1", "B": "1"}, epoch=1)]
+    first = observe.first_divergence(a, c)["first"]
+    assert (first["epoch"], first["only_in_b"]) == (1, ["B"])
+    d = [_cp(1, "x", {}, epoch=0, mission="other.fs2")]
+    assert observe.first_divergence(a, d)["first"]["goals_or_mission_differ"] is True
+
+
+def test_diverge_reads_both_sessions_and_warns_on_seeds(tmp_runtime):
+    a, b = _s(), _s()
+    _trace(a, [[_cp(1, "x", {"A": "1"})]])
+    _trace(b, [[_cp(1, "x", {"A": "1"})]])
+    r = observe.diverge(a.id, b.id)
+    assert r["diverged"] is False and r["seeds"] == {"a": 5, "b": 5} and "warning" not in r
+    c = _s(switches={"seed": 6, "observe": 1})
+    _trace(c, [[_cp(1, "x", {"A": "1"})]])
+    assert "different seeds" in observe.diverge(a.id, c.id)["warning"]
+
+
+@pytest.mark.symlinks
+def test_a_linked_trace_file_is_refused(tmp_runtime, tmp_path):
+    s = _s()
+    _channel_file(s, "placeholder", "")
+    victim = tmp_path / "victim"
+    victim.write_text("{}\n", encoding="utf-8")
+    (session.prefs_dir(s) / paths.CHANNEL_REL / "trace-0000.txt").symlink_to(victim)
+    with pytest.raises(HarnessError) as e:
+        observe.read_trace(s.id)
+    assert e.value.code == EXIT_REFUSED
+
+
+def test_compare_gets_the_trace_or_an_error_never_a_raise(tmp_runtime):
+    r = observe.trace_diff_or_error("s00000000", "s11111111")
+    assert "no session" in r["error"]
+    with pytest.raises(HarnessError) as e:
+        observe.diverge("s00000000", "s11111111")
+    assert e.value.code == EXIT_NOT_FOUND

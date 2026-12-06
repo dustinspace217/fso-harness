@@ -222,6 +222,9 @@ def test_renderer_compare_warns_when_the_displays_differ(tmp_runtime, monkeypatc
     r = compare.renderer_compare("/a", {"mods": "M"}, steps)
     assert r["warnings"] == ["the runs used different displays (opengl: xvfb, vulkan: weston); "
                              "give both the same --display"]
-    assert calls == [("/a", {"mods": "M"}, steps, "opengl"), ("/a", {"mods": "M"}, steps, "vulkan")]
+    # Both runs share one seed (compare.shared_seed), so the seed is not the difference.
+    seed = calls[0][1]["seed"]
+    assert calls == [("/a", {"mods": "M", "seed": seed}, steps, "opengl"),
+                     ("/a", {"mods": "M", "seed": seed}, steps, "vulkan")]
     assert (r["opengl"], r["vulkan"], r["renderers"]) == ("sa000000", sb.id, ["opengl", "opengl"])
     assert r["displays"] == ["xvfb", "weston"] and set(r["snapshots"]) == {"t"}

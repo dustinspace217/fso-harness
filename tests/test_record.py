@@ -80,7 +80,9 @@ def test_launch_request_rebuilt_from_session(tmp_runtime):
     s = _s()
     req = record.launch_request_for(s)
     assert (req.mission, req.mods, req.width) == ("m.fs2", ["MVPS"], 800)
-    assert req.extra_args == ["-seed", "7"]
+    # A record from before --seed carried the seed as an extra argument; replay moves it to the
+    # seed field, which launch now requires.
+    assert req.extra_args == [] and req.seed == 7
     assert req.skip_movies and req.pilot_mode == "create" and req.pilot_name == "P"
 
 

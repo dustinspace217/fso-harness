@@ -5,10 +5,12 @@ block the game frame. The bridge polls with the engine's cf API each frame (On F
 Frame), so commands also work while a popup is up. Sequence numbers come from session.next_seq
 (flock), so concurrent callers never share a reply file.
 """
+import contextlib
+import contextvars
 import errno
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from . import paths, platform, record, session
@@ -28,6 +30,25 @@ REL = paths.CHANNEL_REL
 # for deep nesting (probed 2026-11-13 on Python 3.14: 100,000 "[" raised RecursionError, which is
 # not a ValueError; QA CR2-1/AT2-3). Every parse of engine-written JSON catches both.
 BAD_JSON = (ValueError, RecursionError)
+# A hold for the commands sent inside `holding()` (replay): {"t": T, "epoch": E} or
+# {"frame": N, "epoch": E}, plus the extra seconds their reply may take. The bridge leaves a held
+# command unclaimed until that gameplay frame or mission time (fsoharness.lua H.held), so a
+# caller that gives up can still withdraw it and know it never ran. A context variable, not an
+# argument, so every verb a replay re-issues (game.sexp, game.lua, game.call) carries the hold
+# without each growing a parameter only replay uses.
+_HOLD: contextvars.ContextVar[tuple[dict, float] | None] = contextvars.ContextVar(
+    "fsoctl_hold", default=None)
+
+
+@contextlib.contextmanager
+def holding(hold: dict, extra_sec: float) -> Iterator[None]:
+    """Hold every command sent inside the block until `hold` (see _HOLD); their timeouts grow by
+    `extra_sec`, the most the hold itself may take."""
+    token = _HOLD.set((hold, extra_sec))
+    try:
+        yield
+    finally:
+        _HOLD.reset(token)
 
 
 class Channel:
@@ -37,6 +58,9 @@ class Channel:
         self.sess = sess
         self.dir = paths.channel_dir(session.prefs_dir(sess))   # for display and tests only
         self.base = session.prefs_dir(sess)   # safefs walks from here (prefs-relative paths)
+        # The last reply's `at`: when the bridge took that command (gameplay frame, mission
+        # time, state, run epoch), or None from a bridge older than the stamp.
+        self.last_at: dict | None = None
 
     def heartbeat(self) -> dict | None:
         """Return the bridge's latest ready.json plus `age_sec`, or None if absent or mid-write.
@@ -131,6 +155,10 @@ class Channel:
         seq = session.next_seq(self.sess)
         journal = (None if cmd in record.UNJOURNALED
                    else record.entry(self.sess, cmd, args or {}, seq=seq))
+        held = _HOLD.get()
+        if held is not None:
+            timeout += held[1]
+        self.last_at = None
         try:
             result = self._exchange(seq, cmd, args or {}, timeout, alive)
         except HarnessError as e:
@@ -138,7 +166,7 @@ class Channel:
                 record.write(self.sess, journal, record.outcome_of(e))
             raise
         if journal is not None:
-            record.write(self.sess, journal, "ok")
+            record.write(self.sess, journal, "ok", at=self.last_at)
         return result
 
     def _exchange(self, seq: int, cmd: str, args: dict, timeout: float,
@@ -155,8 +183,11 @@ class Channel:
         """The body of _exchange; file errors propagate as OSError."""
         cmd_rel = f"{REL}/cmd-{seq:06d}.json"
         res_rel = f"{REL}/res-{seq:06d}.json"
-        safefs.write_atomic(self.base, cmd_rel,
-                            json.dumps({"seq": seq, "cmd": cmd, "args": args}).encode())
+        envelope: dict[str, Any] = {"seq": seq, "cmd": cmd, "args": args}
+        held = _HOLD.get()
+        if held is not None:
+            envelope["hold"] = held[0]
+        safefs.write_atomic(self.base, cmd_rel, json.dumps(envelope).encode())
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
@@ -181,6 +212,8 @@ class Channel:
                 if not isinstance(body, dict):
                     raise HarnessError(EXIT_BRIDGE, f"unreadable reply to {cmd}",
                                        "the bridge wrote a reply that is not a JSON object")
+                at = body.get("at")
+                self.last_at = at if isinstance(at, dict) else None
                 if body.get("ok"):
                     return body.get("result")
                 # Contract C2: "script_error" is a Lua error (the harness or the user's script

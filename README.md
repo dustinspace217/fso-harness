@@ -275,8 +275,9 @@ reports them.
 | **Startup stages** (launch flags, each independent) | `--skip-movies`, `--pilot chooser\|existing:NAME\|create:NAME`, `--dismiss-popups`, `--mission` (skips the main hall), `--skip-command-briefing`, `--skip-briefing` |
 | **Look** | `screenshot` (crop/scale), `log` (tail, grep, problems: warnings/errors/asserts/Lua errors), `state` (game state, mission time, player, ships with position/forward vector/hull/shields/target, goals, events) |
 | **Act** | `sexp` (eval / number / run), `pilot` (axes and fire for N mission seconds), `autopilot on\|off`, `time` (compression %, pause, resume), `keys`, `click`, `drag`, `scroll`, `answer_popup`, `lua` and `post_event` (only with `--allow-eval`, audited) |
-| **Wait** | `wait_for` state / mission_time / event_true / event_false / goal / destroyed / departed / log regex (always bounded) |
-| **Record** | `journal`, `replay` (same commands, not guaranteed same results) |
+| **Wait** | `wait_for` state / mission_time / event_true / event_false / goal / destroyed / departed / log regex (always bounded); `advance` (run N mission seconds or until a condition or interrupt, then pause) |
+| **Observe** | `events` (deaths with killer and weapon, damage, messages, goals, arrivals... from a cursor), `sitrep` (hull, threats, incoming missiles), `damage` (who hurt whom), `summary` (the run's outcome), `trace_status` |
+| **Record** | `journal`, `replay` (same seed; each gameplay action held until its recorded mission time), `diverge` (the first second two runs' states differ); every `launch` takes or picks a `--seed` and reports its `repeatability` |
 | **Make** | `build` (cmake --build in a scope, parsed compiler errors), `scratch_mod create\|list\|remove`, `vp list\|extract` |
 | **qtFRED** | `fred_open` (opens a copy of the mission), `fred_save`, `fred_camera`, `fred_select`, `fred_selection`, `fred_check` (pre-save error check, read by OCR) |
 | **Analyse** | `validate`, `crash_report`, `api_docs` (this build's sexp + Lua reference), `model_info` (-pofspew), `frame_stats` (engine profiler), `compare` (two builds), `renderer_compare` (OpenGL vs Vulkan) |
@@ -483,8 +484,11 @@ real match is reachable from the LAN like the stock game, but no LAN peer is set
 
 ## Limits (honest list)
 
-- **No exact replay.** FSO has no fixed timestep and seeds some randomness from the OS; `replay`
-  and `compare` repeat commands, and two runs drift slightly.
+- **No exact replay.** Every launch passes a `-seed` (and `replay`/`compare` reuse it), and
+  `replay` holds each action until its recorded mission time, but FSO takes frame times from the
+  wall clock and draws some numbers outside the seeded stream (FSO PR #7893 covers more of them),
+  so two runs still drift apart; `diverge` says from which second. Exact replay needs engine
+  work: docs/issues/harness-engine-blocked.md lists it.
 - **Release builds hide a lot.** `Warning()` is compiled out and there is no `fs2_open.log`; use a
   debug build for `validate` and `crash_report`.
 - **qtFRED's error check is read by OCR.** The result includes the screenshot; check names there.

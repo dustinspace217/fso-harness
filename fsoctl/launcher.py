@@ -19,14 +19,16 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import (bridge_install, channel, display, match, paths, platform, renderer, sandbox,
-               session, sound, xwin)
+from . import (bridge_install, channel, display, features, match, paths, platform, renderer,
+               sandbox, session, sound, xwin)
 from .cli import register
 from .errors import (EXIT_ENGINE, EXIT_LAUNCH, EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_TIMEOUT,
                      EXIT_USAGE, HarnessError)
 from .platform import procs, safefs, scope
 
 DEFAULT_MAX_SESSIONS = 3
+SEED_MAX = 2_147_483_647    # the engine reads -seed as an int (cmdline.cpp, AT_INT) and needs > 0
+OBSERVE_LEVEL = 1           # switches["observe"]: which observation commands the bridge has
 STALE_SEC = 5.0         # contract C3: a heartbeat older than this is stale
 _LOCK_WAIT = 60.0       # seconds to wait for launch.lock (held for one install + scope start)
 _STARTING_GRACE = 120.0  # cleanup leaves a "starting" record alone this long (see _removable)
@@ -96,6 +98,10 @@ class LaunchRequest:
     network: str | None = None           # one of NETWORKS; None = not given (resolve_network)
     sound: bool = False                  # play audio into the session's own sink (sound.py)
     visible: bool = False                # Windows: run on the user's desktop, not a hidden one
+    # The engine's -seed. None picks a random one for this run (recorded, so replay and compare
+    # can reuse it); 0 passes no -seed (the engine seeds from the clock). Ignored by multiplayer
+    # sessions and qtFRED: the engine seeds a netgame from the netgame itself.
+    seed: int | None = None
 
     @property
     def pilot_multi(self) -> bool:
@@ -155,6 +161,8 @@ def build_argv(sess: session.Session) -> list[str]:
         argv += ["-pilot", sw.get("pilot_name", "HarnessPilot")]
     if sess.role is None and sess.mission:
         argv += ["-start_mission", sess.mission]
+    if sess.role is None and sw.get("seed"):
+        argv += ["-seed", str(sw["seed"])]
     if sess.role is not None:
         argv += _multi_argv(sess)
     elif sess.network == "real" and sess.port:
@@ -676,6 +684,11 @@ def _check_extra_args(req: LaunchRequest) -> None:
     in_shadow = req.cwd is not None and _inside(req.cwd, paths.runtime_root() / "shadows")
     for arg in req.extra_args:
         flag = arg.lower()
+        if flag == "-seed":
+            # The seed is recorded in the session so replay and compare reuse it; one passed
+            # here would run while the record named another (or none).
+            raise HarnessError(EXIT_USAGE, "pass the seed with --seed, not as an extra argument",
+                               "--seed N (1..2147483647), or --seed 0 for no seed")
         if flag.startswith(_HARNESS_ONLY_ARGS):
             raise HarnessError(EXIT_USAGE, f"extra engine argument {arg} is not allowed",
                                "the harness sets -mod, -start_mission and -pilot itself (use "
@@ -1015,6 +1028,11 @@ def _validate(req: LaunchRequest) -> None:
         # Every session runs under a hard runtime cap; 0 was never "unlimited" (QA XFK-2).
         raise HarnessError(EXIT_USAGE, f"runtime {req.runtime_sec!r} is not a positive number of "
                            "seconds", "pass --runtime N with N >= 1 (default 1800)")
+    if req.seed is not None and (isinstance(req.seed, bool) or not isinstance(req.seed, int)
+                                 or not 0 <= req.seed <= SEED_MAX):
+        raise HarnessError(EXIT_USAGE, f"seed {req.seed!r} is not 0..{SEED_MAX}",
+                           "--seed N picks the engine's -seed; 0 passes none; leave it out for "
+                           "a random one")
     if any(c in req.pilot_name for c in "*?["):
         # The name selects the pilot's files by prefix; a glob character would widen that
         # selection to other files of the folder (QA SA-3, Phase B refinement b).
@@ -1075,6 +1093,39 @@ def _live_gpu_sessions() -> int:
                and (s.display_server == display.WESTON or s.renderer == "vulkan"))
 
 
+def resolve_seed(req: LaunchRequest) -> int | None:
+    """Return the -seed this launch passes, or None for none.
+
+    None in the request picks a random seed, so every run is reproducible from its record by
+    default (replay and compare read it back) while two launches still differ. 0 means no seed.
+    Multiplayer and qtFRED get none: the engine seeds a netgame from the netgame (freespace.cpp
+    game_level_init) and qtFRED runs no mission.
+    """
+    if req.kind != "game" or req.role is not None or req.seed == 0:
+        return None
+    if req.seed is None:
+        return secrets.randbelow(SEED_MAX) + 1
+    return req.seed
+
+
+def _repeat_switches(req: LaunchRequest) -> dict:
+    """The switches that carry the seed and the build's optional hooks to the bridge.
+
+    "hooks" lists the hooks this build has (features.of); the bridge subscribes only to those,
+    because engine.addHook with a name the build lacks ends a -noninteractive session.
+    """
+    if req.kind != "game":
+        return {"seed": None, "hooks": [], "poll_events": False, "observe": 0}
+    return {"seed": resolve_seed(req), "hooks": features.of(req.binary)["hooks"],
+            # The bridge compares mission event states once per mission second for the event
+            # log (two sexp evaluations per event, at most 100 events).
+            "poll_events": True,
+            # The bridge this launch installs has the observation commands (wait, advance,
+            # events, sitrep, trace...). Python reads it from the session record to choose the
+            # bridge-side wait over polling; a session from an older fsoctl has no such key.
+            "observe": OBSERVE_LEVEL}
+
+
 def _prepare(req: LaunchRequest,
              memory_max: str | None = None) -> tuple[session.Session, bool]:
     """Validate, install the bridge, create the session, hand it its switches, copy a pilot.
@@ -1096,7 +1147,8 @@ def _prepare(req: LaunchRequest,
                                fs2path=str(fs2), mods=req.mods, mission=req.mission,
                                renderer=req.renderer, width=req.width, height=req.height,
                                display_server=server, display_note=note,
-                               switches={k: getattr(req, k) for k in _SWITCH_NAMES},
+                               switches={**{k: getattr(req, k) for k in _SWITCH_NAMES},
+                                         **_repeat_switches(req)},
                                allow_eval=req.allow_eval, extra_args=req.extra_args,
                                cwd=req.cwd, runtime_sec=req.runtime_sec, memory_max=memory_max,
                                match=req.match, role=req.role,
@@ -1525,13 +1577,22 @@ def launch(req: LaunchRequest) -> dict:
         # session explains itself.
         warnings.append(sess.display_note)
     return {"id": sess.id, "display": sess.display, "display_server": sess.display_server,
-            "gl_renderer": sess.gl_renderer,
+            "gl_renderer": sess.gl_renderer, "seed": sess.switches.get("seed"),
+            "repeatability": _repeatability(sess),
             **found, "state": hb.get("state"),
             "bridge_refreshed": refreshed, "errors": hb.get("errors"),
             "last_error": hb.get("last_error"), "switches": hb.get("switches"),
             "warnings": warnings, "sound": routing, "match": sess.match,
             "role": sess.role, "port": sess.port, "web_panel": panel,
             "holder_pid": match.load(sess.match).holder_pid if sess.match else None}
+
+
+def _repeatability(sess: session.Session) -> dict | None:
+    """How far this session's results can repeat (features.repeatability); None for qtFRED."""
+    if sess.kind != "game":
+        return None
+    return features.repeatability(sess.switches.get("seed"), sess.extra_args,
+                                  features.of(sess.binary), multiplayer=sess.role is not None)
 
 
 def run_to_exit(req: LaunchRequest, timeout: float) -> session.Session:
@@ -2237,6 +2298,9 @@ def _configure_launch(p: argparse.ArgumentParser) -> None:
     p.add_argument("--visible", action="store_true",
                    help="Windows: run on your desktop instead of a hidden one (the window "
                         "appears and can take focus)")
+    p.add_argument("--seed", type=int, default=None,
+                   help="the engine's -seed (1..2147483647); 0 = none; default: a random one, "
+                        "recorded so replay and compare reuse it")
     p.add_argument("extra", nargs="*", help="extra engine arguments, after --")
 
 
@@ -2260,7 +2324,8 @@ def _cli_launch(args: argparse.Namespace) -> dict:
         kind=kind, runtime_sec=args.runtime,
         ready_timeout=args.ready_timeout, match=args.match, role=args.role, port=args.port,
         connect=args.connect, game_name=args.game_name, closed=args.closed,
-        network=args.network, sound=args.sound, visible=args.visible, display=args.display)
+        network=args.network, sound=args.sound, visible=args.visible, display=args.display,
+        seed=args.seed)
     return launch(req)
 
 

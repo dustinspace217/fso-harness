@@ -13,10 +13,11 @@ import json
 import math
 import os
 import re
+import secrets
 import subprocess
 from pathlib import Path
 
-from . import launcher, platform, scenario, session
+from . import launcher, observe, platform, scenario, session
 from .cli import register
 from .errors import EXIT_LAUNCH, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
@@ -150,6 +151,18 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
             "snapshots": snaps}
 
 
+def shared_seed(launch: dict) -> dict:
+    """Return the launch fields with one seed for both runs.
+
+    WHY: two runs left to pick their own random seeds differ for that reason alone, which a
+    comparison would report as the builds' (or renderers') difference. A caller's own "seed"
+    (0 included: no seed for either run) is kept.
+    """
+    if "seed" in launch:
+        return launch
+    return {**launch, "seed": secrets.randbelow(launcher.SEED_MAX) + 1}
+
+
 # metres of position, hull percentage points, image mean absolute error (0..1)
 _DEFAULT_TOL = {"pos": 1.0, "hull": 1.0, "image": 0.01}
 
@@ -222,10 +235,14 @@ def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
     tol = {**_DEFAULT_TOL, **(tol or {})}
     scenario.validate(steps)
     _need_magick()
+    launch = shared_seed(launch)
     a = _run_once(binary_a, launch, steps, launch.get("renderer", "opengl"))
     b = _run_once(binary_b, launch, steps, launch.get("renderer", "opengl"))
     snaps = _diff_runs(a, b, tol)
-    return {"a": a["id"], "b": b["id"], "snapshots": snaps, **_verdict(a, b, snaps, tol)}
+    # Where the two runs' states first parted, from the bridge's per-second trace: a pointer
+    # for reading the snapshot differences, not part of the verdict (two builds may differ).
+    return {"a": a["id"], "b": b["id"], "snapshots": snaps, **_verdict(a, b, snaps, tol),
+            "trace": observe.trace_diff_or_error(a["id"], b["id"])}
 
 
 def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = None) -> dict:
@@ -234,12 +251,14 @@ def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = 
     tol = {**_DEFAULT_TOL, **(tol or {})}
     scenario.validate(steps)
     _need_magick()
+    launch = shared_seed(launch)
     a = _run_once(binary, launch, steps, "opengl")
     b = _run_once(binary, launch, steps, "vulkan")
     snaps = _diff_runs(a, b, tol)
     displays = [a.get("display_server"), b.get("display_server")]
     out = {"opengl": a["id"], "vulkan": b["id"], "renderers": [a["renderer"], b["renderer"]],
-           "displays": displays, "snapshots": snaps}
+           "displays": displays, "snapshots": snaps,
+           "trace": observe.trace_diff_or_error(a["id"], b["id"])}
     if displays[0] != displays[1]:
         # QA XFA-6: a GPU-versus-software difference must not read as a renderer difference.
         out["warnings"] = [f"the runs used different displays (opengl: {displays[0]}, vulkan: "

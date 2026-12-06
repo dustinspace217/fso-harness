@@ -5,9 +5,16 @@ scrolls) is appended to <run>/journal.jsonl with its time since launch and the g
 issued in. `replay` launches a new session with the same settings and re-issues the actions in
 order, waiting for the same game state before each one.
 
+Each entry also carries `at` when it is known: the gameplay frame, mission time, state and run
+epoch at which the bridge took the command (its reply says so), or, for keyboard and mouse
+actions, the same read from the bridge heartbeat (marked approx: the heartbeat is written every
+30 frames or so). Replay with align "time" (the default) or "frame" asks the bridge to hold each
+such command until that mission time or frame, so a replay that runs ahead of the recording
+waits instead of acting early.
+
 Honest limit (spec section 7): replay repeats the commands, not the results. The engine has no
-fixed timestep (frame times come from the wall clock) and seeds some randomness from the OS, so
-two runs drift apart.
+fixed timestep (frame times come from the wall clock) and, without the session's seed, seeds
+randomness from the clock, so two runs drift apart; `diverge` shows where.
 """
 import argparse
 import json
@@ -32,29 +39,53 @@ from .platform import safefs
 JOURNAL = "journal.jsonl"
 MAX_ENTRIES = 100_000          # bounds load() and replay(); a longer journal is refused
 # Bridge commands that only read; replaying them changes nothing, so they are not journaled.
-READ_ONLY = frozenset({"ping", "basic_state", "bridge_info", "state", "check", "control_mode"})
+READ_ONLY = frozenset({"ping", "basic_state", "bridge_info", "state", "check", "control_mode",
+                       "sync", "events", "damage", "sitrep", "summary", "trace_status", "wait"})
 # Not journaled at all: the reads above, plus pilot_cancel (ruling R6): it is cleanup for one
 # timed-out flight, identified by that flight's seq, so replaying it could only cancel nothing.
-UNJOURNALED = READ_ONLY | {"pilot_cancel"}
+# wait_cancel and advance_cancel are the same kind of cleanup.
+UNJOURNALED = READ_ONLY | {"pilot_cancel", "wait_cancel", "advance_cancel"}
+# How replay lines a command up with the recording: "time" holds it until the recorded mission
+# time, "frame" until the recorded gameplay frame (exact only where frames are, -fixed_dt),
+# "wall" only waits for the recorded wall-clock offset (the old behaviour).
+ALIGNS = ("time", "frame", "wall")
+_GAMEPLAY = "GS_STATE_GAME_PLAY"
 # A timed-out command's fate (channel._timeout_error puts it in the error's details): "withdrawn"
 # means it provably did not run; "taken_unknown" means the bridge took it and may have run it.
 TIMEOUT_FATES = ("withdrawn", "taken_unknown")
 # Exit code of a failed bridge command -> the journal's outcome word for it (QA SL-11).
 OUTCOMES = {EXIT_REFUSED: "refused", EXIT_TIMEOUT: "timeout", EXIT_ENGINE: "engine_dead",
             EXIT_BRIDGE: "bridge_error"}
-REPLAY_NOTE = ("same commands, not guaranteed same results: the engine has no fixed timestep and "
-               "seeds some randomness from the OS")
+REPLAY_NOTE = ("same commands, not guaranteed same results: the engine has no fixed timestep and, "
+               "without a seed, seeds randomness from the clock; `diverge` finds where two "
+               "runs part")
 _STATE_WAIT_SEC = 120.0
 
 
-def _current_state(sess: session.Session) -> str | None:
-    """Return the game state from the bridge heartbeat file, or None (qtFRED, not started)."""
+def _heartbeat(sess: session.Session) -> dict | None:
+    """Return the bridge heartbeat file's contents, or None (qtFRED, not started, unreadable)."""
     try:
         data, _ = safefs.read(session.prefs_dir(sess), f"{paths.CHANNEL_REL}/ready.json")
         hb = json.loads(data)
     except (OSError, ValueError, RecursionError):   # RecursionError: deep nesting (CR2-1)
         return None
-    return hb.get("state") if isinstance(hb, dict) else None
+    return hb if isinstance(hb, dict) else None
+
+
+def _current_state(sess: session.Session) -> str | None:
+    """Return the game state from the bridge heartbeat file, or None (qtFRED, not started)."""
+    hb = _heartbeat(sess)
+    return hb.get("state") if hb else None
+
+
+def _approx_at(sess: Any) -> dict | None:
+    """Return an `at` stamp read from the heartbeat for an action the bridge never sees (keys,
+    clicks), or None when the heartbeat has no gameplay count (an older bridge, qtFRED)."""
+    hb = _heartbeat(sess)
+    if not hb or not isinstance(hb.get("gameplay_frames"), int):
+        return None
+    return {"frame": hb["gameplay_frames"], "t": hb.get("mission_time"),
+            "state": hb.get("state"), "approx": True}
 
 
 def entry(sess: Any, kind: str, args: dict, seq: int | None = None) -> dict:
@@ -79,15 +110,19 @@ def outcome_of(err: HarnessError) -> str:
     return OUTCOMES.get(err.code, "error")
 
 
-def write(sess: Any, ent: dict, outcome: str) -> None:
-    """Append an entry from entry() with its outcome (one of OUTCOMES' values, or "ok")."""
+def write(sess: Any, ent: dict, outcome: str, at: dict | None = None) -> None:
+    """Append an entry from entry() with its outcome (one of OUTCOMES' values, or "ok") and,
+    when known, the `at` stamp of the moment it ran."""
+    line = {**ent, "outcome": outcome}
+    if at is not None:
+        line["at"] = at
     with open(session.run_dir(sess) / JOURNAL, "a", encoding="utf-8") as f:
-        f.write(json.dumps({**ent, "outcome": outcome}) + "\n")
+        f.write(json.dumps(line) + "\n")
 
 
 def append(sess: Any, kind: str, args: dict) -> None:
     """Journal an action that has already succeeded (xinput's keys, clicks, drags, scrolls)."""
-    write(sess, entry(sess, kind, args), "ok")
+    write(sess, entry(sess, kind, args), "ok", at=_approx_at(sess))
 
 
 def load(sid: str) -> list[dict]:
@@ -121,6 +156,23 @@ def offsets(entries: list[dict], speed: float = 1.0) -> list[float]:
     return [max(0.0, (e["t"] - t0) / speed) for e in entries]
 
 
+def split_seed(extra: list[str]) -> tuple[list[str], int | None]:
+    """Return (extra arguments without "-seed N", N or None).
+
+    WHY: sessions recorded before --seed passed the seed as an extra argument, which launch now
+    refuses (the record must name the seed it ran with); a replay of such a session moves it to
+    the seed field instead. A "-seed" with no usable number after it is left for launch to judge.
+    """
+    for i, arg in enumerate(extra[:-1]):
+        if arg.lower() == "-seed":
+            try:
+                n = abs(int(extra[i + 1]))
+            except ValueError:
+                return extra, None
+            return extra[:i] + extra[i + 2:], n or None
+    return extra, None
+
+
 def launch_request_for(sess: session.Session, binary: str | None = None,
                        renderer: str | None = None):
     """Rebuild the LaunchRequest a session was started with (optionally another binary/renderer).
@@ -130,6 +182,7 @@ def launch_request_for(sess: session.Session, binary: str | None = None,
     from .launcher import LaunchRequest  # noqa: PLC0415 - launcher imports channel imports record
     sw = sess.switches
     players = session.prefs_dir(sess) / "data" / "players"
+    extra, old_seed = split_seed(list(sess.extra_args))
     return LaunchRequest(
         binary=binary or sess.binary, mission=sess.mission, mods=list(sess.mods),
         renderer=renderer or sess.renderer, width=sess.width, height=sess.height,
@@ -140,13 +193,16 @@ def launch_request_for(sess: session.Session, binary: str | None = None,
         skip_command_briefing=sw.get("skip_command_briefing", False),
         skip_briefing=sw.get("skip_briefing", False),
         noninteractive=sw.get("noninteractive", True), allow_eval=sess.allow_eval,
-        extra_args=list(sess.extra_args), kind=sess.kind, cwd=_replay_cwd(sess),
+        extra_args=extra, kind=sess.kind, cwd=_replay_cwd(sess),
         # A record with no network field predates it: its engine ran on the real network, which
         # is also today's default (plan A QA CR-5/TA-10).
         network=sess.network or "real",
         # The same display, so a replay draws the way the recording did (QA XFK-4). A Linux
         # record without one predates the choice and ran on Xvfb; other systems have no choice.
-        display=sess.display_server or ("xvfb" if platform.NAME == "linux" else "auto"))
+        display=sess.display_server or ("xvfb" if platform.NAME == "linux" else "auto"),
+        # The recorded seed, so the replay draws the same random numbers (an unseeded or older
+        # record has none: 0 keeps the replay unseeded too, rather than inventing one).
+        seed=sw.get("seed") or old_seed or 0)
 
 
 def _replay_cwd(sess: session.Session) -> str | None:
@@ -176,6 +232,60 @@ def _wait_state(sess: session.Session, want: str | None) -> None:
                                f"({Channel(sess).describe_heartbeat()})",
                                "the runs diverged, or the engine hung if stale; see the log")
         time.sleep(0.25)
+
+
+_X_KINDS = frozenset({"keys", "click", "drag", "scroll", "move"})
+_HOLD_SLACK_SEC = 30.0         # on top of the hold's own budget: loading, a slow frame
+_HOLD_MAX_SEC = 3600.0         # the most a single hold may wait
+_MIN_FPS = 5.0                 # frames per second assumed when a frame hold is budgeted
+
+
+def _hold_for(sess: session.Session, ent: dict, align: str) -> tuple[dict, float] | None:
+    """Return (hold, extra seconds) for re-issuing `ent` under `align`, or None for no hold.
+
+    Only an entry that ran during normal gameplay is held (the bridge releases holds only on
+    gameplay frames). The budget comes from how far the replay is behind the stamp now, read from
+    the heartbeat: mission seconds can take up to 10x longer in wall time at the lowest time
+    compression (game._pilot_timeout's rule), and frames are assumed no slower than _MIN_FPS.
+    """
+    at = ent.get("at")
+    if align == "wall" or not isinstance(at, dict) or at.get("state") != _GAMEPLAY:
+        return None
+    hb = _heartbeat(sess) or {}
+    hold: dict[str, Any] = {}
+    if isinstance(at.get("epoch"), int):
+        hold["epoch"] = at["epoch"]
+    if align == "time" and isinstance(at.get("t"), (int, float)):
+        hold["t"] = at["t"]
+        now = hb.get("mission_time")
+        behind = at["t"] - now if isinstance(now, (int, float)) else _HOLD_MAX_SEC / 10
+        extra = max(0.0, behind) * 10
+    elif align == "frame" and isinstance(at.get("frame"), int):
+        hold["frame"] = at["frame"]
+        now = hb.get("gameplay_frames")
+        behind = at["frame"] - now if isinstance(now, int) else _HOLD_MAX_SEC * _MIN_FPS
+        extra = max(0, behind) / _MIN_FPS
+    else:
+        return None
+    return hold, min(extra, _HOLD_MAX_SEC) + _HOLD_SLACK_SEC
+
+
+def _issue_held(sid: str, ent: dict, held: tuple[dict, float] | None) -> None:
+    """Re-issue one entry, held by the bridge until its stamp when `held` is given.
+
+    A keyboard or mouse action cannot be held in the engine, so a held `sync` command goes first
+    and the action follows as soon as it is answered (a frame or two later)."""
+    from . import channel, game  # noqa: PLC0415 - both import this module (journaling)
+    if held is None:
+        _issue(sid, ent["kind"], ent["args"])
+        return
+    with channel.holding(*held):
+        if ent["kind"] in _X_KINDS:
+            game.call(sid, "sync", {}, timeout=10)
+        else:
+            _issue(sid, ent["kind"], ent["args"])
+    if ent["kind"] in _X_KINDS:
+        _issue(sid, ent["kind"], ent["args"])
 
 
 def _issue(sid: str, kind: str, args: dict) -> None:
@@ -253,31 +363,48 @@ def _abort(new: str, err: BaseException) -> BaseException:
                         details={"id": new})
 
 
+def check_align(align: str) -> str:
+    """Return a valid replay alignment or raise EXIT_USAGE."""
+    if align not in ALIGNS:
+        raise HarnessError(EXIT_USAGE, f"bad align {align!r}", f"use one of {', '.join(ALIGNS)}")
+    return align
+
+
 def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,
-           renderer: str | None = None) -> dict:
+           renderer: str | None = None, align: str = "time") -> dict:
     """Launch a new session like `source_sid` and re-issue its journal; return the new id.
 
-    Returns {"id", "replayed", "skipped", "uncertain", "note"} (see _runnable). On any failure
-    after the launch the new session is stopped and the error carries its id in details.
+    align (ALIGNS): "time" or "frame" hold each entry that carries a gameplay stamp until the
+    recorded mission time or frame (the bridge holds it; the wall-clock wait is skipped for it);
+    entries without one, and every entry under "wall", wait for their wall-clock offset.
+    Returns {"id", "replayed", "held", "align", "skipped", "uncertain", "note"} (see _runnable).
+    On any failure after the launch the new session is stopped and the error carries its id in
+    details.
     """
     from . import launcher  # noqa: PLC0415 - launcher imports channel imports record
+    check_align(align)
     entries, skipped, uncertain = _runnable(load(source_sid))
     plan = offsets(entries, speed)
     new = launcher.launch(launch_request_for(session.load(source_sid), binary, renderer))["id"]
+    held_n = 0
     try:
         sess = session.load(new)
         start = time.monotonic()
         for entry, at in zip(entries, plan, strict=True):
-            time.sleep(max(0.0, start + at - time.monotonic()))
+            held = _hold_for(sess, entry, align)
+            if held is None:
+                time.sleep(max(0.0, start + at - time.monotonic()))
+            else:
+                held_n += 1
             _wait_state(sess, entry.get("state"))
-            _issue(new, entry["kind"], entry["args"])
+            _issue_held(new, entry, held)
     except BaseException as e:   # every failure AND cancellation stops the session (R3); re-raised
         err = _abort(new, e)
         if err is e:
             raise
         raise err from e
-    return {"id": new, "replayed": len(entries), "skipped": skipped, "uncertain": uncertain,
-            "note": REPLAY_NOTE}
+    return {"id": new, "replayed": len(entries), "held": held_n, "align": align,
+            "skipped": skipped, "uncertain": uncertain, "note": REPLAY_NOTE}
 
 
 def _cfg_journal(p: argparse.ArgumentParser) -> None:
@@ -299,9 +426,12 @@ def _cfg_replay(p: argparse.ArgumentParser) -> None:
     p.add_argument("--speed", type=float, default=1.0, help="2 = twice as fast")
     p.add_argument("--binary", help="replay on another engine build")
     p.add_argument("--renderer", choices=("opengl", "vulkan"))
+    p.add_argument("--align", choices=ALIGNS, default="time",
+                   help="time (default): hold each gameplay action until its recorded mission "
+                   "time; frame: until its gameplay frame; wall: recorded wall-clock offsets")
 
 
 @register("replay", "launch a new session and re-issue a recorded session's actions", _cfg_replay)
 def _cli_replay(args: argparse.Namespace) -> dict:
     """CLI wrapper for replay()."""
-    return replay(args.source_id, args.speed, args.binary, args.renderer)
+    return replay(args.source_id, args.speed, args.binary, args.renderer, args.align)

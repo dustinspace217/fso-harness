@@ -378,7 +378,7 @@ def test_qtfred_accepts_a_staged_copy(tmp_runtime, fs2):
                                  "-profile_write_file", "-mod", "-start_mission", "-pilot"])
 def test_extra_args_that_escape_the_session_are_refused(tmp_runtime, fs2, arg):
     e = _raises(EXIT_USAGE, launcher._validate,
-                LaunchRequest(binary="/bin/true", extra_args=["-seed", "3", arg]))
+                LaunchRequest(binary="/bin/true", extra_args=["-window", arg]))
     assert arg in e.message
 
 

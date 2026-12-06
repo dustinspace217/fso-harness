@@ -422,6 +422,44 @@ def _collision_baseline(sid: str) -> int:
     return total
 
 
+def _bridge_wait(sid: str, sess: session.Session, kind: str, value: Any,
+                 timeout: float) -> dict | None:
+    """Wait inside the bridge: one command, answered on the first frame the condition holds.
+
+    Returns wait_for's result plus the bridge's `frame` and `mission_time` of that frame, or None
+    when this session's bridge has no `wait` (a session launched by an older fsoctl, or a bridge
+    that refuses the name): the caller then polls `check` as before. On timeout the wait is
+    cancelled in the bridge (it would otherwise keep testing its condition every frame) and its
+    late reply, if any, is reaped. WHY: polling cost a file exchange four times a second and
+    could miss a condition that held for less than a poll.
+    """
+    if not sess.switches.get("observe"):
+        return None
+    start = time.monotonic()
+    try:
+        r = call(sid, "wait", {"kind": kind, "value": value}, timeout=timeout)
+    except HarnessError as e:
+        if e.code == EXIT_REFUSED and e.message.startswith("unknown command wait"):
+            return None
+        if e.code != EXIT_TIMEOUT or "seq" not in e.details:
+            raise
+        last: Any = None
+        if e.details.get("fate") == "taken_unknown":
+            try:
+                last = call(sid, "wait_cancel", {"seq": e.details["seq"]}, timeout=5).get("last")
+            except HarnessError:
+                last = "(wait_cancel failed; the bridge may still be testing the condition)"
+            channel.Channel(sess).reap_reply(e.details["seq"], within=1.0)
+        what = "a new contact" if kind == "collision" else repr(_clip(str(value)))
+        raise HarnessError(EXIT_TIMEOUT, f"{kind} {what} not met in {timeout:.0f}s "
+                           f"(last: {_clip(str(last))})",
+                           "take a screenshot or check `fsoctl state`") from None
+    if not isinstance(r, dict) or "met" not in r:
+        return None
+    return {"met": True, "after_sec": round(time.monotonic() - start, 2),
+            "detail": r.get("detail"), "frame": r.get("frame"), "mission_time": r.get("t")}
+
+
 def wait_for(sid: str, kind: str, value: Any, timeout: float = 60.0, poll: float = 0.25) -> dict:
     """Block until a condition holds; return {"met": True, "after_sec", "detail"}.
 
@@ -432,7 +470,8 @@ def wait_for(sid: str, kind: str, value: Any, timeout: float = 60.0, poll: float
     detail.touching whether still in contact). Bounded by timeout (max
     3600 s); an engine that exits ends the wait at once with EXIT_ENGINE. Event and ship names
     with sexp delimiters are refused (check_wait_name). Every kind but log needs a game session
-    (it asks the bridge).
+    (it asks the bridge). Where the session's bridge has `wait` (_bridge_wait), the condition is
+    tested there on every frame and the result also carries that frame and its mission time.
     """
     check_wait_kind(kind)
     sess = launcher.require_running(sid) if kind == "log" else _require_game(sid)
@@ -443,6 +482,10 @@ def wait_for(sid: str, kind: str, value: Any, timeout: float = 60.0, poll: float
         log = {"pattern": _compile(str(value)), "cursor": _log_start(sess)}
     if kind == "collision":   # the value is ignored: met by the next new contact after this call
         value = _collision_baseline(sid)
+    if log is None:
+        done = _bridge_wait(sid, sess, kind, value, timeout)
+        if done is not None:
+            return done
     start = time.monotonic()
     detail = None
     while time.monotonic() - start < timeout:

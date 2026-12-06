@@ -66,6 +66,46 @@ change mission state while the AI plays.
 Everything you send is journaled, so `replay` repeats the test on another build and `compare`
 runs the same scenario on two builds side by side (write the steps as a scenario file).
 
+## Watch a mission as it happens, and repeat a run
+
+The game does not wait while you think. Between two of your calls the mission can run for many
+seconds, so look at what happened rather than at a snapshot, and stop the clock when you need to.
+
+- **Step, don't sleep.** `advance` with `seconds` runs the mission that long in mission time and
+  then pauses it (it works from paused, too). Add `interrupts` to stop early on what matters:
+  `player_hit`, `player_hull_below:50`, `message`, `death` or `death:Alpha 2`, `arrive`,
+  `depart`, `goal`, `event`, `collision`; or `until_kind`/`until_value`, any `wait_for`
+  condition. The reply says why it stopped and what happened meanwhile (`event_counts`, the
+  first 30 `events`, the player's hull and shields) and gives a `cursor`. Not in multiplayer.
+- **What happened:** `events` from a cursor (pass the last reply's `next` as `since`). Deaths
+  name the killer ship and weapon class; damage comes summed per second; goal and event changes,
+  messages, arrivals and departures, contacts and state changes are there too, each with gameplay
+  frame `f` and mission time `t`. `kinds` filters.
+- **Where you stand:** `sitrep`: hull, shields, energy, afterburner, ammo, target; hostiles in
+  range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
+  events. Cheaper than `state` for a fighter's-eye view.
+- **Who hurt whom:** `damage` (optionally `target`), totals for this run of the mission.
+  `available: false` means the build has no On Ship Damage hook (FSO before 2026-11-07).
+- **How it ended:** `summary`: `termination` (running, player_died, mission_end),
+  goals, simulated seconds, seed.
+
+Deaths, arrivals, departures, subsystems, messages and damage come from engine hooks the build
+must have; `bridge_info` lists each hook as installed or "not in this build". Goal changes, event
+changes, contacts and state changes are polled and always there.
+
+**Repeating a run.** Every `launch` gets a seed (yours with `seed`, or a random one; `seed: 0`
+for none) and reports it with `repeatability`: how far a rerun can match on this build and why
+not further. `replay` reuses the seed and, by default (`align: "time"`), holds each recorded
+gameplay action until the mission time it ran at. Two runs of one build with one seed still part
+eventually, because frame times come from the wall clock; `diverge <a> <b>` names the first
+mission second at which their states differ, and the ships that differ, from a per-second hash
+the bridge writes. `compare` reports the same under `trace`. Read a divergence as "from here on
+the runs are different games", not as a bug, unless the seeds matched and it comes early.
+
+A Lua script that makes random choices (the example pilot does) should not use `math.random`,
+which every loaded script shares and may reseed: give it a stream of its own seeded from the
+launch's seed (examples/pilot/pilot.lua `make_rng`).
+
 ## Fly a mission
 
 1. Read the mission's events and goals first: `state` lists them with their status.

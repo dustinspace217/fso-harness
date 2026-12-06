@@ -54,6 +54,23 @@ local MAX_LOG = 300              -- Power-of-Ten rule 3: bounded accumulator
 A1.cfg = A1.cfg or {}
 local GUARD = A1.cfg.guard or {}
 
+-- The pilot's own random stream (2026-12-05, repeatable runs). math.random is shared with every
+-- script the mods load, any of which may draw from it or reseed it from the clock, so two runs
+-- of one mission with the same engine seed (`launch --seed`) could still jink differently. This
+-- stream belongs to the pilot alone: seeded from A1.cfg.seed (pass the seed the launch reported
+-- for a run that repeats another), else 1, so an unseeded pilot is still the same pilot every
+-- run. Park-Miller "minimal standard" generator: every product stays below 2^53, so doubles
+-- hold it exactly and the sequence is the same on every machine. Reloading the file restarts it.
+local function make_rng(seed)
+	local s = 1
+	if type(seed) == "number" then s = math.floor(math.abs(seed)) % 2147483646 + 1 end
+	return function()
+		s = (s * 48271) % 2147483647
+		return s / 2147483647
+	end
+end
+local rand = make_rng(A1.cfg.seed)
+
 -- Append one line to A1.log with the mission time, dropping the oldest past MAX_LOG.
 local function note(msg)
 	local line = string.format("%7.1f %s", mn.getMissionTime(), msg)
@@ -828,7 +845,7 @@ local function strike_frame(me, cap, now)
 			note(string.format("strike: bomb away at %.0f m (run %d)", surf, strike.runs))
 			strike.phase, strike.until_t = "egress", now + 12
 			local o = me.Orientation
-			strike.side = (math.random() < 0.5) and o:getRvec() or (o:getRvec() * -1)
+			strike.side = (rand() < 0.5) and o:getRvec() or (o:getRvec() * -1)
 		end
 	end
 	-- Guns on the hull whenever they bear: free damage on a target this size.
@@ -2158,10 +2175,10 @@ local function fly()
 				and me.Orientation:getFvec():getDotProduct(rel:getNormalized()) > math.cos(math.rad(20))
 			if not on_it and not ahead then
 				local o = me.Orientation
-				local side = (math.random() < 0.5) and o:getRvec() or o:getUvec()
-				if math.random() < 0.5 then side = side * -1 end
+				local side = (rand() < 0.5) and o:getRvec() or o:getUvec()
+				if rand() < 0.5 then side = side * -1 end
 				jink.dir = (o:getFvec() * 0.6 + side):getNormalized()
-				jink.till = now + 0.8 + 0.4 * math.random()
+				jink.till = now + 0.8 + 0.4 * rand()
 				-- At least 0.6 s of attack between jinks; none while running for the jump: six
 				-- Manticores sat 150-200 m behind and a ram took half the hull in one contact
 				-- (Playing Judas with MediaVPs, try 5's per-frame tally; tries 3-4 died the same
