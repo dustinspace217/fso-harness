@@ -4,6 +4,8 @@ What these pin: a launch passes a recorded -seed (random unless given, none with
 multiplayer), replay and compare reuse one, and the bridge is told only the hooks the build has,
 because engine.addHook with an unknown name ends a -noninteractive session.
 """
+import sys
+
 import pytest
 
 from fsoctl import compare, features, launcher, record, session
@@ -97,13 +99,13 @@ def test_seed_as_an_extra_argument_is_refused(tmp_runtime):
 @pytest.mark.parametrize("bad", [-1, launcher.SEED_MAX + 1, True, 1.5])
 def test_out_of_range_seeds_are_refused(tmp_runtime, bad):
     with pytest.raises(HarnessError) as e:
-        launcher._validate(LaunchRequest(binary="/bin/true", seed=bad))
+        launcher._validate(LaunchRequest(binary=sys.executable, seed=bad))
     assert e.value.code == EXIT_USAGE and "seed" in e.value.message    # the seed check, not another
 
 
 @pytest.mark.parametrize("good", [0, 1, launcher.SEED_MAX])
 def test_seeds_at_the_edges_of_the_range_pass(tmp_runtime, good):
-    launcher._validate(LaunchRequest(binary="/bin/true", seed=good))   # no error (QA TA-16)
+    launcher._validate(LaunchRequest(binary=sys.executable, seed=good))   # no error (TA-16)
 
 
 def test_a_drawn_shared_seed_is_always_a_real_seed(monkeypatch):
