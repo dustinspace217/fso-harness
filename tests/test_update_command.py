@@ -353,20 +353,30 @@ def test_a_shallow_clone_is_updated(world, tmp_path, monkeypatch):
 
 
 def _start(operation: str, folder: Path) -> None:
-    """Leave `folder` in the middle of a bisect, or of a rebase stopped by a failing step."""
+    """Leave `folder` in the middle of a bisect, of a rebase stopped by a failing step, of a
+    rebase with git's other backend stopped on a change that does not apply, or of a revert."""
     if operation == "bisect":
         git(folder, "bisect", "start")
         git(folder, "bisect", "bad")
         git(folder, "bisect", "good", "HEAD~1")
-    else:
+    elif operation == "rebase":
         git(folder, "rebase", "--exec", "false", "HEAD~1", expect=1)
+    else:
+        git(folder, "checkout", "-q", "--detach")           # a worktree is detached already
+        commit(folder, "f.txt", "mine 1\n", "mine 1")
+        commit(folder, "f.txt", "mine 2\n", "mine 2")
+        if operation == "rebase-apply":
+            git(folder, "rebase", "--apply", "--onto", "HEAD~2", "HEAD~1", expect=1)
+        else:       # a revert that stops on a conflict, which is then settled and staged
+            git(folder, "revert", "--no-edit", "HEAD~1", expect=1)
+            (folder / "f.txt").write_text("settled\n", encoding="utf-8")
+            git(folder, "add", "f.txt")
 
 
-@pytest.mark.parametrize("operation", ["rebase", "bisect"])
+@pytest.mark.parametrize("operation", ["rebase", "rebase-apply", "bisect", "revert"])
 @pytest.mark.parametrize("where", ["clone", "worktree"])
-def test_a_rebase_or_bisect_in_progress_stops_it_before_anything_is_asked(world, tmp_path,
-                                                                         monkeypatch, operation,
-                                                                         where):
+def test_an_operation_in_progress_stops_it_before_anything_is_asked(world, tmp_path, monkeypatch,
+                                                                   operation, where):
     # git itself would fast-forward under either and exit 0
     world.release("0.3.0")
     folder = world.clone
@@ -374,22 +384,30 @@ def test_a_rebase_or_bisect_in_progress_stops_it_before_anything_is_asked(world,
         folder = tmp_path / "tree"
         git(world.clone, "worktree", "add", "-q", "--detach", str(folder))
         monkeypatch.setattr(selfupdate, "REPO", folder)
+        # here git answers with an absolute path (a drive letter on Windows), not a relative one
+        assert os.path.isabs(git(folder, "rev-parse", "--git-path", "BISECT_LOG"))
     _start(operation, folder)
     before = git(folder, "rev-parse", "HEAD")
     with pytest.raises(HarnessError) as e:
         world.run("--yes")
-    assert e.value.code == EXIT_REFUSED and f"a {operation} of this clone" in e.value.message
-    assert "git status" in e.value.hint and world.asked == []
+    named = "a rebase or `git am`" if operation == "rebase-apply" else f"a {operation}"
+    assert e.value.code == EXIT_REFUSED
+    assert f"in progress in this clone: {named};" in e.value.message
+    # the hint is what an agent tries next: it must not be told to abort the user's rebase
+    assert "git status" in e.value.hint and "tells its user" in e.value.hint
+    assert world.asked == []
     assert git(folder, "rev-parse", "HEAD") == before
     assert "refs/fso-harness" not in git(world.clone, "for-each-ref")      # nothing was fetched
 
 
-def test_a_bisect_in_another_worktree_does_not_stop_this_one(world, tmp_path):
+def test_a_bisect_in_the_main_clone_does_not_stop_a_worktree_of_it(world, tmp_path, monkeypatch):
+    # each working tree is judged by its own state, not by the repository's shared folder
     world.release("0.3.0")
-    other = tmp_path / "other-tree"
-    git(world.clone, "worktree", "add", "-q", "--detach", str(other))
-    _start("bisect", other)
-    assert world.run("--yes")["updated"] is True and words(world.clone / "f.txt") == ["two"]
+    tree = tmp_path / "tree"
+    git(world.clone, "worktree", "add", "-q", "--detach", str(tree))
+    _start("bisect", world.clone)
+    monkeypatch.setattr(selfupdate, "REPO", tree)
+    assert world.run("--yes")["updated"] is True and words(tree / "f.txt") == ["two"]
 
 
 def test_a_bisect_that_starts_during_the_fetch_stops_the_merge(world):
@@ -402,17 +420,20 @@ def test_a_bisect_that_starts_during_the_fetch_stops_the_merge(world):
     before = world.head()
     with pytest.raises(HarnessError) as e:
         world.run("--yes")
-    assert e.value.code == EXIT_REFUSED and "a bisect of this clone" in e.value.message
+    assert e.value.code == EXIT_REFUSED and "in this clone: a bisect;" in e.value.message
     assert world.head() == before and world.asked == [1]
 
 
-def test_a_git_that_cannot_say_where_its_state_is_refuses_nothing_here(world, monkeypatch):
+@pytest.mark.parametrize(("code", "printed"), [(129, ""), (0, "one line\n"), (0, "\n\n\n")],
+                         ids=["refused-the-question", "too-few-lines", "empty-lines"])
+def test_a_git_that_cannot_say_where_its_state_is_refuses_nothing_here(world, monkeypatch, code,
+                                                                      printed):
     world.release("0.3.0")
     real = selfupdate._git
 
     def no_git_path(git_path, *a, **k):
         if "--git-path" in a:
-            return subprocess.CompletedProcess(a, 129, "", "usage")
+            return subprocess.CompletedProcess(a, code, printed, "")
         return real(git_path, *a, **k)
     monkeypatch.setattr(selfupdate, "_git", no_git_path)
     assert world.run("--yes")["updated"] is True

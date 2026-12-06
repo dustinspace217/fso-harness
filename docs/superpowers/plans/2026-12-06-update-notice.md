@@ -208,8 +208,9 @@ overlapping local edit makes git refuse and leaves the file.
 ## Appendix: Deferments originated in Phase 2 (`fsoctl update`)
 - **DEF-U-01 RESOLVED** in the follow-up PR for issue #25. The owner, asked whether to refuse or
   only warn: "Unsure of the implications. Do it if it's what is best." Built: `fsoctl update`
-  refuses while a rebase or a bisect of the clone is in progress, before anything is asked and
-  again right before the merge. It asks git where that state lives
+  refuses while a rebase, a bisect or a revert of the clone is in progress (the revert came from
+  the follow-up's own cross-family pass, probed: git's merge removes the message a settled
+  revert is holding), before anything is asked and again right before the merge. It asks git where that state lives
   (`rev-parse --git-path`), so a linked worktree is judged by its own; a plain detached HEAD is
   still moved to the release. As first recorded:
 - **DEF-U-01** (found by two reviewers of the cross-family pass; decided in the third fix round; defer
