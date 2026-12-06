@@ -1,0 +1,78 @@
+# Update notice and `fsoctl update` (2026-12-06)
+
+## Status (updated 2026-12-06)
+Phase: 1 of 1 (design written; scope audit before code)
+Done: prior-art check, design
+Next: Architect scope audit, then build, QA (ELEVATED: fsoctl's first network request), PR
+Blocked: nothing
+
+## Goal (quoted)
+Dustin, 2026-12-06: "What would it take to add an auto-update function for other folks who download
+and use the harness?" and, to the recommendation of a notice plus one command: "Go. I like your idea.
+Notification, not silent update".
+
+## Facts checked before planning (main aede4e1)
+- People install by cloning and `pip install -e .` (or `uv tool install .`), then `mcp/setup.sh` and
+  `mcp/register.sh` (README "Setup"). The MCP server runs from the clone.
+- The version is the constant `fsoctl/cli.py VERSION = "0.1.0"`, repeated in pyproject.toml;
+  tests/test_cli.py pins the string. No release tags, no GitHub releases.
+- fsoctl makes no internet request today (no urllib/http use in fsoctl/). It never runs git.
+- Prior art: package managers do updating (`uv tool upgrade`, `pipx upgrade`), but the harness is not
+  published as a package and its MCP server lives in the clone. Publishing is a larger restructure
+  (PyPI account, an entry point for the server) and is not this plan.
+
+## Source of truth
+The latest GitHub release tag of dustinspace217/fso-harness says whether something newer exists.
+The local VERSION constant says what this copy is. Nothing else is trusted from the network: only
+`tag_name` is read, and only when it matches `v?N.N.N`.
+
+## Design
+1. **Versions.** One release = bump VERSION and pyproject (a test keeps them equal), tag `vX.Y.Z`,
+   `gh release create`. README gets a short "Releasing" note. First release when this merges.
+2. **Notice** (new module fsoctl/update.py).
+   - `check()` returns the latest version when it is newer than VERSION, else None. It reads a cache
+     file in the state folder (`update-check.json`: when checked, what was found) and asks GitHub only
+     when the cache is older than 24 hours: one GET to
+     `https://api.github.com/repos/dustinspace217/fso-harness/releases/latest`, 2 s timeout, standard
+     certificate checks, no credentials, no data about the user or the machine in the request.
+   - Every failure (offline, rate limit, bad JSON, bad tag) is a quiet "nothing newer", and the
+     attempt is cached too, so an offline machine pays the 2 s at most once a day.
+   - Off switch: `FSO_HARNESS_NO_UPDATE_CHECK=1`. Also off inside the test suite by default.
+   - Shown in two places only: `fsoctl version` (fields `latest`, `update`) and the `warnings` list of
+     a launch reply. No other verb checks. Text: "fso-harness X.Y.Z is available (this is A.B.C): run
+     `fsoctl update`".
+3. **`fsoctl update`** (CLI verb; deliberately no MCP tool, so an agent can see a notice but only a
+   person installs).
+   - Works on a git clone: the folder above the package must be a git checkout whose remote points at
+     the harness repository. Otherwise it refuses and prints what to run by hand.
+   - Refuses while any harness session is running, when the working tree has local changes, or when
+     the checkout is not on a branch.
+   - Runs `git fetch --tags <that remote>` and `git merge --ff-only <latest release tag>`; reports
+     old and new version. It runs nothing from the downloaded code.
+   - When `mcp/setup.sh` or the MCP pin changed between the two versions, it says to run
+     `bash mcp/setup.sh` (Windows: `mcp\setup.ps1`); it does not run it.
+   - The bridge reinstalls itself at the next launch (existing behaviour).
+
+## Smallest candidate (written before the design above)
+Parts 1 and 2 only, with the notice carrying the two commands to run by hand
+(`git -C <clone> pull --ff-only`, then `bash mcp/setup.sh` if it says so). It covers "tell people
+they are behind". What part 3 adds: refusing while sessions run, refusing on a dirty tree, landing on
+the release tag instead of whatever main holds, and one command instead of two.
+
+## Files
+- fsoctl/update.py (new, about 130 lines), fsoctl/cli.py (version fields, about 10), fsoctl/launcher.py
+  (one warning, about 5), README.md (Updating, Releasing, what the check sends), docs/AGENT-GUIDE.md
+  (one line), tests/test_update_unit.py (new), tests/test_cli.py (version pin), pyproject.toml.
+
+## Risks named up front
+- First outbound request by fsoctl: stated in the README with the off switch.
+- A tag name reaches a git command line: validated against `v?N.N.N` first, passed as one argv item.
+- Untestable here: Windows behaviour of the git steps (CI has git on all three runners; the tests use
+  a temporary repository).
+
+## Reviews
+Architect scope audit before code. Then full QA, ELEVATED tier: code-reviewer, test-analyzer and
+security-auditor (network code), mutation pass on fsoctl/update.py.
+
+## Deviations
+(none yet)
