@@ -118,13 +118,15 @@ bash mcp/register.sh             # registers it with Claude Code at user scope (
 
 ## Updating
 
-`fsoctl version`, and at most one launch a day, say when a newer release exists ("fso-harness
-X.Y.Z is available"). Nothing installs itself. To update a clone:
+`fsoctl version`, and at most one `fsoctl launch` a day, say when a newer release exists
+("fso-harness X.Y.Z is available"). Nothing installs itself, and no tool lets an agent update the
+harness: updating is yours to do. In a clone:
 
 ```
-git -C /path/to/fso-harness pull --ff-only
-bash mcp/setup.sh                # Windows: mcp\setup.ps1. Needed when the release notes say the
-                                 # MCP server's pinned package changed; harmless otherwise.
+cd /path/to/fso-harness
+git pull --ff-only               # the tip of the branch you track, which may be past the release
+bash mcp/setup.sh                # Windows: mcp\setup.ps1. Reinstalls the MCP server's pinned
+                                 # package; needed when the release notes say the pin changed.
 ```
 
 Stop harness sessions first: the bridge in the game folder is replaced at the next launch, and
@@ -133,10 +135,16 @@ again from the updated clone. Restart Claude Code sessions so they load the new 
 
 What the check does: at most once every 24 hours, one HTTPS request to
 `api.github.com/repos/dustinspace217/fso-harness/releases/latest`. It carries no credentials and
-nothing about you, your machine or your sessions (GitHub sees the request's address, as with any
-web request). The answer is kept in the harness's state folder (`update-check.json`); a failed
-check is silent and is not retried for a day. `FSO_HARNESS_NO_UPDATE_CHECK=1` turns it off. An
-agent sees the notice in a launch reply's `warnings`; no tool lets it update the harness.
+nothing about you, your machine or your sessions. GitHub sees the request's address and time, as
+with any web request, and it goes through a proxy if your system or environment sets one. The
+attempt is written to the harness's state folder (`update-check.json`) before the request is made;
+when it cannot be written, nothing is asked. A check waits 4 seconds at the very most, a failed
+one is silent and is not repeated for a day. Only `fsoctl version` and `fsoctl launch` check; the
+verbs that launch for their own purposes (validate, compare, replay ...) do not.
+
+To turn it off, set `FSO_HARNESS_NO_UPDATE_CHECK` (to anything) and, for agent-driven sessions,
+run `mcp/register.sh` again with it set: Claude Code does not pass your shell's environment to the
+server, so the registration has to carry it.
 
 Releasing (maintainer): bump `VERSION` in `fsoctl/cli.py` and `version` in `pyproject.toml` (a
 test keeps them equal), merge, tag `vX.Y.Z` on `main` and publish a GitHub release for the tag.

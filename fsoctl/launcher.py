@@ -1549,20 +1549,6 @@ def _dropped_seed(req: LaunchRequest, switches: dict) -> str | None:
     return None
 
 
-def _update_notice() -> str | None:
-    """Return the "a newer release exists" line for a launch reply, at most once a day
-    (update.launch_notice), else None.
-
-    WHY the blanket except: this runs after the session is ready, outside launch's own error
-    handling. update.py already turns every network and file failure into None; anything else
-    would be a bug in an optional notice, and it must not cost the caller a session it could
-    no longer stop (the reply carries the id)."""
-    try:
-        return update.launch_notice(VERSION)
-    except Exception:   # see the docstring
-        return None
-
-
 def launch(req: LaunchRequest) -> dict:
     """Start a session and return it once ready.
 
@@ -1618,9 +1604,6 @@ def launch(req: LaunchRequest) -> dict:
         # The display choice's note (a fallback to Xvfb, unchecked or low video memory), so a slow
         # session explains itself.
         warnings.append(sess.display_note)
-    notice = _update_notice()
-    if notice:
-        warnings.append(notice)
     return {"id": sess.id, "display": sess.display, "display_server": sess.display_server,
             "gl_renderer": sess.gl_renderer, "seed": sess.switches.get("seed"),
             "repeatability": _repeatability(sess),
@@ -2371,7 +2354,16 @@ def _cli_launch(args: argparse.Namespace) -> dict:
         connect=args.connect, game_name=args.game_name, closed=args.closed,
         network=args.network, sound=args.sound, visible=args.visible, display=args.display,
         seed=args.seed)
-    return launch(req)
+    # The update notice is asked for HERE, before a session exists, and only for `fsoctl launch`:
+    # the check can wait on the network, and a cancel during that wait must have nothing to leak
+    # (inside launch() it would come after the engine is up, outside launch's own cleanup); and
+    # the verbs that launch for their own purposes (validate, compare, replay ...) show nobody
+    # their warnings, so they must neither ask GitHub nor use up the day's one notice.
+    notice = update.launch_notice(VERSION)
+    reply = launch(req)
+    if notice and update.mark_shown():      # file work only; unrecorded = not shown, never repeated
+        reply["warnings"].append(notice)
+    return reply
 
 
 def _configure_id(p: argparse.ArgumentParser) -> None:

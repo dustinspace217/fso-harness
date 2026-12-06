@@ -43,7 +43,8 @@ def _version(args: argparse.Namespace) -> dict:
     out = {"version": VERSION}
     newest = update.latest(VERSION)
     if newest:
-        out.update(latest=newest, update=update.text(VERSION, newest))
+        out["latest"] = newest
+        out["update"] = update.text(VERSION, newest)
     return out
 
 

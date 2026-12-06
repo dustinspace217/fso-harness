@@ -332,14 +332,6 @@ def test_launch_reports_refresh_bridge_errors_and_unknown_renderer(tmp_runtime, 
     assert r2["bridge_refreshed"] is False
 
 
-def test_launch_carries_the_update_notice_in_its_warnings(tmp_runtime, fs2, scopes, monkeypatch):
-    hb = {"state": "GS_STATE_MAIN_MENU", "errors": 0, "last_error": None, "switches": {}}
-    monkeypatch.setattr(channel.Channel, "wait_ready", lambda self, timeout, alive: hb)
-    monkeypatch.setattr(launcher.procs, "loaded_libraries", lambda pid: "")
-    monkeypatch.setattr(launcher.update, "launch_notice", lambda current: "a newer release")
-    assert "a newer release" in launcher.launch(LaunchRequest(binary="/bin/true"))["warnings"]
-
-
 def test_launch_names_a_requested_seed_it_did_not_pass(tmp_runtime, fs2, scopes, monkeypatch):
     # a build whose scan found other names but no -seed flag: the seed is left out (the engine
     # would stop on an unknown flag), and the reply must say so, not only show seed null

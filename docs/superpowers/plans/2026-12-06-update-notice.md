@@ -1,9 +1,9 @@
 # Update notice and `fsoctl update` (2026-12-06)
 
 ## Status (updated 2026-12-06)
-Phase: 1 of 1 (parts 1 and 2 built; part 3 held as a Proposal to Dustin)
-Done: prior-art check, design, Architect scope audit (FLAG-TO-USER), the version tie, fsoctl/update.py, the notice in `fsoctl version` and in launch warnings, docs, unit tests (2161 passed)
-Next: QA (ELEVATED: fsoctl's first network request), PR; first release tag v0.2.0 after the merge
+Phase: 1 of 1 (parts 1 and 2 built and through their first review; part 3 held as a Proposal to Dustin)
+Done: design, scope audit, the notice, Phase A of QA (code review, tests, security) and the fix round answering it (unit tier 2184 passed)
+Next: cross-examination, the whole-PR read, PR; first release tag v0.2.0 after the merge
 Blocked: part 3 (`fsoctl update`) waits for Dustin's answer
 
 ## Goal (quoted)
@@ -86,5 +86,23 @@ security-auditor (network code), mutation pass on fsoctl/update.py.
   `fsoctl update`.
 - **The launch notice shows once per check, not on every launch (other; from the audit).** A
   launch's warnings carry real alarms. `fsoctl version` shows it every time.
-- **The notice is fetched outside launch's error handling, behind a blanket guard (other; from the
-  audit).** A bug in an optional notice must not cost the caller a session's id.
+- **The check moved out of launch() into the `fsoctl launch` verb (behavioral-change; QA Phase A,
+  three seats).** As first built it ran inside launcher.launch after the session was ready: a
+  Ctrl-C or stop request during the network wait left the engine running with no reply, and the
+  six verbs that launch internally (validate, compare, renderer_compare, frame_stats, api_docs,
+  fred_open, replay) asked GitHub and used up the day's notice in replies nobody reads. Now the
+  verb asks before a session exists and records "shown" after the reply is built (file work only).
+- **The attempt is recorded before GitHub is asked (behavioral-change; mutation pass and QA).**
+  With a cache that could not be written, every command asked again. Now nothing is asked unless
+  the attempt was written first, which also covers two launches at the same moment.
+- **A hard 4 s limit on the whole check (behavioral-change; QA).** The 2 s socket timeout bounds
+  each network step, not a name lookup or a reply sent in slow pieces (a seat measured 11 s). The
+  request runs on a helper thread that is given up on after 4 s; the MCP launch budget counts it.
+- **One guard for "never fails its caller" (other; QA).** A HarnessError from the state folder on
+  Windows, a cache with an absurd number, JSON nested too deep: the public functions return
+  nothing on any error short of a cancel, instead of each call site guarding.
+- **A failed check keeps the release already known (behavioral-change; QA).**
+- **The off switch travels with the MCP registration (scope-change; security seat).** Claude Code
+  does not pass the shell's environment to the server, so mcp/register.sh and register.ps1 store
+  FSO_HARNESS_NO_UPDATE_CHECK when it is set.
+- **The notice says who acts (other; security seat):** "An agent reports this and does not update."

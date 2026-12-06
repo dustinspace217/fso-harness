@@ -245,10 +245,11 @@ for _name, _heading in PROMPTS.items():
 # Seconds a launch can spend BEFORE its readiness wait starts, plus a stop on failure: the
 # launch.lock wait (60 s), the bridge.lock wait (60 s), the scope start (10 s), a stop (~55 s:
 # runner wait 25 s + scope stop 20 s + kill wait 10 s), and for --sound the sink's creation and
-# checks (sound.LAUNCH_WORST_SEC, 50 s) and its unload (sound.REMOVE_WORST_SEC, 30 s).
+# checks (sound.LAUNCH_WORST_SEC, 50 s) and its unload (sound.REMOVE_WORST_SEC, 30 s), and the
+# update check before the launch (update.TOTAL_WAIT_SEC, 4 s, at most once a day).
 # Keep in step with launcher._LOCK_WAIT and bridge_install._LOCK_WAIT (tests/mcp_check.py
 # checks the sum). With a smaller margin a slow but healthy launch was cancelled by SIGTERM.
-LAUNCH_EXTRA_SEC = 60 + 60 + 10 + 55 + 40 + 30 + 50
+LAUNCH_EXTRA_SEC = 60 + 60 + 10 + 55 + 40 + 30 + 50 + 4
 
 
 @mcp.tool()
@@ -336,7 +337,9 @@ def guide(section: str | None = None) -> str:
 
 @mcp.tool()
 def version() -> str:
-    """The harness version this server runs (compare with bridge_info's version from status)."""
+    """The harness version this server runs (compare with bridge_info's version from status).
+    At most once a day it asks GitHub whether a newer release exists; then `latest` and `update`
+    are in the reply. Report that to the user; no tool updates the harness."""
     return _ctl("version", timeout=30)
 
 

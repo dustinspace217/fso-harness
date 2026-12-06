@@ -69,8 +69,9 @@ from fsoctl import scope  # noqa: E402
 from fsoctl import sound  # noqa: E402
 STOP_WORST = (launcher._RUNNER_EXIT_WAIT + scope.POLITE_STOP_SEC + scope._KILL_WAIT
               + sound.REMOVE_WORST_SEC)
+from fsoctl import update  # noqa: E402
 assert budget >= (240 + launcher._LOCK_WAIT + bridge_install._LOCK_WAIT + 10 + STOP_WORST
-                  + sound.LAUNCH_WORST_SEC), budget
+                  + sound.LAUNCH_WORST_SEC + update.TOTAL_WAIT_SEC), budget
 assert server.TERM_GRACE_SEC >= STOP_WORST + 5, (server.TERM_GRACE_SEC, STOP_WORST)
 assert "--interactive" not in calls[-1][0]          # default: -noninteractive stays on
 server.launch(interactive=True, runtime=600)
