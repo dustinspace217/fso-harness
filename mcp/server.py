@@ -65,15 +65,15 @@ fso-harness drives the FreeSpace Open engine and the qtFRED mission editor headl
 build an engine change, launch a mission, read and change game state, wait for events, compare
 builds or renderers, validate a mod, read a crash, edit a mission.
 
-Test a mission or a change by SCRIPT, not by flying: launch with
+Fastest: test a mission or a change by SCRIPT, not by flying: launch with
 allow_eval=true and every skip_* flag, wait_for state GS_STATE_GAME_PLAY, autopilot on, time
 compression up, then use sexp (eval to ask, run to make anything happen that a mission event
 could) and lua (the build's API: api_docs) while wait_for pins goals, events and ship
-deaths. Watch, don't poll: advance (run N s, pause, report), sitrep, events, summary. Launches
-take a seed; replay and diverge compare runs. Prompts: /fso-harness:watch_mission,
-playtest_mission, test_engine_change, check_mod, compare_builds, read_crash,
-reproduce_multiplayer_bug (more: guide). Multiplayer: match_create, then launch with
-match + role (standalone|host|client).
+deaths. Watch: advance (run N s, pause, report), sitrep, events, summary. Launches take a
+seed; replay and diverge compare runs. Recipes: tool guide (guide watch) or
+/fso-harness:playtest_mission, test_engine_change, check_mod, compare_builds, read_crash,
+reproduce_multiplayer_bug. Multiplayer: match_create, then launch with match + role
+(standalone|host|client).
 
 Rules the tools enforce: lua, post_event and Lua-running sexps need allow_eval (audited); event
 and ship names must exist and may not contain " ! ( ); sexps are capped below 8000 bytes;
@@ -83,12 +83,12 @@ says if it ran), 6 engine gone (crash_report), 7 refused, 8 Lua error, 9 the wor
 failed. Always stop sessions you started.
 
 Lua can crash the engine (a bad name or argument aborts it; pcall does NOT catch that):
-the lua tool refuses unknown library functions (ba.x...) and colon calls on
+the lua tool refuses unknown library functions (ba.x...) and colon calls on the no-self
 control_info functions (use a dot: ci.useButtonControl(-1, "X")) when api_docs is cached
 (reply field lua_check). It cannot see handle types:
 compare handles with getSignature(), read ship-only fields only after getBreedName() == "Ship"
 (a Target or HomingObject can be a missile), and check handle methods in api_docs scripting.lua.
-Flying from Lua: /fso-harness:fly_mission (time compression 100 while Lua flies)."""
+Flying from Lua: guide fly (time compression 100 while a controller flies)."""
 
 mcp = MCPServer("fso-harness", instructions=INSTRUCTIONS)
 

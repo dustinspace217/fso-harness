@@ -105,10 +105,11 @@ bash mcp/register.sh             # registers it with Claude Code at user scope (
 
 - The MCP server sends **instructions** that Claude Code loads at session start, built around the
   thing agents most easily miss: a mission is tested fastest by script (`sexp`, `lua`, `wait_for`),
-  not by flying it.
+  not by flying it. They also name the watching tools (`advance`, `sitrep`, `events`, `summary`)
+  and the `guide` tool as the agent's own way to the recipes.
 - The guide's recipes are MCP **prompts**, usable as commands: `/fso-harness:playtest_mission`,
   `watch_mission`, `test_engine_change`, `check_mod`, `compare_builds`, `read_crash`,
-  `fly_mission`.
+  `reproduce_multiplayer_bug`, `fly_mission`.
 - Every other guide section is one call away: `guide` lists the sections, `guide fly` returns
   "Fly a mission" (the instructions' 2,048-character budget is full).
 - `skills/fso-harness/SKILL.md` is the same guidance as an Agent Skill for tools that load skills
