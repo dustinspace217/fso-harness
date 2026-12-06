@@ -360,6 +360,25 @@ def test_first_divergence_names_the_second_and_the_ships():
     assert observe.first_divergence(a, [])["diverged"] is None      # nothing to compare
 
 
+def test_a_second_only_one_run_recorded_ends_same_until_and_is_named():
+    # b has no checkpoint for second 2 (a lost write): the runs were never compared there
+    a = [_cp(1, "x", {}), _cp(2, "y", {}), _cp(3, "z", {})]
+    b = [_cp(1, "x", {}), _cp(3, "z", {})]
+    r = observe.first_divergence(a, b)
+    assert r["diverged"] is False and r["same_until"] == {"epoch": 0, "second": 1}
+    assert r["first_unpaired"] == {"epoch": 0, "second": 2, "only_in": "a"}
+    # one run restarted (a second run epoch) and the other did not
+    restarted = [_cp(1, "x", {}, epoch=0), _cp(1, "x", {}, epoch=1)]
+    r = observe.first_divergence(restarted, [_cp(1, "x", {}, epoch=0)])
+    assert r["first_unpaired"] == {"epoch": 1, "second": 1, "only_in": "a"}
+    assert r["same_until"] == {"epoch": 0, "second": 1}
+    # a difference after the gap is still found
+    later = observe.first_divergence(a, [_cp(1, "x", {}), _cp(3, "other", {})])
+    assert later["diverged"] is True and later["first"]["second"] == 3
+    assert later["same_until"] == {"epoch": 0, "second": 1}
+    assert observe.first_divergence(a, a)["first_unpaired"] is None
+
+
 def test_first_divergence_aligns_by_run_and_second():
     a = [_cp(1, "x", {}, epoch=0), _cp(1, "y", {"A": "1"}, epoch=1)]
     b = [_cp(1, "x", {}, epoch=0), _cp(1, "y", {"A": "1"}, epoch=1)]
@@ -529,6 +548,9 @@ def test_events_from_files_reports_the_oldest_record_and_skips_malformed_ones(tm
     monkeypatch.setattr(launcher, "alive", lambda sess: False)
     r = observe.events(s.id, 0, 50)
     assert [e["i"] for e in r["events"]] == [5, 6, 7] and r["first"] == 5 and r["next"] == 8
+    # records 1 to 4 never reached the disk: a reader asking from the start is told so, one
+    # asking from record 5 on has lost nothing
+    assert r["dropped"] is True and observe.events(s.id, 5, 50)["dropped"] is False
 
 
 def test_a_refused_bridge_wait_is_raised_not_turned_into_polling(obs):

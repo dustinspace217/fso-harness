@@ -125,7 +125,8 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
     last_i = max(since, 1) - 1          # the live log's records start at 1, and so does `next`
     full = False
     gap = False          # a record number skipped (a lost chunk), or the copy was cut off
-    prev = None
+    prev = 0             # the log starts at record 1, so records lost before the first one kept
+                         # are a gap like any other (they were not flagged when this was None)
     prev_lines = 0       # lines in the last file read
     for n in range(EVENT_FILES):
         if full:                        # limit reached: the later files are not read (TA-18)
@@ -156,7 +157,7 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
                 gap = True
             # a gap counts when a missing number (prev+1 .. i-1) is in the caller's window, and
             # only for records within this page (QA FR6-7, FR7-5)
-            if prev is not None and i != prev + 1 and i - 1 >= since:
+            if i != prev + 1 and i - 1 >= since:
                 gap = True
             prev = i
             if i < since:
@@ -339,15 +340,27 @@ def first_divergence(trace_a: list[dict], trace_b: list[dict]) -> dict:
     """Compare two traces second by second; return what matched and where they first differ."""
     ka = {_key(c): c for c in trace_a}
     kb = {_key(c): c for c in trace_b}
-    common = sorted(ka.keys() & kb.keys())
+    common = ka.keys() & kb.keys()
     out: dict[str, Any] = {"checkpoints": {"a": len(ka), "b": len(kb), "common": len(common)},
-                           "diverged": None, "first": None, "same_until": None}
+                           "diverged": None, "first": None, "same_until": None,
+                           "first_unpaired": None}
     if not common:
         return out
-    for key in common:
+    # In order over every second EITHER run recorded: a second only one of them has (a run that
+    # restarted, a checkpoint lost to a failed write) was never compared, so "the same until"
+    # must not reach past it. It is named; the comparison of the paired seconds goes on.
+    unbroken = True
+    for key in sorted(ka.keys() | kb.keys()):
+        if key not in common:
+            if out["first_unpaired"] is None:
+                out["first_unpaired"] = {"epoch": key[0], "second": key[1],
+                                         "only_in": "a" if key in ka else "b"}
+            unbroken = False
+            continue
         a, b = ka[key], kb[key]
         if a["h"] == b["h"] and a.get("mission") == b.get("mission"):
-            out["same_until"] = {"epoch": key[0], "second": key[1]}
+            if unbroken:
+                out["same_until"] = {"epoch": key[0], "second": key[1]}
             continue
         sa = a.get("ships") if isinstance(a.get("ships"), dict) else {}
         sb = b.get("ships") if isinstance(b.get("ships"), dict) else {}

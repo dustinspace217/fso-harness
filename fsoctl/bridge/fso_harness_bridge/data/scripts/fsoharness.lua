@@ -1924,13 +1924,14 @@ end
 
 -- ---- per-frame bookkeeping: goal and event changes, the trace -----------------------------------
 H.POLL_EVERY_SEC = 1.0         -- goals and events are compared once per mission second
-H.EVENT_POLL_MAX = 100         -- events compared (each costs two sexp evaluations)
-H.poll_mark = { sec = nil, epoch = nil, goals = {}, events = {} }
+H.EVENT_POLL_MAX = 100         -- events compared in one pass (each costs two sexp evaluations)
+-- event_at: the last event index compared; the next pass goes on from there and round again
+H.poll_mark = { sec = nil, epoch = nil, goals = {}, events = {}, event_at = 0 }
 
 local function poll_changes()
 	local P = H.poll_mark
 	if P.epoch ~= H.run_epoch then
-		P.epoch, P.goals, P.events = H.run_epoch, {}, {}
+		P.epoch, P.goals, P.events, P.event_at = H.run_epoch, {}, {}, 0
 		H.log_event("mission", { mission = mn.getMissionFilename(), epoch = H.run_epoch,
 		                         seed = H.switches.seed or json.null })
 		H.termination = nil
@@ -1948,7 +1949,16 @@ local function poll_changes()
 	-- asked for it (switches.poll_events; fsoctl always does). A bridge booted without that
 	-- switch (the unit tier) evaluates no sexp of its own.
 	if H.switches.poll_events ~= true then return end
-	for i = 1, math.min(#mn.Events, H.EVENT_POLL_MAX) do
+	-- Every event is compared, EVENT_POLL_MAX of them a pass, going round: WHY not only the
+	-- first EVENT_POLL_MAX (as before): a mission with more events had the later ones never
+	-- compared, so their changes were never logged and an `event` interrupt on them never
+	-- fired, with nothing saying so. The cost of the bound is lateness, not loss: in a mission
+	-- of N events a change is logged up to ceil(N / EVENT_POLL_MAX) seconds after it happened.
+	local total = #mn.Events
+	local i = P.event_at
+	if i > total then i = 0 end         -- the list is never shorter in one run; stay in range
+	for _ = 1, math.min(total, H.EVENT_POLL_MAX) do
+		i = i % total + 1
 		local name = mn.Events[i].Name
 		local ok, st = pcall(H.event_status, name)
 		if ok then
@@ -1958,6 +1968,7 @@ local function poll_changes()
 			P.events[name] = st
 		end
 	end
+	P.event_at = i
 end
 
 -- Trace: one checkpoint per mission second; a checkpoint hashes every ship's position (0.1 m),
@@ -2537,8 +2548,12 @@ local function advance_finish(A)
 		interrupt = A.hit or json.null, player = player_brief(),
 		event_counts = setmetatable(counts, { __jsontype = "object" }),
 		events = digest.events, events_truncated = digest.next < H.evlog.next,
+		-- records the ring had already pushed out before this digest was read
+		events_dropped = digest.dropped,
 		damage_carried_in = A.carried, open_damage = A.open_damage,
-		cursor = H.evlog.next })
+		-- the record after the last one SHOWN: `events` from here goes on with what a cut
+		-- digest left out. (It was the log's end, which skipped them.)
+		cursor = digest.next })
 end
 
 -- Why a running advance stops on this frame, or nil to keep running (sets A.hit for interrupts).

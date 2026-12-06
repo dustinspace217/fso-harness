@@ -76,7 +76,8 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   `player_hit`, `player_hull_below:50`, `message`, `death` or `death:Alpha 2`, `arrive`,
   `depart`, `goal`, `event`, `collision`; or `until_kind`/`until_value`, any `wait_for`
   condition. The reply says why it stopped and what happened meanwhile (`event_counts`, the
-  first 30 `events`, the player's hull and shields) and gives a `cursor`. Not in multiplayer.
+  first 30 `events`, the player's hull and shields) and gives a `cursor`: `events` from it goes
+  on after the ones shown (`events_truncated` says there are more). Not in multiplayer.
 - **What happened:** `events` from a cursor (pass the last reply's `next` as `since`). Deaths
   name the killer ship and weapon class; damage comes summed per second; goal and event changes,
   messages, arrivals and departures, contacts and state changes are there too, each with gameplay
@@ -105,7 +106,8 @@ refused; `crash_report` finds no core dump. A packed AppImage cannot be read: it
 hooks stay off (no deaths, arrivals, departures, messages or damage; the interrupts and waits fed
 by them are refused) and it gets a seed only when you give one. Engines older than 23.0 have no
 -seed. Goal changes, event
-changes, contacts and state changes are polled and always there.
+changes, contacts and state changes are polled and always there (events 100 a second: in a
+mission with more, a change shows up to a few seconds late).
 
 **Repeating a run.** Every single-player game `launch` on a build that has `-seed` gets a seed
 (yours with `seed`, or a random one; `seed: 0` for none; qtFRED and multiplayer sessions get

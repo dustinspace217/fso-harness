@@ -1129,7 +1129,7 @@ def _repeat_switches(req: LaunchRequest) -> dict:
         seed = None
     return {"seed": seed, "hooks": feats["hooks"] if scanned else None,
             # The bridge compares mission event states once per mission second for the event
-            # log (two sexp evaluations per event, at most 100 events).
+            # log (two sexp evaluations per event, at most 100 events a second, going round).
             "poll_events": True,
             # The bridge this launch installs has the observation commands (wait, advance,
             # events, sitrep, trace...). Python reads it from the session record to choose the

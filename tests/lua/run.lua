@@ -1662,6 +1662,33 @@ test("event_changes_are_polled_only_when_asked", function(W)
 	eq(#e, 1, "one event changed"); eq(e[1].name, "Arrival", "name"); eq(e[1].status, "true", "status")
 end)
 
+test("every_event_of_a_long_mission_is_watched_a_bounded_number_a_second", function(W)
+	-- 250 events: the 230th must not be invisible (it was, when only the first 100 were compared)
+	W.events = {}
+	for n = 1, 250 do W.events[n] = stubs.handle({ Name = "E" .. n }) end
+	local H = boot(W, { poll_events = true })
+	local changed = false
+	W.sexp_fn = function(text)
+		return changed and string.find(text, "is-event-true", 1, true) ~= nil
+			and string.find(text, "!E230!", 1, true) ~= nil   -- a name is quoted with ! in a sexp
+	end
+	for sec = 11, 13 do                 -- three passes see every event once (the baseline)
+		W.mission_time = sec
+		local before = #W.sexps
+		frames(H, 1)
+		truthy(#W.sexps - before <= 2 * H.EVENT_POLL_MAX, "at most EVENT_POLL_MAX events a pass")
+	end
+	eq(#H.read_events(0, 100, { "event" }).events, 0, "a first look logs nothing")
+	changed = true
+	for sec = 14, 16 do
+		W.mission_time = sec
+		frames(H, 1)
+	end
+	local e = H.read_events(0, 100, { "event" }).events
+	eq(#e, 1, "the change past the first 100 is logged"); eq(e[1].name, "E230", "which")
+	eq(e[1].status, "true", "its new status"); eq(e[1].was, "pending", "what it was")
+end)
+
 test("the_event_log_is_copied_to_disk_in_chunks", function(W)
 	local H = boot(W)
 	H.EVFILE_CHUNK, H.EVFILE_MAX_CHUNKS = 2, 3
@@ -2160,6 +2187,11 @@ test("a_busy_advance_still_reports_the_open_second", function(W)
 	local r = reply(W, 1).result
 	truthy(r.events_truncated, "more than the digest holds")
 	eq(#r.open_damage, 1, "the open second is still reported (FR2-5)")
+	-- the cursor goes on after the 30 shown: reading from it gives the rest, none skipped
+	eq(#r.events, 30, "the digest's size"); eq(r.cursor, r.events[30].i + 1, "cursor after the last shown")
+	local rest = H.read_events(r.cursor, 100, { "message" }).events
+	eq(#rest, 10, "the ten messages the digest left out"); eq(rest[1].text, "m31", "none skipped")
+	eq(r.events_dropped, false, "nothing was pushed out of the ring")
 end)
 
 -- ---- QA round 6 (fix-round seat FR3) ------------------------------------------------------------
