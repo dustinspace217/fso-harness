@@ -2,8 +2,8 @@
 
 ## Status (updated 2026-12-06)
 Phase: 2 of 2 (`fsoctl update`; phase 1, the notice, merged as 64fb375)
-Done: phase 1 with its QA; for phase 2 the design, a design seat (BUILD WITH CHANGES), Dustin's three rulings, the command, its tests against real git repositories, the review (three seats, a mutation run, cross-examination), a cross-family pass (three other model families) and four fix rounds, each read by one seat
-Next: one seat on the whole PR, then PR, CI on three systems, merge; the release v0.2.0 waits on Dustin's answer to issue #25
+Done: phase 1 with its QA; for phase 2 the design, a design seat (BUILD WITH CHANGES), Dustin's three rulings, the command, its tests against real git repositories, the review (three seats, a mutation run, cross-examination), a cross-family pass (three other model families), five fix rounds (the first four each read by one seat) and one seat on the whole PR
+Next: PR, CI on three systems, merge; the release v0.2.0 waits on Dustin's answer to issue #25
 Blocked: the release only (issue #25: refuse during a rebase or bisect, or not)
 
 ## Goal (quoted)
@@ -80,9 +80,9 @@ the code comes only from the harness's own repository address, one tag, fast-for
 from the new code is run. Order: refuse what can be refused (macOS, no terminal without --yes, no
 git, not the top folder of a clone, sessions running), ask GitHub, fetch `refs/tags/vB` from the fixed HTTPS address into
 a ref of its own (`refs/fso-harness/release`) with --no-tags, ask about sessions again,
-`git merge --ff-only --no-overwrite-ignore` of that ref, then report
-(whether the commit moved, whether mcp/setup.* changed, what is left to do) with code that cannot
-fail the command. Every git call: full path, fixed arguments, no stdin, no prompts, the caller's
+`git merge --ff-only --no-overwrite-ignore --no-autostash --no-squash` of that ref, check that
+the clone is at the release, then report (whether the commit moved, whether mcp/setup.*
+changed, what is left to do) with code that a git which cannot answer does not fail. Every git call: full path, fixed arguments, no stdin, no prompts, the caller's
 GIT_DIR-style variables removed, a timeout (exit 5). Probe 2026-12-06: the fetch-one-tag and
 fast-forward steps work for a lightweight and an annotated tag; a missing tag fails cleanly; an
 overlapping local edit makes git refuse and leaves the file.
@@ -124,7 +124,8 @@ overlapping local edit makes git refuse and leaves the file.
   container or wrapper passes that way (a proxy, safe.directory). Two reviewers caught it; the
   three configuration variables stay now. Its first clone test compared a path printed by git
   and reported every git failure as "not a clone"; replaced as in (5).
-- **Phase 2, known limits (accepted, stated in the module and the README).** A launch that is
+- **Phase 2, known limits (accepted; in the module, the README or an error's hint, except the
+  last, which is recorded here only).** A launch that is
   still starting, and an idle MCP server, are not seen by the session check. The terminal rule
   is a speed bump, not a lock. The user's own git configuration and hooks apply. A merge killed
   at its 60 s limit can leave the clone part-way (the hint says to run `git status`). The

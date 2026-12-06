@@ -2,7 +2,8 @@
 
 "upstream" stands for the harness's GitHub repository: the verb's REPO_URL points at it, so the
 fetch is a real `git fetch` of one tag, only local. GitHub's answer about the latest release is
-replaced. No test here touches the network. CI runs this file on Linux, Windows and macOS.
+replaced. No test here touches the network. CI runs this file on Linux and Windows as gates and
+on macOS in the census job.
 """
 import argparse
 import builtins
@@ -224,7 +225,8 @@ def test_a_clone_already_at_the_release_reports_that_nothing_moved(world, monkey
     r = world.run("--yes")
     assert merged
     assert r["updated"] is False and (r["from"], r["to"]) == ("0.2.0", "0.3.0")
-    assert "already holds release v0.3.0" in r["note"] and "next" not in r    # nothing to restart
+    assert "v0.3.0 is already in this clone's history" in r["note"]
+    assert "next" not in r                                   # nothing to restart
     assert r["clone"] == str(world.clone)
     assert world.head() == before
 
@@ -315,6 +317,21 @@ def test_a_merge_that_git_calls_done_but_is_not_the_release_is_a_failure(world, 
     assert world.head() != git(world.upstream, "rev-parse", "v0.3.0^{commit}")
 
 
+@pytest.mark.parametrize(("before", "after", "release"), [(None, "aaa", "rrr"),
+                                                         ("bbb", None, "rrr"),
+                                                         ("bbb", "aaa", None)],
+                         ids=["before-unknown", "after-unknown", "release-unknown"])
+def test_a_commit_git_could_not_name_never_fails_a_finished_update(monkeypatch, before, after,
+                                                                  release):
+    # the check speaks only when all three commits are known; with all three, these would fail
+    monkeypatch.setattr(selfupdate, "_release_commit", lambda git_path: release)
+    monkeypatch.setattr(selfupdate, "_git", lambda *a, **k: pytest.fail("git was asked"))
+    assert selfupdate._refuse_unless_landed("git", before, after, "0.3.0") is None
+    monkeypatch.setattr(selfupdate, "_release_commit", lambda git_path: "rrr")
+    with pytest.raises(HarnessError):
+        selfupdate._refuse_unless_landed("git", "bbb", "aaa", "0.3.0")
+
+
 def test_a_clone_already_past_the_release_reports_that_nothing_moved(world):
     # on the branch tip, beyond the release, with a VERSION that still says 0.2.0
     world.release("0.3.0")
@@ -322,7 +339,7 @@ def test_a_clone_already_past_the_release_reports_that_nothing_moved(world):
     git(world.clone, "pull", "-q", "--ff-only", str(world.upstream), "main")
     before = world.head()
     r = world.run("--yes")
-    assert r["updated"] is False and "already holds release v0.3.0" in r["note"]
+    assert r["updated"] is False and "v0.3.0 is already in this clone's history" in r["note"]
     assert world.head() == before and words(world.clone / "f.txt") == ["past", "the", "release"]
 
 
@@ -493,8 +510,9 @@ def test_a_copy_that_is_not_a_clone_is_refused(world, tmp_path, monkeypatch):
         world.run("--yes")
     # git's own reason is in the message; nothing about "inside another repository"
     assert e.value.code == EXIT_REFUSED and world.asked == []
-    # git's own reason follows our words (not asserted: git may be translated)
-    assert "git cannot use" in e.value.message or "not the top folder" in e.value.message
+    # git's own reason follows these words (not asserted: git may be translated). Not "inside
+    # some other repository", which this folder is not.
+    assert "git cannot use" in e.value.message
 
 
 def test_a_copy_that_sits_inside_some_other_repository_is_refused(world, monkeypatch):
@@ -594,8 +612,8 @@ def test_the_fetch_takes_one_tag_from_the_harness_address_and_nothing_else(world
 @pytest.mark.parametrize("breaks", ["rev-parse", "diff"])
 @pytest.mark.parametrize("error", [subprocess.TimeoutExpired("git", 60), FileNotFoundError("git")],
                          ids=["timeout", "git-gone"])
-def test_nothing_after_the_merge_can_turn_the_update_into_a_failure(world, monkeypatch, breaks,
-                                                                   error):
+def test_a_git_that_fails_after_the_merge_does_not_fail_the_update(world, monkeypatch, breaks,
+                                                                  error):
     world.release("0.3.0")
     merged = _no_harness_import_after_the_merge(monkeypatch)
     real = subprocess.run

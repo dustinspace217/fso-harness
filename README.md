@@ -132,8 +132,8 @@ It asks GitHub which release is the latest, fetches that one tag from the harnes
 clone to it. That never loses work: git refuses when a local edit or an untracked file (ignored
 ones included) would be overwritten or your branch has commits of its own, and keeps edits to
 files the release does not touch. It refuses while a harness session runs (it looks twice, but
-cannot see a launch that is still starting, nor, on Windows, a session of another login or
-runtime folder: do not start one while it runs). Do not run it in
+cannot see a launch that is still starting, an idle MCP server, nor, on Windows, a session of
+another login or runtime folder: do not start one while it runs). Do not run it in
 the middle of a rebase or a bisect of the clone: git moves the commit out from under them and
 does not refuse. The command itself
 runs nothing from the new code: when it is done it tells you to restart Claude Code sessions (an
@@ -142,21 +142,22 @@ run `bash mcp/setup.sh` (Windows: `powershell -ExecutionPolicy Bypass -File mcp\
 again. The bridge in the game folder is
 replaced at the next launch. It is git that does the work, so your own git configuration and
 hooks apply as for any git command (fixed for its own run: no auto-stash, no squash, git's own
-credential prompts off, and a limit on a stalled download). It needs git 2.27 or newer. One ref stays behind in
-the clone, `refs/fso-harness/release`, pointing at the last release fetched.
+credential prompts off, and a limit on a stalled download). It needs git 2.27 or newer. One ref
+stays behind in the clone, `refs/fso-harness/release`, pointing at the last release fetched.
 
 `fsoctl update` is for a person. It is not an MCP tool, and when it is not run at a terminal (a
-script, most agent shells, or its output piped somewhere) it refuses unless given `--yes`. That
+cron job, most agent shells, or its output piped somewhere) it refuses unless given `--yes`. That
 stops an agent from running it by reflex; it is not a lock, since anything that can run commands
 can pass the flag. An agent should pass it only when you asked it to update. Not available on
 macOS yet, and not for a copy installed with `uv tool install .` (update the clone and install
 again). By hand, the same thing is:
 
 ```
-cd /path/to/fso-harness
+cd /path/to/fso-harness          # stop harness sessions first
 git pull --ff-only               # the tip of the branch you track, which may be past the release
 bash mcp/setup.sh                # reinstalls the MCP server's pinned package. Windows:
                                  # powershell -ExecutionPolicy Bypass -File mcp\setup.ps1
+                                 # then restart Claude Code sessions: they load the new server
 ```
 
 What the check does: at most once every 24 hours, one HTTPS request to

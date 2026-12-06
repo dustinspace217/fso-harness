@@ -6,11 +6,11 @@ the harness changes its own code, and it is built so that a person decides it (o
 
 - It is a command-line verb only. The MCP server has no tool for it (tests pin that), so an agent
   cannot update the harness through its tools.
-- When it is not run at a terminal (a pipe-backed agent shell, a script, cron) it refuses unless
-  --yes is given, and the refusal tells an agent to stop and tell its user. This is a speed bump
-  for the reflex "the notice named a command, run it", not a lock: anything that can run
-  commands can pass --yes or sit behind a terminal. What actually tells an agent not to update
-  is the notice text and the guide.
+- When it is not run at a terminal (a pipe-backed agent shell, cron, output sent to a file) it
+  refuses unless --yes is given, and the refusal tells an agent to stop and tell its user. This
+  is a speed bump for the reflex "the notice named a command, run it", not a lock: anything that
+  can run commands can pass --yes or sit behind a terminal. What actually tells an agent not to
+  update is the notice text and the guide.
 
 What it does, and what it leaves to git:
 - It asks GitHub which release is the latest (update.newest_release, the notice's own request).
@@ -30,7 +30,7 @@ What it does, and what it leaves to git:
 
 Nothing is fetched or merged while a harness session runs: the code under a running session must
 not change, and the bridge in the game folder is replaced at the next launch. Sessions are asked
-about twice, before anything and again right before the merge. LIMITS, all in the README: a
+about twice, before anything and again right before the merge. LIMITS (README "Updating"): a
 launch that is still starting has no session yet and is not seen, neither is an idle MCP server,
 and on Windows only sessions of the same login and runtime folder are. git does not refuse a
 fast-forward in the middle of a rebase or a bisect (probed 2026-12-06: the commit moves under
@@ -98,7 +98,7 @@ _RELEASE_REF = "refs/fso-harness/release"
 
 def _configure(p: argparse.ArgumentParser) -> None:
     p.add_argument("--yes", action="store_true",
-                   help="run without a terminal (a script, or an agent the user asked to update)")
+                   help="run without a terminal (cron, a pipe, an agent the user asked to update)")
 
 
 def _git(git: str, *args: str, timeout: float = _LOCAL_TIMEOUT_SEC) -> subprocess.CompletedProcess:
@@ -157,7 +157,7 @@ def _refuse_while_sessions_run() -> None:
         units = scope.active_units()
     except (HarnessError, OSError, subprocess.TimeoutExpired) as e:
         raise HarnessError(EXIT_FAILED, "could not tell whether harness sessions are running: "
-                           f"{getattr(e, 'message', e)}",
+                           f"{e.message if isinstance(e, HarnessError) else e}",
                            "your files and branch were left as they are. Fix that and run "
                            "`fsoctl update` again, or follow the manual steps in README "
                            '"Updating"') from e
@@ -180,8 +180,8 @@ def _preflight(yes: bool) -> str:
                            'the manual steps in README "Updating" work there')
     if not yes and not _at_terminal():
         # The hint is what an agent reads next (errors.py), and the agents that get here are the
-        # ones that ran the command without being asked: it must not hand them the way through.
-        # --yes is in --help and the README, for the person who wants it.
+        # ones that ran the command without being asked: it must not name the flag as the next
+        # thing to try. --yes is in --help and the README, for the person who wants it.
         raise HarnessError(EXIT_REFUSED, "fsoctl update is for a person at a terminal",
                            "its input and its output must both be a terminal (a pipe or a "
                            "captured output is not one); `fsoctl update --help` has more. An "
@@ -257,8 +257,8 @@ def _fast_forward(git: str, newest: str) -> None:
 
 def _setup_changed(git: str, before: str | None, after: str | None) -> bool | None:
     """True when the MCP server's setup scripts differ between the two commits, False when they do
-    not, None when it could not be worked out. Never raises: it runs after the merge, where
-    nothing may turn a finished update into a failed command."""
+    not, None when it could not be worked out. Never raises: it runs after the merge, where a
+    git that cannot answer must not turn a finished update into a failed command."""
     if not before or not after:
         return None
     try:
@@ -325,9 +325,13 @@ def _report(git: str, before: str | None, newest: str) -> dict:
         after = None
     _refuse_unless_landed(git, before, after, newest)
     if after is not None and after == before:
-        # git said "Already up to date": the clone holds the release though its VERSION is older
+        # git said "Already up to date". What was checked is the history, not the files, and
+        # the note says no more than that (a merge commit made by a strategy that keeps the
+        # old files also has the release in its history).
         return {"updated": False, "from": VERSION, "to": newest, "clone": str(REPO),
-                "note": f"this clone already holds release v{newest}; nothing was moved"}
+                "note": f"release v{newest} is already in this clone's history; nothing was "
+                        f"moved. If `fsoctl version` still says {VERSION}, look at `git log -1` "
+                        "in the clone"}
     setup = _setup_changed(git, before, after)
     steps = ["restart Claude Code sessions: an MCP server that is still running starts the new "
              "code on its next tool call"]
@@ -355,8 +359,9 @@ def _update(args: argparse.Namespace) -> dict:
     if newest is None:
         raise HarnessError(EXIT_FAILED, "could not learn the latest release from GitHub",
                            "nothing was changed. Check the network (GitHub is given "
-                           f"{update.ASKED_WAIT_SEC:.0f} seconds to answer), or no release is "
-                           'published yet; README "Updating" has the manual steps')
+                           f"{update.ASKED_WAIT_SEC:.0f} seconds to answer, and limits how often "
+                           "one address may ask), or no release is published yet; README "
+                           '"Updating" has the manual steps')
     mine, theirs = update.parse(VERSION), update.parse(newest)
     if mine is None or theirs is None or theirs <= mine:
         return {"updated": False, "version": VERSION, "latest": newest}
