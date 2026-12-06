@@ -97,12 +97,12 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
 Deaths, arrivals, departures, subsystems, messages and damage come from engine hooks the build
 must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, "not in this
 build", "not listed by the harness", or why it failed. A release build is run unpacked
-(`--appimage-extract`) through its `AppRun`; fsoctl reads the engine that script starts. AppRun
-passes its arguments on unquoted, so a pilot, mod, mission or extra argument with a space or
-`* ? [` is refused for it (the engine in `bin/` needs AppRun's `LD_LIBRARY_PATH` to start). A
-packed AppImage cannot be read (it runs only with `--network real` where FUSE works): its hooks
-stay off (no deaths, arrivals, departures, messages or damage; the interrupts and waits fed by
-them are refused) and it gets a seed only when you give one. Engines older than 23.0 have no
+(`--appimage-extract`) through its `AppRun`; fsoctl reads the engine that script starts to
+learn its seed flag and hooks. Known limits of an AppRun session, as before this feature: AppRun
+passes its arguments on unquoted, so a pilot or mod name with a space reaches the engine split;
+`--sound` is refused; `crash_report` finds no core dump. A packed AppImage cannot be read: its
+hooks stay off (no deaths, arrivals, departures, messages or damage; the interrupts and waits fed
+by them are refused) and it gets a seed only when you give one. Engines older than 23.0 have no
 -seed. Goal changes, event
 changes, contacts and state changes are polled and always there.
 

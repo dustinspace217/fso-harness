@@ -9,7 +9,6 @@ import pytest
 from fsoctl import compare, features, launcher, record, session
 from fsoctl.errors import EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
-from tests.release_layout import release
 
 IMAGE = (b"junk\0-seed\0more\0-fixed_dt\0On Ship Damage\0Called On Ship Arrive hook\0"
          b"On Ship Depart\0")
@@ -165,15 +164,3 @@ def test_a_build_whose_strings_are_hidden_is_reported_as_unscanned():
     assert any("could not be scanned" in n for n in note)
     assert launcher._repeat_switches(LaunchRequest(binary="x", kind="qtfred")) == {
         "seed": None, "hooks": [], "poll_events": False, "observe": 0}
-
-
-def test_an_apprun_refuses_values_its_unquoted_args_would_split(tmp_path):
-    # QA FR10-2: AppRun passes $@ unquoted; a plain engine binary is not affected
-    apprun, engine = release(tmp_path / "r")
-    with pytest.raises(HarnessError) as e:
-        launcher._check_launcher_args(LaunchRequest(binary=str(apprun), pilot_name="Harness Pilot"))
-    assert e.value.code == EXIT_USAGE and "unquoted" in e.value.message
-    with pytest.raises(HarnessError):
-        launcher._check_launcher_args(LaunchRequest(binary=str(apprun), mods=["Blue Planet"]))
-    launcher._check_launcher_args(LaunchRequest(binary=str(apprun), mods=["BluePlanet"]))
-    launcher._check_launcher_args(LaunchRequest(binary=str(engine), pilot_name="Harness Pilot"))

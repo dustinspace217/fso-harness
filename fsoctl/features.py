@@ -98,9 +98,9 @@ def engine_file(binary: Path) -> Path:
     """Return the file to scan for `binary`: itself, or, when it is the launcher script of an
     unpacked release (AppRun, which runs bin/fs2_open_* beside it with the same arguments), the
     engine that script starts. The script holds none of the engine's strings, so scanning it
-    would find nothing. The process that runs is that engine too (AppRun execs it), so crash and
-    sound lookups use this file as well. A script whose engine cannot be found is returned as it
-    is (and then reads as unscanned)."""
+    would find nothing. Used for the feature scan only: crash_report, --sound and the api_docs
+    cache still go by the launched path (their gaps for an AppRun session: fso-harness DEF-Q-05).
+    A script whose engine cannot be found is returned as it is (and then reads as unscanned)."""
     try:
         with open(binary, "rb") as f:
             head = f.read(_LAUNCHER_READ_MAX)

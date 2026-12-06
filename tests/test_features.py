@@ -87,7 +87,8 @@ def test_the_interrupt_hook_maps_agree():
     assert bridge == observe._INTERRUPT_HOOKS
 
 
-def test_the_exec_line_picks_the_engine_and_only_an_apprun_gets_the_bin_guess(tmp_path):
+def test_the_exec_line_picks_the_engine_and_only_an_apprun_gets_the_bin_guess(tmp_runtime,
+                                                                              tmp_path):
     """QA FR10-3: with two engines in bin/ the exec line decides; without one, only a script
     named AppRun may guess the single engine beside it (another wrapper may run some other
     engine), and an unsearchable bin/ reads as the script, not a traceback (FR10-8)."""

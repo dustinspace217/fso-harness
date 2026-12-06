@@ -24,7 +24,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import features, launcher, paths, platform, shadowdir
+from . import launcher, paths, platform, shadowdir
 from .cli import register
 from .errors import EXIT_ENGINE, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
@@ -94,9 +94,7 @@ def cache_dir(binary: str, mods: list[str]) -> Path:
     key = json.dumps([str(fs2), mods, _mod_fingerprint(fs2, mods)])
     mods_hash = hashlib.sha256(key.encode()).hexdigest()[:8]
     base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    # keyed on the engine a release's AppRun starts, not the script (QA FR10-6)
-    engine_hash = _file_hash(features.engine_file(Path(binary)))
-    return base / "fso-harness" / "docs" / f"{engine_hash}-{mods_hash}"
+    return base / "fso-harness" / "docs" / f"{_file_hash(Path(binary))}-{mods_hash}"
 
 
 def _json_reason(text: str) -> str | None:

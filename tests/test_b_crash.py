@@ -6,7 +6,6 @@ import subprocess
 import pytest
 
 from fsoctl import crash, scope, session
-from tests.release_layout import release
 
 
 def _s(**kw):
@@ -185,14 +184,3 @@ def test_report_matches_the_core_on_the_sessions_binary(tmp_runtime, ended, monk
     assert crash.report(s.id)["core"] is None
     monkeypatch.setattr(crash, "_coredumps_json", lambda since: _rows(corefile="missing"))
     assert crash.report(s.id)["core"]["exe"] == "/x/fs2_open"
-
-
-def test_a_release_launched_through_apprun_finds_the_engines_core(tmp_runtime, ended, monkeypatch,
-                                                                  tmp_path):
-    # QA FR10-1: AppRun execs the engine in the same pid, and the dump records the engine's path
-    apprun, engine = release(tmp_path / "squashfs-root")
-    s = _s(status="exited", engine_pid=4242, binary=str(apprun),
-           exit_info={"returncode": -11, "signal": "SIGSEGV", "at": 1_000_005.0})
-    monkeypatch.setattr(crash, "_coredumps_json",
-                        lambda since: _rows(exe=str(engine.resolve()), corefile="missing"))
-    assert crash.report(s.id)["core"]["exe"] == str(engine.resolve())

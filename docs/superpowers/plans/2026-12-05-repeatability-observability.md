@@ -1,9 +1,9 @@
 # Repeatability, observation and lighter runs (2026-12-05)
 
-## Status (updated 2026-12-05)
-Phase: 2 of 4 (harness additions)
-Done: Phase 1; Phase 2 built (damage wait, events on disk, Lua seed, reply-poll backoff, bridge_info verb), unit tier 2042 passed / 0 failed
-Next: QA of phases 1-2 (Discussion #16, issues #2-#15): fix rounds 1-8 done with a fix-round seat after each; then the whole-PR seat, regression set, receipt, push
+## Status (updated 2026-12-06)
+Phase: 2 of 4 (harness additions), in QA
+Done: Phase 1; Phase 2 built; QA rounds 1-15 local (pushed head is still 2154e24, pre-QA). Round 15 took round 14's AppRun extras back out (DEF-Q-05)
+Next: disposition the Fable seat's read of rounds 9-14; one fix-round seat on the last round; engine tier on the final commit; receipt; push
 Blocked: nothing
 
 ## Goal (quoted)
@@ -99,6 +99,17 @@ Discussions. Phase 3 gets its own full QA.
   measuring (a 60-line chunk rewrite 0.063 ms vs 0.056 ms for 20 lines; the per-frame command listing
   0.025 ms with a few files vs 0.95 ms with 2,440): fewer, larger files cost less.
 
+- **QA rounds 9-15, scope (other; written at the round 15 takeover, 2026-12-06).** The PR was +1880 code
+  lines as pushed; fourteen fix rounds added +752. Rounds 10-14 answered a reviewer's inference that
+  packed AppImages are a harness use case (Dustin: "I have never been asked or thought about appimage
+  releases in the context of this harness"), then extended an AppRun fix to crash_report, --sound, the
+  api_docs cache and argument checks, which predate this PR. Round 15 keeps one thing from that line:
+  the feature scan reads the engine a release's AppRun starts (so a release run the usual way gets
+  the seed and hooks). The four round-14 extensions are reverted and tracked as DEF-Q-05. Rule for the
+  remaining rounds: code only for a defect in a feature this PR adds; anything else is recorded, not
+  built. Effect on function: an AppRun session's crash_report, --sound and argument handling behave as
+  they did before this PR.
+
 ## Appendix: Deferments originated in Phases 1-2 (QA of PR #1)
 - **DEF-Q-01** · found by CR-15 and SL-14 (converged), sharpened by FR2-3/FR3-4 · decided at 8e1c787 ·
   defer target: indefinite (issue #14) · MEDIUM · The bridge lists its channel folder every frame to
@@ -133,15 +144,30 @@ Discussions. Phase 3 gets its own full QA.
   unseeded by default, so its runs do not repeat. compare and replay still pass a seed (they make
   it explicit). Options: keep the seed by default and rely on the documented 23.0 floor (round 10),
   or keep round 11's rule. Obsolete if DEF-Q-03 (scanning inside AppImages) lands.
+- **DEF-Q-05** · found by FR10-1/-2/-5/-6 and FR11-1..-6 (fix-round seats after rounds 13 and 14) ·
+  decided at round 15 · defer target: its own PR (indefinite) · MEDIUM · For a session started through
+  an unpacked release's AppRun (all pre-existing): crash_report never finds the core dump (the dump
+  records the engine's path, the session the script's); --sound is refused (ldd of a script); AppRun
+  passes $@ unquoted, so a value with a space is split, and its own path may not hold a space; the
+  api_docs cache is keyed on the script's bytes; qtFRED's AppRun is not recognised. Why deferred:
+  round 14 fixed four of these by substituting features.engine_file for the launched path, and its
+  reviewer showed that premise false (the identity is the engine file PLUS AppRun's LD_LIBRARY_PATH,
+  taken at launch: on release 26.2.0 ldd without it resolves the system libopenal 1.24.2 while the
+  engine loads the bundled 1.23.1). Fix direction: record the engine identity (resolved engine path
+  and the loader environment the script sets) in the session at launch; crash, sound and docs read
+  it; refuse or quote arguments by what the script does with $@. Detection today: --sound refuses
+  loudly; crash_report returns core None; the guide names all three. Obsolete if release builds stop
+  being run through AppRun.
 
 ## Deferments register
 | ID | Severity | Title | Defer target | Status |
 |---|---|---|---|---|
 | DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14) | open |
 | DEF-Q-02 | LOW | Trace runs in every session though only fixed-step runs compare | Phase 3 | open |
+| DEF-Q-05 | MEDIUM | AppRun sessions: crash_report core match, --sound, unquoted arguments, docs cache key, qtFRED AppRun | own PR, indefinite | open |
 
 ### Resolved
 | ID | Severity | Title | Resolved by |
 |---|---|---|---|
-| DEF-Q-03 | MEDIUM | AppImage engines cannot be scanned | 08c8e0f (scan the engine AppRun starts) and round 14 (crash, sound and docs use it too; AppRun's unquoted arguments refused): release builds run unpacked through AppRun, the way they have been run here |
-| DEF-Q-04 | MEDIUM | Default seed on unscanned builds | 08c8e0f: the harness's release path (an unpacked AppRun) is scanned, so it keeps its seed (Dustin, 2026-12-06: "I want you to be able to continue using the harness as you have been"). Accepted residual: a packed AppImage, which runs only with `--network real` where FUSE works, stays unscanned and gets a seed only when one is given |
+| DEF-Q-03 | MEDIUM | AppImage engines cannot be scanned | 08c8e0f: the feature scan reads the engine a release's AppRun starts; release builds run unpacked through AppRun, the way they have been run here. The other AppRun gaps are DEF-Q-05 |
+| DEF-Q-04 | MEDIUM | Default seed on unscanned builds | 08c8e0f: the harness's release path (an unpacked AppRun) is scanned, so it keeps its seed (Dustin, 2026-12-06: "I want you to be able to continue using the harness as you have been"). Accepted residual: a packed AppImage stays unscanned and gets a seed only when one is given |

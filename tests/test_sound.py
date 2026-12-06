@@ -16,7 +16,6 @@ import pytest
 from fsoctl import channel, cli, launcher, openal_names, runner, scope, session, sound
 from fsoctl.errors import EXIT_LAUNCH, EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
-from tests.release_layout import release
 
 # The real functions, captured at import, before conftest's autouse fixture replaces them.
 _REAL_PACTL = sound._pactl
@@ -606,17 +605,3 @@ def test_runner_gives_a_sound_session_the_engine_env_and_others_none(tmp_runtime
     quiet = _sess()
     assert runner.main(quiet.id) == 0
     assert "PULSE_SINK" not in got and "PULSE_PROP" not in got
-
-
-def test_ldd_reads_the_engine_an_apprun_starts(tmp_path, monkeypatch):
-    # QA FR10-5: ldd of the AppRun script lists no libraries at all
-    apprun, engine = release(tmp_path / "r")
-    seen = []
-
-    def fake_run(argv, **kw):
-        seen.append(argv)
-        return subprocess.CompletedProcess(argv, 0, "\tlibopenal.so.1 => /usr/lib64/libopenal.so.1"
-                                           " (0x1)\n", "")
-    monkeypatch.setattr(sound.subprocess, "run", fake_run)
-    assert sound._openal_lib(str(apprun)) == "/usr/lib64/libopenal.so.1"
-    assert seen == [["ldd", str(engine)]]
