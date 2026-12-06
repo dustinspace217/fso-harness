@@ -131,18 +131,20 @@ It asks GitHub which release is the latest, fetches that one tag from the harnes
 clone to it. That never loses work: git refuses when a local edit or an untracked file (ignored
 ones included) would be overwritten or your branch has commits of its own, and keeps edits to
 files the release does not touch. It refuses while a harness session runs (it looks twice, but
-cannot see a launch that is still starting: do not start one while it runs). The command itself runs nothing from the new code: when it
-is done it tells you to restart Claude Code sessions (an MCP server that is still running would
-start the new code on its next tool call) and whether to run `bash mcp/setup.sh` (Windows:
-`mcp\setup.ps1`) again. The bridge in the game folder is replaced at the next launch. It is git that
-does the work, so your own git configuration and hooks apply as for any git command.
+cannot see a launch that is still starting: do not start one while it runs). The command itself
+runs nothing from the new code: when it is done it tells you to restart Claude Code sessions (an
+MCP server that is still running would start the new code on its next tool call) and whether to
+run `bash mcp/setup.sh` (Windows: `mcp\setup.ps1`) again. The bridge in the game folder is
+replaced at the next launch. It is git that does the work, so your own git configuration and
+hooks apply as for any git command. One ref stays behind in the clone,
+`refs/fso-harness/release`, pointing at the last release fetched.
 
 `fsoctl update` is for a person. It is not an MCP tool, and when it is not run at a terminal (a
-script, most agent shells, or its output piped somewhere) it refuses unless given `--yes`. That stops an agent from running it
-by reflex; it is not a lock, since anything that can run commands can pass the flag. An agent
-should pass it only when you asked it to update. Not available on macOS yet, and not for a copy
-installed with `uv tool install .` (update the clone and install again). By hand, the same thing
-is:
+script, most agent shells, or its output piped somewhere) it refuses unless given `--yes`. That
+stops an agent from running it by reflex; it is not a lock, since anything that can run commands
+can pass the flag. An agent should pass it only when you asked it to update. Not available on
+macOS yet, and not for a copy installed with `uv tool install .` (update the clone and install
+again). By hand, the same thing is:
 
 ```
 cd /path/to/fso-harness
@@ -171,8 +173,9 @@ Releasing (maintainer): bump `VERSION` in `fsoctl/cli.py` and `version` in `pypr
 test keeps them equal), merge, tag `vX.Y.Z` on `main` and publish a GitHub release for the tag.
 The notice compares against the latest release's tag. The tag must be exactly `v` + `VERSION`
 and sit on the commit that carries the bump: `fsoctl update` fetches `refs/tags/vX.Y.Z` by that
-name, and the copies already installed are the ones that do the fetching, so a tag cut wrong
-cannot be mended by a later release.
+name, and the copies already installed are the ones that do the fetching: a tag cut wrong
+blocks `fsoctl update` for everyone until the right tag is added or a correctly cut release
+replaces it.
 
 ## Windows
 

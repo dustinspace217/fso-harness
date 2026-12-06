@@ -402,8 +402,10 @@ def test_update_asks_now_whatever_the_cache_or_the_off_switch_says(tmp_runtime, 
     assert os.environ[update.OFF_ENV]
     monkeypatch.setattr(update, "_fetch_latest", lambda: "9.9.9")
     assert update.newest_release() == "9.9.9" and not _cache().exists()
-    monkeypatch.setattr(update, "_fetch_latest", lambda: 1 / 0)
-    assert update.newest_release() is None
+    def cannot_start():
+        raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(update, "_fetch_bounded", cannot_start)
+    assert update.newest_release() is None                  # the module's promise: never raises
 
 
 def test_the_notice_names_a_command_that_exists():

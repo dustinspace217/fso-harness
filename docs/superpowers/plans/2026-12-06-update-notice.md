@@ -77,8 +77,8 @@ security-auditor (network code), mutation pass on fsoctl/update.py.
 ## Phase 2 as built: `fsoctl update` (fsoctl/selfupdate.py)
 Source of truth: GitHub's latest release tag says what is newest (asked fresh, update.newest_release);
 the code comes only from the harness's own repository address, one tag, fast-forward only; nothing
-from the new code is run. Order: refuse what can be refused (macOS, no terminal without --yes, not a
-clone, no git, sessions running), ask GitHub, fetch `refs/tags/vB` from the fixed HTTPS address into
+from the new code is run. Order: refuse what can be refused (macOS, no terminal without --yes, no
+git, not the top folder of a clone, sessions running), ask GitHub, fetch `refs/tags/vB` from the fixed HTTPS address into
 a ref of its own (`refs/fso-harness/release`) with --no-tags, ask about sessions again,
 `git merge --ff-only --no-overwrite-ignore` of that ref, then report
 (whether the commit moved, whether mcp/setup.* changed, what is left to do) with code that cannot
@@ -109,12 +109,21 @@ overlapping local edit makes git refuse and leaves the file.
   terminal; a real-process test runs on all three CI systems. Cost: `fsoctl update | tee` needs
   --yes. (4) The refusal's hint no longer names --yes: the hint is what an agent tries next, and
   the agents that see it are the ones that ran the command unasked. --yes stays in --help and
-  the README. (5) The clone test asks git for the top folder instead of looking for a `.git`
-  entry, so a copy sitting inside another repository is refused. (6) A session check that
+  the README. (5) The clone test asks git (work tree and prefix) instead of looking for a `.git`
+  entry, so a copy sitting inside another repository is refused, and git's own reason is shown
+  when it cannot read the folder. (6) A session check that
   cannot be answered, and a git that cannot be started, are this command's own errors saying
   nothing was changed. (7) git is given its own stall limit for the transfer. (8) A clone that
   already holds the release is answered "nothing was moved", with no steps to follow. (9) The
-  reply's steps are one text, a step per line, restart first, addressed to the person.
+  reply's steps are one text, a step per line, restart first, addressed to the person. (10)
+  `merge.autoStash` is switched off for the merge: with it on in the user's configuration git
+  stashed an overlapping edit, fast-forwarded and left conflict markers with exit code 0
+  (probed).
+- **Phase 2, a fix of the first fix round (other).** That round widened the list of variables
+  removed from git's environment to git's whole "local" list, which also dropped configuration a
+  container or wrapper passes that way (a proxy, safe.directory). Two reviewers caught it; the
+  three configuration variables stay now. Its first clone test compared a path printed by git
+  and reported every git failure as "not a clone"; replaced as in (5).
 - **Phase 2, known limits (accepted, stated in the module and the README).** A launch that is
   still starting, and an idle MCP server, are not seen by the session check. The terminal rule
   is a speed bump, not a lock. The user's own git configuration and hooks apply. A merge killed

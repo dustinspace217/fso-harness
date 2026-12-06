@@ -51,18 +51,26 @@ REPO_URL = "https://github.com/dustinspace217/fso-harness.git"
 _FETCH_TIMEOUT_SEC = 120.0      # one tag and the commits it needs, over the network
 _LOCAL_TIMEOUT_SEC = 60.0       # git steps that only touch the clone
 _CLIP = 600                     # characters of git's own message carried into an error
-# Given to every git call: git itself gives up on a transfer that stays under 1000 bytes a
-# second for 30 seconds (git-config, http.lowSpeedLimit/Time). WHY as well as the timeout below:
-# Python's timeout kills only the process it started, not the helper git starts for HTTPS, so a
-# dead connection is better ended by git.
-_GIT_OPTIONS = ("-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30")
+# Given to every git call.
+# http.lowSpeed*: git itself gives up on a transfer that stays under 1000 bytes a second for 30
+# seconds (git-config). WHY as well as the timeouts above: Python's timeout kills only the
+# process it started, not the helper git starts for HTTPS, so a dead connection is better ended
+# by git.
+# merge.autoStash=false: with that setting on in the user's configuration, git does not refuse
+# an edit the release would overwrite; it stashes it, fast-forwards, puts it back, and on a
+# clash leaves conflict markers in the harness's own file with exit code 0 (probed 2026-12-06).
+# Refusing is what this command promises.
+_GIT_OPTIONS = ("-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
+                "-c", "merge.autoStash=false")
 # Removed from git's environment so that a caller's GIT_DIR (set by a hook or a wrapper script
 # the command was started from) cannot misdirect it to some other repository than the clone
 # named with -C: git's own list of such variables (`git rev-parse --local-env-vars`, git 2.56)
-# plus GIT_NAMESPACE. Not a security boundary: whoever sets the environment also sets PATH.
-_GIT_REDIRECTS = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
-                  "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
-                  "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
+# plus GIT_NAMESPACE, MINUS the three that carry configuration (GIT_CONFIG, GIT_CONFIG_COUNT,
+# GIT_CONFIG_PARAMETERS). WHY those stay: they are how a container or a wrapper hands git a
+# proxy, a CA bundle or safe.directory, and without them git could not reach GitHub or would
+# refuse the clone. Not a security boundary: whoever sets the environment also sets PATH.
+_GIT_REDIRECTS = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR",
+                  "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
                   "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
                   "GIT_SHALLOW_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE")
 _SETUP_FILES = ("mcp/setup.sh", "mcp/setup.ps1")    # the MCP server's pinned package lives here
@@ -95,7 +103,9 @@ def _git(git: str, *args: str, timeout: float = _LOCAL_TIMEOUT_SEC) -> subproces
                               encoding="utf-8", errors="replace", timeout=timeout, check=False)
     except subprocess.TimeoutExpired as e:
         raise HarnessError(EXIT_TIMEOUT, f"git {args[0]} did not finish in {timeout:.0f}s",
-                           f"run `git status` in {REPO} to see its state, then try again") from e
+                           f"run `git status` in {REPO} to see its state, then try again. If "
+                           "it was the merge and the clone is at the release, the update is "
+                           'done: README "Updating" says what is left to do') from e
     except OSError as e:
         raise HarnessError(EXIT_FAILED, f"git {args[0]} could not be started: {e}",
                            "that step changed nothing") from e
@@ -117,7 +127,7 @@ def _at_terminal() -> bool:
     """
     try:
         return all(s is not None and s.isatty() for s in (sys.stdin, sys.stdout))
-    except (ValueError, OSError):       # a stream that was closed
+    except (AttributeError, ValueError, OSError):   # a stand-in with no isatty; a closed stream
         return False
 
 
@@ -131,11 +141,12 @@ def _refuse_while_sessions_run() -> None:
     except (HarnessError, OSError, subprocess.TimeoutExpired) as e:
         raise HarnessError(EXIT_FAILED, "could not tell whether harness sessions are running: "
                            f"{getattr(e, 'message', e)}",
-                           "the clone was not changed. Fix that, then run `fsoctl update` "
-                           "again") from e
+                           "the clone was left as it is. Fix that and run `fsoctl update` "
+                           'again, or follow the manual steps in README "Updating"') from e
     busy = [u.removeprefix("fso-harness-").removesuffix(".scope") for u in units]
     if busy:
-        raise HarnessError(EXIT_REFUSED, "harness sessions are running; nothing was changed",
+        raise HarnessError(EXIT_REFUSED, "harness sessions are running; the clone was left as "
+                           "it is",
                            f"stop sessions {', '.join(busy)} (`fsoctl stop <id>`), then run "
                            "`fsoctl update` again")
 
@@ -154,36 +165,41 @@ def _preflight(yes: bool) -> str:
         # ones that ran the command without being asked: it must not hand them the way through.
         # --yes is in --help and the README, for the person who wants it.
         raise HarnessError(EXIT_REFUSED, "fsoctl update is for a person at a terminal",
-                           "run it yourself in a terminal. An agent stops here and tells its "
-                           "user that `fsoctl update` is theirs to run")
+                           "its input and its output must both be a terminal (a pipe or a "
+                           "captured output is not one); `fsoctl update --help` has more. An "
+                           "agent stops here and tells its user that `fsoctl update` is theirs "
+                           "to run")
     git = programs.find("git")
     if git is None:
         raise HarnessError(EXIT_USAGE, "git was not found on PATH",
                            'install git, or follow the manual steps in README "Updating"')
-    if not _is_clone_top(git):
-        raise HarnessError(EXIT_REFUSED, f"{REPO} is not the top folder of a git clone, so there "
-                           "is nothing to fast-forward",
-                           "this needs a git clone of the harness (not a ZIP download or an "
-                           'installed copy): README "Updating"')
+    _refuse_unless_clone_top(git)
     _refuse_while_sessions_run()
     return git
 
 
-def _is_clone_top(git: str) -> bool:
-    """True when the folder above the package is itself the top of a git working tree (a clone
-    or a git worktree of one).
+def _refuse_unless_clone_top(git: str) -> None:
+    """Refuse (EXIT_REFUSED) unless the folder above the package is itself the top of a git
+    working tree (a clone, or a git worktree of one).
 
     WHY ask git and not look for a `.git` entry: git looks upward from the folder it is given, so
     a copy of the harness that merely sits INSIDE some other repository would have that other
-    repository fetched into and merged. Only "the top folder is exactly this one" rules that out.
+    repository fetched into and merged. WHY ask for the prefix: it is empty exactly at the top
+    folder (probed 2026-12-06: a clone, a subfolder, a worktree, a bare repository, a plain
+    folder), and no path has to come back from git to be compared here. When git cannot read the
+    folder at all, its own words go into the message: they name the cause (no repository, an
+    ownership it does not trust, a broken worktree link).
     """
-    top = _git(git, "rev-parse", "--show-toplevel")
-    if top.returncode != 0 or not top.stdout.strip():
-        return False
-    try:
-        return os.path.samefile(top.stdout.strip(), REPO)
-    except OSError:
-        return False
+    asked = _git(git, "rev-parse", "--is-inside-work-tree", "--show-prefix")
+    if asked.returncode != 0:
+        raise HarnessError(EXIT_REFUSED, f"git cannot use {REPO} as a clone: {_said(asked)}",
+                           "this needs a git clone of the harness (not a ZIP download or an "
+                           "installed copy). If it is one, the message says what git objects "
+                           'to. README "Updating"')
+    if asked.stdout.split() != ["true"]:
+        raise HarnessError(EXIT_REFUSED, f"{REPO} is not the top folder of a git clone",
+                           "it sits inside some other repository, or in one with no files "
+                           'checked out. README "Updating" has the manual steps')
 
 
 def _head(git: str) -> str | None:
@@ -194,12 +210,13 @@ def _head(git: str) -> str | None:
 
 def _fast_forward(git: str, newest: str) -> None:
     """Fetch release `newest` and fast-forward the clone to it. Raises EXIT_FAILED with git's own
-    message when either step is refused; a refused fetch changes nothing, and a refused merge
-    leaves the fetched commits unused (harmless, and the next run fetches them again)."""
+    message when either step is refused; a refused fetch leaves the clone and the release ref as
+    they were, and a refused merge leaves the fetched release under the ref, unused."""
     # --no-tags and one refspec: nothing else of the repository's is taken, no local tag is
-    # made, and an unrelated local tag cannot get in the way. The "+" lets the ref move from the
-    # previous release to this one. `newest` is X.Y.Z from update.py's own check, so the ref is
-    # digits and dots.
+    # made (a refspec with a destination would otherwise bring the tag along), and an unrelated
+    # local tag cannot get in the way. The "+" lets the ref be replaced even by a release that
+    # does not descend from the last one fetched. `newest` is X.Y.Z from update.py's own check,
+    # so the ref is digits and dots.
     fetched = _git(git, "fetch", "--no-tags", REPO_URL,
                    f"+refs/tags/v{newest}:{_RELEASE_REF}", timeout=_FETCH_TIMEOUT_SEC)
     if fetched.returncode != 0:
@@ -226,7 +243,7 @@ def _setup_changed(git: str, before: str | None, after: str | None) -> bool | No
         return None
     try:
         done = _git(git, "diff", "--name-only", before, after, "--", *_SETUP_FILES)
-    except (HarnessError, OSError):
+    except HarnessError:        # every failure of _git: a timeout, a git that cannot be started
         return None
     return bool(done.stdout.strip()) if done.returncode == 0 else None
 
@@ -240,7 +257,7 @@ def _report(git: str, before: str | None, newest: str) -> dict:
     """
     try:
         after = _head(git)
-    except (HarnessError, OSError):
+    except HarnessError:
         after = None
     if after is not None and after == before:
         # git said "Already up to date": the clone holds the release though its VERSION is older
