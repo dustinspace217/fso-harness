@@ -2,8 +2,8 @@
 
 ## Status (updated 2026-12-05)
 Phase: 2 of 4 (harness additions)
-Done: cloud patch on PR #1; unit tier 2024/32 skipped/0 failed; engine tier 67 passed, 1 pre-existing failure; smoke of every new verb on a master build; hook-install bug found and fixed
-Next: the Gemini items taken (damage wait kind, persisted event log, Lua randomseed, poll measurement)
+Done: Phase 1; Phase 2 built (damage wait, events on disk, Lua seed, reply-poll backoff, bridge_info verb), unit tier 2042 passed / 0 failed
+Next: full HIGH-RISK QA of phases 1-2
 Blocked: nothing
 
 ## Goal (quoted)
@@ -69,3 +69,22 @@ Discussions. Phase 3 gets its own full QA.
 - Engine tier failure test_sandbox_engine (the sandbox shows /home and the home folder, but not .ssh or .cache)
   fails the same way on main: pre-existing, TRACKED; likely the parent folders of an engine binary that
   lives under /home. To check during QA.
+- Phase 2 added a `bridge_info` CLI verb and MCP tool: the hook status it reports was reachable only
+  from Lua, which is how the hook-install bug hid. Not in the Gemini list; it is the observation that
+  would have shown that bug in one call.
+- Poll measurement: against a fake bridge answering within one 60 fps frame every command cost the full 50 ms (the first look
+  always comes before the reply), not the 25 ms average assumed when the item was planned. Reply looks
+  now double from 2 ms to 50 ms: mean 50.3 -> 13.6 ms, p95 30.5 ms. A slow reply still settles at one
+  look per 50 ms. Real engine (SM1-01 on Xvfb, after the change): mean 41 ms, p95 64 ms per call; no
+  before-number was taken on the engine, and an Xvfb frame is longer than 16 ms, so most of that is
+  the engine's frame, not the poll.
+- Real-engine smoke of Phase 2 (master-based 26.3 build, MVPS-5.0.3, SM1-01, seed 4242): damage wait
+  met on the first hit and on `lethal=1`; a bad filter refused with exit 2; `events` after stop read
+  79 records from disk; two seeded launches gave the same first Lua draw (221584).
+- CI: windows-unit had failed on main since 426719f in test_compare_runs_default_to_xvfb (the test
+  assumed a Linux host); the test now pins platform.NAME, red/green checked with NAME forced to
+  windows.
+- Damage wait reads its own per-hit record (the newest 256 hits), not the event log: the log carries
+  per-second totals, which would meet a wait up to a second late.
+- Stopped sessions: `events` reads the bridge's on-disk copy when the engine is gone, flagged
+  `from_files`; the copy lags the live log by up to one mission second.

@@ -200,6 +200,8 @@ function H.init()
 	H.allow_eval = cf.fileExists("allow_eval", H.DIR)
 	init_switch_status()
 	H.install_hooks()
+	-- every script in the engine shares this Lua state, so a seeded launch seeds math.random too
+	if tonumber(H.switches.seed) then math.randomseed(tonumber(H.switches.seed)) end
 end
 
 -- Take, read and run one command file; any failure becomes an error reply, never a Lua error.
@@ -959,6 +961,23 @@ local function check_in_mission(kind, v)
 	        "state, mission_time, event_true, event_false, destroyed, departed, goal")
 end
 
+-- The `damage` wait: the first kept hit numbered above f.since whose target, attacker and lethal
+-- flag match the filters that are set. Names compare without regard to case, like ship lookups.
+function H.damage_check(f)
+	local since = tonumber(f.since) or 0
+	local first = math.max(since + 1, H.hit_seq - H.HIT_KEEP + 1)
+	for n = first, H.hit_seq do
+		local h = H.hits[n]
+		if h and (f.target == nil or string.lower(f.target) == string.lower(h.target))
+			and (f.attacker == nil or (h.attacker ~= json.null
+			                           and string.lower(f.attacker) == string.lower(h.attacker)))
+			and (f.lethal == nil or f.lethal == h.lethal) then
+			return { met = true, detail = { total = H.hit_seq, hit = h } }
+		end
+	end
+	return { met = false, detail = { total = H.hit_seq, hit = json.null } }
+end
+
 H.handlers.check = function(args)
 	local kind, v = args.kind, args.value
 	if kind == "state" then return { met = H.state_name() == v, detail = H.state_name() } end
@@ -970,6 +989,9 @@ H.handlers.check = function(args)
 		         detail = { total = H.collisions_total, last = H.last_new_collision or json.null,
 		                    touching = H.touching(), errors = H.collision_errors,
 		                    last_error = H.collision_last_error or json.null } }
+	end
+	if kind == "damage" then   -- met by the first hit after `since` that passes the filters
+		return H.damage_check(type(v) == "table" and v or { since = tonumber(v) or 0 })
 	end
 	if not mn.isInMission() then return { met = false, detail = "not in mission: " .. H.state_name() } end
 	local met, detail = check_in_mission(kind, v)
@@ -1511,6 +1533,13 @@ H.handlers.sync = function() return { frame = H.gameplay_frames, t = now_t() or 
 H.EVENT_CAP = 20000            -- records kept; older ones are dropped (events reports `dropped`)
 H.evlog = { buf = {}, first = 1, next = 1 }
 H.watchers = {}                -- functions called with each new record (advance's interrupts)
+-- A copy of every record on disk, so a run that crashes still leaves its events behind: chunk
+-- files events-NNNN.txt in the channel folder, one JSON record per line, EVFILE_CHUNK per file,
+-- each rewritten whole about once per mission second (append mode is unsafe), at most
+-- EVFILE_MAX_CHUNKS files (then copying stops; `summary` says so in events_on_disk_full).
+H.EVFILE_CHUNK = 500
+H.EVFILE_MAX_CHUNKS = 200
+H.evfile = { lines = {}, chunk = 0, base = 0, dirty = false, full = false, written = 0 }
 
 -- Append one record of `kind` with `fields`, stamped with its index i, gameplay frame f and
 -- mission time t. Never raises: the log must not break the hook or frame that feeds it.
@@ -1521,6 +1550,11 @@ function H.log_event(kind, fields)
 		rec.i, rec.k, rec.f, rec.t = L.next, kind, H.gameplay_frames, now_t() or json.null
 		L.buf[L.next] = rec
 		L.next = L.next + 1
+		local E = H.evfile
+		if not E.full then
+			E.lines[#E.lines + 1] = json.encode(rec)
+			E.dirty = true
+		end
 		while L.next - L.first > H.EVENT_CAP do
 			L.buf[L.first] = nil
 			L.first = L.first + 1
@@ -1563,6 +1597,10 @@ end
 -- totals for the current run of the mission.
 H.dmg_window, H.dmg_window_sec = {}, nil
 H.ledger, H.ledger_epoch = {}, nil
+-- Every hit, numbered, for the `damage` wait: the log only gets per-second totals, and a wait on
+-- those would fire up to a second late. The newest HIT_KEEP hits are kept.
+H.HIT_KEEP = 256
+H.hit_seq, H.hits = 0, {}
 
 local function flush_damage()
 	for _, r in pairs(H.dmg_window) do H.log_event("damage", r) end
@@ -1591,6 +1629,12 @@ local function on_ship_damage()
 	end
 	w.hull, w.shield, w.hits = r1(w.hull + hull), r1(w.shield + shield), w.hits + 1
 	if lethal then w.lethal = w.lethal + 1 end
+	H.hit_seq = H.hit_seq + 1
+	H.hits[H.hit_seq] = { n = H.hit_seq, target = target, attacker = attacker or json.null,
+	                      source = kind, weapon = weapon or json.null, hull = r1(hull),
+	                      shield = r1(shield), lethal = lethal, f = H.gameplay_frames,
+	                      t = now_t() or json.null }
+	H.hits[H.hit_seq - H.HIT_KEEP] = nil
 	if H.ledger_epoch ~= H.run_epoch then H.ledger, H.ledger_epoch = {}, H.run_epoch end
 	local row = H.ledger[key]
 	if not row then
@@ -1654,6 +1698,7 @@ H.HOOK_FNS = {
 		flush_damage()
 		H.termination = H.termination or "mission_end"
 		H.log_event("mission_end", {})
+		H.flush_evfile()
 	end,
 }
 
@@ -1784,6 +1829,20 @@ local function trace_frame()
 	write_atomic(string.format("trace-%04d.txt", T.chunk), table.concat(T.lines, "\n") .. "\n")
 end
 
+-- Write the current events chunk if records were added since the last write; start the next chunk
+-- once this one is full. Called about once per mission second and when a mission ends.
+function H.flush_evfile()
+	local E = H.evfile
+	if not E.dirty or E.full then return end
+	write_atomic(string.format("events-%04d.txt", E.chunk), table.concat(E.lines, "\n") .. "\n")
+	E.written = E.base + #E.lines
+	E.dirty = false
+	if #E.lines >= H.EVFILE_CHUNK then
+		E.base, E.lines, E.chunk = E.base + #E.lines, {}, E.chunk + 1
+		if E.chunk >= H.EVFILE_MAX_CHUNKS then E.full = true end
+	end
+end
+
 H.poll_last_sec = nil
 -- Called once per gameplay frame from frame_body (inside its own pcall).
 function H.observe_frame()
@@ -1795,6 +1854,8 @@ function H.observe_frame()
 		local ok, err = pcall(poll_changes)
 		if not ok then H.note_error(err) end
 		if H.dmg_window_sec ~= nil and H.dmg_window_sec ~= math.floor(t) then flush_damage() end
+		local fok, ferr = pcall(H.flush_evfile)
+		if not fok then H.note_error(ferr) end
 	end
 	local ok, err = pcall(trace_frame)
 	if not ok then H.note_error(err) end
@@ -1968,7 +2029,8 @@ H.handlers.summary = function()
 	         fixed_dt = json.null, max_sim_time = json.null,
 	         simulated_seconds = now_t() or json.null, time_limit_reached = false,
 	         termination = term, goals = goals, gameplay_frames = H.gameplay_frames,
-	         events_logged = H.evlog.next - 1, trace_checkpoints = H.trace.n }
+	         events_logged = H.evlog.next - 1, events_on_disk = H.evfile.written,
+	         events_on_disk_full = H.evfile.full, trace_checkpoints = H.trace.n }
 end
 
 -- ---- wait (bridge side) -------------------------------------------------------------------------

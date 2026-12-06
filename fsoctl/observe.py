@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import channel, game, paths, session
+from . import channel, game, launcher, paths, session
 from .cli import register
 from .errors import EXIT_REFUSED, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
 from .platform import safefs
@@ -45,6 +45,11 @@ _INTERRUPT = re.compile(r"(player_hit|message|death|arrive|depart|goal|event|col
 # folder, at most TRACE_FILES of them, one JSON checkpoint per line.
 TRACE_FILES = 240
 _TRACE_FILE_CAP = 16 * 1024 * 1024
+# The bridge's on-disk copy of its event log (fsoharness.lua flush_evfile): events-NNNN.txt in
+# the channel folder, at most EVENT_FILES of them, one JSON record per line; read once the engine
+# is gone.
+EVENT_FILES = 200
+_EVENT_FILE_CAP = 16 * 1024 * 1024
 _LIST_CAP = 50                 # ship names listed per difference
 TRACE_NOTE = ("checkpoints hash every ship's position (to 0.1 m), hull and shields (to 0.1) and "
               "the goal states once per mission second; two runs agree at a second when the "
@@ -70,15 +75,58 @@ def _require_observe(sid: str) -> session.Session:
 def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None = None) -> dict:
     """Return the event log from cursor `since` (0: the oldest kept): {"events", "next", "first",
     "dropped"}. Pass `next` back as `since` to read only what is new. dropped: records after
-    `since` were pushed out (the log keeps the newest 20,000)."""
-    _require_observe(sid)
+    `since` were pushed out (the log keeps the newest 20,000). When the engine is no longer
+    running, the records come from the copy the bridge wrote to disk (events_from_files)."""
     if since < 0 or not 1 <= limit <= _EVENTS_MAX:
         raise HarnessError(EXIT_USAGE, f"since must be >= 0 and limit 1..{_EVENTS_MAX}",
                            "pass the previous reply's next as since")
+    sess = session.load(sid)
+    if sess.kind == "game" and not launcher.alive(sess):   # engine gone (stopped or crashed)
+        return events_from_files(sid, since, limit, kinds)
+    _require_observe(sid)
     args: dict[str, Any] = {"since": since, "limit": limit}
     if kinds:
         args["kinds"] = list(kinds)
     return game.call(sid, "events", args, timeout=_READ_TIMEOUT)
+
+
+def events_from_files(sid: str, since: int = 0, limit: int = 200,
+                      kinds: list[str] | None = None) -> dict:
+    """Return the event records a stopped or crashed session's bridge wrote to disk, in the shape
+    of events(): records numbered `since` and up, at most `limit`, with "from_files": True. The
+    copy lags the live log by up to a mission second. Files are read through safefs (the engine
+    wrote them); a line that is not a JSON record is skipped."""
+    base = session.prefs_dir(session.load(sid))
+    want = set(kinds) if kinds else None
+    out: list[dict] = []
+    first = None
+    last_i = since - 1
+    for n in range(EVENT_FILES):
+        try:
+            data, _ = safefs.read(base, f"{paths.CHANNEL_REL}/events-{n:04d}.txt",
+                                  cap=_EVENT_FILE_CAP)
+        except FileNotFoundError:
+            break
+        except OSError as e:
+            raise HarnessError(EXIT_REFUSED, f"session {sid}: events file {n} is unusable: {e}",
+                               "a link or non-file where the bridge writes its events; treat the "
+                               "build as suspect") from None
+        for line in data.decode("utf-8", errors="replace").splitlines():
+            try:
+                rec = json.loads(line)
+            except channel.BAD_JSON:
+                continue
+            i = rec.get("i") if isinstance(rec, dict) else None
+            if not isinstance(i, int) or isinstance(i, bool):
+                continue
+            first = i if first is None else min(first, i)
+            if i < since or len(out) >= limit:
+                continue
+            last_i = i
+            if want is None or rec.get("k") in want:
+                out.append(rec)
+    return {"events": out, "next": last_i + 1, "first": first if first is not None else 1,
+            "dropped": False, "from_files": True}
 
 
 def damage(sid: str, target: str | None = None, limit: int = 50) -> dict:
@@ -154,6 +202,8 @@ def _until(sid: str, kind: str, value: Any) -> dict:
                                "e.g. --until-kind mission_time --until-value 120") from None
     if kind == "collision":
         value = game._collision_baseline(sid)
+    if kind == "damage":
+        value = game.damage_condition(sid, value)
     return {"kind": kind, "value": value}
 
 
@@ -307,6 +357,19 @@ def _cli_events(args: argparse.Namespace) -> dict:
     """CLI wrapper for events()."""
     kinds = [k.strip() for k in args.kinds.split(",") if k.strip()] if args.kinds else None
     return events(args.id, args.since, args.limit, kinds)
+
+
+def _cfg_bridge_info(p: argparse.ArgumentParser) -> None:
+    """Add the `bridge_info` verb's arguments."""
+    p.add_argument("id")
+
+
+@register("bridge_info", "the loaded bridge: its version and which engine hooks it installed",
+          _cfg_bridge_info)
+def _cli_bridge_info(args: argparse.Namespace) -> dict:
+    """CLI wrapper for launcher.bridge_info(); the hooks map says, per hook, installed, "not in
+    this build", or why it failed."""
+    return launcher.bridge_info(args.id)
 
 
 def _cfg_damage(p: argparse.ArgumentParser) -> None:

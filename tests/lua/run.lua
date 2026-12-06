@@ -1457,6 +1457,59 @@ test("damage_is_summed_per_second_and_kept_in_the_ledger", function(W)
 	eq(#call(W, H, 2, "damage", { target = "Iota" }).result.rows, 0, "filtered by target")
 end)
 
+test("damage_wait_meets_on_the_matching_hit_after_its_baseline", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	local mara = flyer("Mara 1", 7)
+	local laser = shot(mara)
+	local function hit(lethal)
+		fire(W, "On Ship Damage", { Target = W.player, Attacker = mara, Source = laser,
+		                            SourceKind = "WEAPON", HullDamage = 4, ShieldDamage = 1,
+		                            LethalHit = lethal })
+	end
+	hit(false)
+	local base = call(W, H, 1, "check", { kind = "damage", value = { since = 0 } }).result
+	eq(base.detail.total, 1, "one hit counted")
+	-- a hit before the baseline never meets the wait
+	local r = call(W, H, 2, "check", { kind = "damage", value = { since = 1 } }).result
+	eq(r.met, false, "nothing after the baseline yet")
+	hit(false)
+	r = call(W, H, 3, "check", { kind = "damage", value = { since = 1, target = "alpha 1",
+	                                                       attacker = "MARA 1" } }).result
+	eq(r.met, true, "target and attacker match without regard to case")
+	eq(r.detail.hit.n, 2, "the matching hit"); eq(r.detail.hit.hull, 4, "its hull damage")
+	eq(r.detail.hit.weapon, "Subach HL-7", "its weapon")
+	r = call(W, H, 4, "check", { kind = "damage", value = { since = 1, lethal = true } }).result
+	eq(r.met, false, "no lethal hit yet")
+	hit(true)
+	r = call(W, H, 5, "check", { kind = "damage", value = { since = 1, lethal = true } }).result
+	eq(r.met, true, "the lethal hit"); eq(r.detail.hit.n, 3, "found at its number")
+	r = call(W, H, 6, "check", { kind = "damage", value = { since = 0, attacker = "Iota 1" } }).result
+	eq(r.met, false, "another attacker never matches")
+end)
+
+test("a_seeded_launch_seeds_math_random", function(W)
+	boot(W, { seed = 1234 })
+	local a = { math.random(1000000), math.random(1000000), math.random(1000000) }
+	math.randomseed(99)
+	boot(W, { seed = 1234 })
+	local b = { math.random(1000000), math.random(1000000), math.random(1000000) }
+	eq(table.concat(a, ","), table.concat(b, ","), "same seed, same Lua draws")
+end)
+
+test("damage_wait_keeps_only_the_newest_hits", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	H.HIT_KEEP = 4
+	for _ = 1, 10 do
+		fire(W, "On Ship Damage", { Target = W.player, SourceKind = "COLLISION", HullDamage = 1,
+		                            ShieldDamage = 0 })
+	end
+	local kept = 0
+	for _ in pairs(H.hits) do kept = kept + 1 end
+	eq(kept, 4, "the record stays bounded")
+	local r = call(W, H, 1, "check", { kind = "damage", value = { since = 0 } }).result
+	eq(r.met, true, "a wait from before the kept window still meets"); eq(r.detail.hit.n, 7, "oldest kept")
+end)
+
 test("damage_ledger_starts_again_on_a_new_run", function(W)
 	local H = boot(W, { hooks = ALL_HOOKS })
 	frames(H, 1)
@@ -1580,6 +1633,36 @@ test("event_changes_are_polled_only_when_asked", function(W)
 	frames(H, 1)
 	local e = H.read_events(0, 100, { "event" }).events
 	eq(#e, 1, "one event changed"); eq(e[1].name, "Arrival", "name"); eq(e[1].status, "true", "status")
+end)
+
+test("the_event_log_is_copied_to_disk_in_chunks", function(W)
+	local H = boot(W)
+	H.EVFILE_CHUNK, H.EVFILE_MAX_CHUNKS = 2, 2
+	H.log_event("message", { text = "one" })
+	frames(H, 1)
+	local first = cache(W)["events-0000.txt"]
+	truthy(first, "chunk written within the second")
+	eq(json.decode(string.match(first, "^[^\n]+")).k, "message", "one JSON record per line")
+	H.log_event("message", { text = "two" })
+	H.log_event("message", { text = "three" })
+	H.flush_evfile()
+	truthy(cache(W)["events-0001.txt"], "a full chunk starts the next")
+	H.log_event("message", { text = "four" })
+	H.log_event("message", { text = "five" })
+	H.flush_evfile()
+	eq(H.evfile.full, true, "copying stops at the chunk cap")
+	H.log_event("message", { text = "six" })
+	H.flush_evfile()
+	eq(cache(W)["events-0002.txt"], nil, "no file past the cap")
+	local on_disk = 0
+	for _, name in ipairs({ "events-0000.txt", "events-0001.txt" }) do
+		for _ in string.gmatch(cache(W)[name], "[^\n]+") do on_disk = on_disk + 1 end
+	end
+	eq(H.evfile.written, on_disk, "written counts the records in the files")
+	truthy(on_disk >= 5 and on_disk < H.evlog.next - 1, "five or more copied, not the sixth")
+	local live = 0
+	for _ in pairs(H.evlog.buf) do live = live + 1 end
+	truthy(live >= 6, "the live log keeps logging")
 end)
 
 test("trace_writes_one_checkpoint_per_mission_second", function(W)

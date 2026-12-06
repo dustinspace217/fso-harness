@@ -80,17 +80,22 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
 - **What happened:** `events` from a cursor (pass the last reply's `next` as `since`). Deaths
   name the killer ship and weapon class; damage comes summed per second; goal and event changes,
   messages, arrivals and departures, contacts and state changes are there too, each with gameplay
-  frame `f` and mission time `t`. `kinds` filters.
+  frame `f` and mission time `t`. `kinds` filters. After the engine stops or crashes, `events`
+  reads the copy the bridge kept on disk (`from_files: true`, up to a mission second behind).
 - **Where you stand:** `sitrep`: hull, shields, energy, afterburner, ammo, target; hostiles in
   range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
   events. Cheaper than `state` for a fighter's-eye view.
 - **Who hurt whom:** `damage` (optionally `target`), totals for this run of the mission.
   `available: false` means the build has no On Ship Damage hook (FSO before 2026-11-07).
+  To wait for a hit: `wait_for` kind `damage`, value `any` or comma-separated
+  `target=SHIP`, `attacker=SHIP`, `lethal=1|0`; met by the first matching hit after the call,
+  and `detail.hit` is that hit (works as `advance`'s `until_kind` too).
 - **How it ended:** `summary`: `termination` (running, player_died, mission_end),
   goals, simulated seconds, seed.
 
 Deaths, arrivals, departures, subsystems, messages and damage come from engine hooks the build
-must have; `bridge_info` lists each hook as installed or "not in this build". Goal changes, event
+must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, "not in this
+build", or why it failed. Goal changes, event
 changes, contacts and state changes are polled and always there.
 
 **Repeating a run.** Every `launch` gets a seed (yours with `seed`, or a random one; `seed: 0`

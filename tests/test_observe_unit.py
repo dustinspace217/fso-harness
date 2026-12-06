@@ -356,3 +356,72 @@ def test_compare_gets_the_trace_or_an_error_never_a_raise(tmp_runtime):
     with pytest.raises(HarnessError) as e:
         observe.diverge("s00000000", "s11111111")
     assert e.value.code == EXIT_NOT_FOUND
+
+
+# ---- the damage wait's condition (game.damage_condition) --------------------------------------
+
+def _fake_check(monkeypatch, total):
+    """Make game.call answer the baseline check with `total` hits; return the list of calls made."""
+    calls = []
+
+    def fake(sid, verb, args, timeout=None):
+        calls.append((verb, args))
+        return {"met": False, "detail": {"total": total, "hit": None}}
+    monkeypatch.setattr(game, "call", fake)
+    return calls
+
+
+@pytest.mark.parametrize("value, want", [
+    ("any", {}),
+    ("", {}),
+    ("target=Alpha 1", {"target": "Alpha 1"}),
+    ("target=Alpha 1, attacker=Mara 1,lethal=1", {"target": "Alpha 1", "attacker": "Mara 1",
+                                                   "lethal": True}),
+    ("LETHAL=0", {"lethal": False}),
+])
+def test_damage_condition_parses_filters_and_numbers_from_now(monkeypatch, value, want):
+    calls = _fake_check(monkeypatch, 41)
+    assert game.damage_condition("s1", value) == {**want, "since": 41}
+    assert calls == [("check", {"kind": "damage", "value": {"since": 0}})]
+
+
+@pytest.mark.parametrize("value", ["target", "colour=red", "target=", "lethal=yes", "target=A;x"])
+def test_damage_condition_refuses_malformed_filters(monkeypatch, value):
+    _fake_check(monkeypatch, 0)
+    if value == "target=A;x":          # a name is compared in the bridge, never put in a sexp
+        assert game.damage_condition("s1", value)["target"] == "A;x"
+        return
+    with pytest.raises(HarnessError) as e:
+        game.damage_condition("s1", value)
+    assert e.value.code == EXIT_USAGE
+
+
+def test_damage_condition_needs_a_bridge_that_counts_hits(monkeypatch):
+    monkeypatch.setattr(game, "call", lambda *a, **k: {"met": False, "detail": "unknown wait kind"})
+    with pytest.raises(HarnessError) as e:
+        game.damage_condition("s1", "any")
+    assert "no hit count" in e.value.message
+
+
+# ---- the event log's on-disk copy (observe.events_from_files) -------------------------------
+
+def test_events_of_a_stopped_session_come_from_the_bridge_files(tmp_runtime, monkeypatch):
+    s = _s()
+    recs = [{"i": n, "k": "death" if n % 2 else "message", "t": n} for n in range(1, 8)]
+    _channel_file(s, "events-0000.txt", "".join(json.dumps(r) + "\n" for r in recs[:4]))
+    _channel_file(s, "events-0001.txt", "not json\n" + "".join(json.dumps(r) + "\n"
+                                                             for r in recs[4:]))
+    _channel_file(s, "events-0003.txt", json.dumps({"i": 99, "k": "x"}) + "\n")  # after a gap
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    r = observe.events(s.id, since=3, limit=3)
+    assert [e["i"] for e in r["events"]] == [3, 4, 5]
+    assert r["next"] == 6 and r["first"] == 1 and r["from_files"] is True
+    r = observe.events(s.id, since=r["next"], limit=50, kinds=["death"])
+    assert [e["i"] for e in r["events"]] == [7] and r["next"] == 8
+
+
+def test_events_of_a_stopped_session_with_no_files_is_empty(tmp_runtime, monkeypatch):
+    s = _s()
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    r = observe.events(s.id)
+    assert r["events"] == [] and r["next"] == 0 and r["from_files"] is True

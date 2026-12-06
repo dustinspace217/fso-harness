@@ -102,7 +102,7 @@ CASES = {
     "sitrep": dict(id=S, radius=3000, limit=3),
     "events": dict(id=S, since=12, limit=5, kinds=["death", "goal"]),
     "damage": dict(id=S, target="-Alpha 1", limit=4), "summary": dict(id=S),
-    "trace_status": dict(id=S), "diverge": dict(a=S, b="s87654321"),
+    "trace_status": dict(id=S), "diverge": dict(a=S, b="s87654321"), "bridge_info": dict(id=S),
     "build": dict(worktree="/tmp/w", targets=["-x", "fs2"]),
     "scratch_mod": dict(action="remove", name="fso_harness_scratch_abcdef", label="-l"),
     "validate": dict(mods="M", mission="m.fs2"),

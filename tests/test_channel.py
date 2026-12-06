@@ -314,3 +314,10 @@ def test_the_fake_bridge_reads_a_command_it_ignores_only_once(tmp_path, monkeypa
         time.sleep(0.2)                    # some twenty more turns of the fake's loop
     assert reads == ["cmd-000001.json"]
     assert fake.seen == [] and waiting.exists()             # still never taken
+
+
+def test_reply_polls_start_short_and_settle_at_the_poll_interval():
+    delays = [channel._poll_delay(n) for n in range(8)]
+    assert delays[0] == channel._POLL_FIRST_SEC and delays == sorted(delays)
+    assert delays[-1] == channel._POLL_SEC                     # a slow reply: one look per 50 ms
+    assert channel._poll_delay(10**9) == channel._POLL_SEC     # no overflow on a long wait

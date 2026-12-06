@@ -18,6 +18,17 @@ from .errors import EXIT_BRIDGE, EXIT_ENGINE, EXIT_REFUSED, EXIT_TIMEOUT, Harnes
 from .platform import safefs
 
 _POLL_SEC = 0.05
+# Reply polls start short and double up to _POLL_SEC. WHY: the bridge answers on its next frame
+# (about 16 ms at 60 fps), so a flat 50 ms sleep made every command cost a full 50 ms (measured
+# 50.3 ms mean against a fake bridge answering within one 60 fps frame, more than the CLI's own
+# ~35 ms start-up); a quick reply is now seen within a few ms, and a slow one still settles at
+# one look per 50 ms.
+_POLL_FIRST_SEC = 0.002
+
+
+def _poll_delay(n: int) -> float:
+    """Return the sleep before reply look n+1 (n counts from 0): 2, 4, 8, 16, 32, then 50 ms."""
+    return min(_POLL_FIRST_SEC * (2 ** min(n, 8)), _POLL_SEC)
 STALE_SEC = 5.0     # heartbeat older than this = stale (contract C3)
 # Windows only: how often, and how far apart, the heartbeat is read again when it is missing
 # or busy (see Channel._read_heartbeat). 5 tries, 10 ms apart: several frames' worth.
@@ -189,6 +200,7 @@ class Channel:
             envelope["hold"] = held[0]
         safefs.write_atomic(self.base, cmd_rel, json.dumps(envelope).encode())
         deadline = time.monotonic() + timeout
+        looks = 0
         while time.monotonic() < deadline:
             try:
                 data, _ = safefs.read(self.base, res_rel)
@@ -224,7 +236,8 @@ class Channel:
                 self._drop(cmd_rel)
                 raise HarnessError(EXIT_ENGINE, f"engine is not running ({cmd})",
                                    "run `fsoctl crash_report <id>`")
-            time.sleep(_POLL_SEC)
+            time.sleep(_poll_delay(looks))
+            looks += 1
         raise self._timeout_error(seq, cmd, cmd_rel, timeout)
 
     def _drop(self, rel: str) -> None:

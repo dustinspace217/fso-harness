@@ -529,8 +529,9 @@ def scroll(id: str, x: int, y: int, clicks: int) -> str:
 def wait_for(id: str, kind: str, value: str, timeout: float = 60.0) -> str:
     """Block until a condition holds: kind = state | mission_time | event_true | event_false |
     goal ("Name=complete") | destroyed | departed | log (regex on new log lines) | collision
-    (any value; the next contact the player starts, with its direction). Event and ship names
-    must exist in the mission and may not contain " ! ( or )."""
+    (any value; the next contact the player starts, with its direction) | damage ("any" or
+    target=SHIP,attacker=SHIP,lethal=1|0; the next matching hit). Event and ship names must exist
+    in the mission and may not contain " ! ( or )."""
     return _ctl("wait_for", f"--timeout={timeout}", *_pos(id, kind, value), timeout=timeout + 30)
 
 
@@ -565,6 +566,13 @@ def advance(id: str, seconds: float | None = None, until_kind: str | None = None
     return _ctl("advance", *_opt("seconds", seconds), *until, *ints,
                 *_opt("no-pause", not pause_after), *_opt("timeout", timeout), *_pos(id),
                 timeout=budget + 30)
+
+
+@mcp.tool()
+def bridge_info(id: str) -> str:
+    """The loaded bridge: its version and, per engine hook, installed, "not in this build", or why
+    it failed. Read it when deaths, arrivals or damage never show up in events."""
+    return _ctl("bridge_info", *_pos(id), timeout=30)
 
 
 @mcp.tool()
