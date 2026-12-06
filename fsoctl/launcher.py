@@ -2327,8 +2327,8 @@ def _configure_launch(p: argparse.ArgumentParser) -> None:
                    help="Windows: run on your desktop instead of a hidden one (the window "
                         "appears and can take focus)")
     p.add_argument("--seed", type=int, default=None,
-                   help="the engine's -seed (1..2147483647); 0 = none; default: a random one, "
-                        "recorded so replay and compare reuse it")
+                   help="the engine's -seed (1..2147483647); 0 = none; default: a random one "
+                        "where the build takes -seed, recorded so replay and compare reuse it")
     p.add_argument("extra", nargs="*", help="extra engine arguments, after --")
 
 

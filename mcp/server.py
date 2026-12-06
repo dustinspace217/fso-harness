@@ -286,13 +286,14 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
     game's audio into its own null sink (never the speakers; the result's sound.sink names it,
     record <sink>.monitor); default -nosound. display (Linux): "weston" draws on the GPU,
     "xvfb" in software (identical pixels for compare); default picks weston when it can run and
-    says why in warnings when it cannot. seed: the AI's random seed (1..2147483647); omitted, a
-    random one is chosen and reported, so the run can be repeated; 0 runs unseeded. A build in
-    which no -seed flag was found runs unseeded whatever is asked (seed null; warnings say so
-    when you gave one). The result's repeatability says how far a rerun with that seed will
-    match. For qtFRED, open missions with fred_open (it works on a copy); launch refuses a
-    qtFRED mission outside the
-    harness's copy folder.
+    says why in warnings when it cannot. seed: the AI's random seed (1..2147483647), for a
+    single-player game (a match or qtFRED never gets one). Omitted, a random one is chosen and
+    reported, so the run can be repeated; 0 runs unseeded. Two kinds of build differ: one that
+    was scanned and has no -seed flag runs unseeded whatever is asked (seed null; warnings say
+    so when you gave one), and one that could not be scanned (a packed AppImage) gets a seed
+    only when you give one. The result's repeatability says how far a rerun will match. For
+    qtFRED, open missions with fred_open (it works on a copy); launch refuses a qtFRED mission
+    outside the harness's copy folder.
     """
     args = ["launch", *_opt("mods", mods or None), *_opt("mission", mission),
             *_opt("vulkan", vulkan), f"--res={res}", *_opt("skip-movies", skip_movies),
