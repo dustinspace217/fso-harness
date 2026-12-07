@@ -114,11 +114,12 @@ frame lands in. So in a mission with N events a change is logged up to N/100 loo
 up) after it happened (more mission seconds than that under high time compression), with the
 time it was seen. Not logged: a status that flips back between two looks; a change in the
 last looks before the mission ends; the status an event already has at a run's first look
-(retail SM1-01 has two events decided by then). Not watched: all but the first of events sharing
-a name, and an event whose name cannot go into a sexp (it holds `!`, `"`, `(` or `)`, or the
-letters "eval" in a session without allow_eval; `bridge_info` then reports an error naming
-the first such event). To catch one event exactly, `advance` with `until_kind event_true`
-tests it every frame.
+(retail SM1-01 has two events decided by then). Not watched: all but the first of events
+sharing a name (ignoring case), and an event whose name cannot go into a sexp (empty, or
+holding `!`, `"`, `(`, `)` or a control character, or the letters "eval" in a session without
+allow_eval): the event log then carries one `events_unwatched` record per run, with their
+count, the first such name and the reason. To catch one event exactly, `advance` with
+`until_kind event_true` tests it every frame.
 
 **Repeating a run.** Every single-player game `launch` on a build that has `-seed` gets a seed
 (yours with `seed`, or a random one; `seed: 0` for none; qtFRED and multiplayer sessions get
@@ -133,9 +134,9 @@ eventually, because frame times come from the wall clock; `diverge <a> <b>` name
 mission second at which their states differ, and the ships that differ, from a per-second hash
 the bridge writes. `same_until` is the last second of an unbroken stretch of matching seconds,
 from the first one both runs recorded; `first_unpaired` is the second only one run recorded
-that ended that stretch, or, when none did, the earliest such second (often just the longer
-run's tail); `diverged: false` means no second both recorded differed, and `null` that they
-recorded no second in common. `compare` reports the same under `trace`. Without a fixed timestep
+that ended that stretch with compared seconds still to come, or, when none did, the earliest
+such second (often just the longer run's tail); `diverged: false` means no second both
+recorded differed, and `null` that they recorded no second in common. `compare` reports the same under `trace`. Without a fixed timestep
 (`comparable: false`) each run samples its checkpoint at a different moment within the second, so
 moving ships differ from timing alone (two seed-4242 runs "differed" at second 2, sampled 26 ms
 apart): read such a result only as "the runs had parted by here", never as a bug.

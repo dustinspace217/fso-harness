@@ -30,7 +30,7 @@ to-do lists them for FSO (link the FSO issue here once filed).
   shuffles (FSO PR #7893), and render-path draws sharing the AI's stream (separate cosmetic
   stream proposed upstream). The launch's `repeatability.notes` says so. Update them as each
   fix lands (features.py can detect a fix by a new flag or hook name, if it adds one).
-- [ ] **Event and goal change hooks.** Replace `poll_events` (two sexp evaluations per event per
+- [ ] **Event and goal change hooks.** Replace `poll_events` (up to two sexp evaluations per event per
   mission second: all of them on a run's first look, then 100 a look, going round) and the per-second goal poll, when the engine has the
   hooks.
 - [ ] **Hook detection without scanning the binary.** Switch `features.py` to a non-fatal

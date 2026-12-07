@@ -1957,7 +1957,7 @@ local function poll_changes()
 		end
 		P.goals[i] = st
 	end
-	-- Event states cost two sexp evaluations each, so they are compared only when the launch
+	-- Event states cost up to two sexp evaluations each, so they are compared only when the launch
 	-- asked for it (switches.poll_events; fsoctl always does). A bridge booted without that
 	-- switch (the unit tier) evaluates no sexp of its own.
 	if H.switches.poll_events ~= true then return end
@@ -1974,13 +1974,13 @@ local function poll_changes()
 	-- already decided by then). Status is asked by NAME, and the engine's lookup
 	-- ignores case: of events sharing a name it answers for the first, so the statuses are
 	-- kept by the lowercased name (kept by the name as written, "Wave" and "wave" logged the
-	-- one change twice). The first pass costs a lookup and up to two sexp evaluations per
+	-- one change twice). The first pass costs two lookups and up to two sexp evaluations per
 	-- event, each a scan of the event list: measured on FSO 26.3, 0.03 s for 1,000 events and
 	-- 0.8 s for 5,000 (1.6 s in a debug build), once per run.
 	local total = #mn.Events
 	local first = not P.baselined
 	local span = first and total or math.min(total, H.EVENT_POLL_MAX)
-	local i, unread, why = P.event_at, 0, nil
+	local i, unread, who, why = P.event_at, 0, nil, nil
 	for _ = 1, span do
 		i = i % total + 1
 		local ok, name, st = pcall(event_look, i)
@@ -1992,13 +1992,15 @@ local function poll_changes()
 			P.events[key] = st
 		elseif first then
 			unread = unread + 1
-			why = why or (string.format("%q", tostring(looking_at)) .. ": " .. (H.decode_error(name)))
+			if unread == 1 then who, why = looking_at, (H.decode_error(name)) end
 		end
 	end
-	-- Said once per run, where the heartbeat and bridge_info show it: an event that cannot be
-	-- read is not watched, and without this nothing would say so.
+	-- Said once per run, as a record in the event log like the bridge's other notices: the
+	-- events that cannot be read are not watched. WHY not the error count: such names are
+	-- ordinary in mods (a parenthesis in an event's name), and the count and its one
+	-- last-error slot are for the bridge's own faults.
 	if unread > 0 then
-		H.note_error(unread .. " mission event(s) cannot be watched; the first: " .. tostring(why))
+		H.log_event("events_unwatched", { count = unread, name = who or json.null, reason = why })
 	end
 	P.event_at, P.baselined = i, true
 end

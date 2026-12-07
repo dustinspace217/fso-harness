@@ -1788,26 +1788,29 @@ test("events_whose_names_differ_only_in_case_log_one_change", function(W)
 end)
 
 test("an_event_that_cannot_be_read_is_reported_once_a_run", function(W)
-	-- "Retrieval" holds the letters e-v-a-l: without allow_eval its sexp is refused every look
-	W.events = { stubs.handle({ Name = "Retrieval" }), stubs.handle({ Name = "Fine" }) }
+	-- "Retrieval" holds the letters e-v-a-l: without allow_eval its sexp is refused every look;
+	-- a parenthesis cannot go into a sexp at all
+	W.events = { stubs.handle({ Name = "Retrieval" }), stubs.handle({ Name = "Fine" }),
+	             stubs.handle({ Name = "Lights Off (Small)" }) }
 	local on = false
 	W.sexp_fn = function(text)
 		return on and string.find(text, "is-event-true", 1, true) ~= nil
 	end
 	local H = boot(W, { poll_events = true })
 	W.mission_time = 11; frames(H, 1)
-	eq(H.errors, 1, "the first pass says so")
-	truthy(string.find(H.last_error, "1 mission event(s) cannot be watched", 1, true), H.last_error)
-	truthy(string.find(H.last_error, '"Retrieval": this sexp runs Lua', 1, true),
-		"with the event and the reason: " .. H.last_error)
+	local n = H.read_events(0, 100, { "events_unwatched" }).events
+	eq(#n, 1, "the first pass says so, in the event log")
+	eq(n[1].count, 2, "how many"); eq(n[1].name, "Retrieval", "the first of them")
+	truthy(string.find(n[1].reason, "runs Lua", 1, true), "and why: " .. tostring(n[1].reason))
+	eq(H.errors, 0, "an oddly named event is not a bridge error")
 	on = true
 	W.mission_time = 12; frames(H, 1)
 	W.mission_time = 13; frames(H, 1)
-	eq(H.errors, 1, "and later passes do not repeat it")
+	eq(#H.read_events(0, 100, { "events_unwatched" }).events, 1, "later passes do not repeat it")
 	local e = H.read_events(0, 100, { "event" }).events
 	eq(#e, 1, "the readable event is still watched"); eq(e[1].name, "Fine", "which")
 	W.mission_time = 1; frames(H, 1)                 -- a restart is a new run
-	eq(H.errors, 2, "a new run says it again")
+	eq(#H.read_events(0, 100, { "events_unwatched" }).events, 2, "a new run says it again")
 end)
 
 test("the_event_log_is_copied_to_disk_in_chunks", function(W)
