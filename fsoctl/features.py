@@ -30,7 +30,7 @@ FLAGS = ("-seed", "-headless", "-fixed_dt", "-max_sim_time", "-sim_result")
 # H.install_hooks). On Ship Damage is FSO PR #7894, merged 2026-11-07 (49464c56f).
 HOOKS = ("On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
          "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
-         "On Mission About To End", "On Load Complete")
+         "On Mission About To End", "On Load Complete", "On State End")
 _CACHE = "engine-features.json"
 _FORMAT = "2"
 _CACHE_MAX_ENTRIES = 64        # builds remembered; the oldest entries go first

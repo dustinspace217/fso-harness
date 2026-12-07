@@ -121,8 +121,12 @@ up) after it happened (more mission seconds than that under high time compressio
 time it was seen. An event already decided at a run's first look is logged on that look, as
 a change from `pending` marked `first_look: true` (retail SM1-01 has two), with the time of
 the look and not of the event; a goal already complete or failed by then is logged the same
-way, as a change from `incomplete`. Not logged: a status that flips back between
-two looks; a change in the last looks before the mission ends. Not watched: all but the first of events
+way, as a change from `incomplete`. When a mission has ended, a final look compares the goals
+and every event once more, so a change after the last look (the event that ends the mission, for
+one) is logged right after the `mission_end` record, with the mission's last clock reading. An
+`advance` the end stopped says `mission_end` and shows such a record as its `interrupt` when it
+was waiting for one. The final look needs the build's On State End hook (`bridge_info`). Not
+logged: a status that flips back between two looks. Not watched: all but the first of events
 sharing a name (ignoring case), and an event whose name cannot go into a sexp (empty, or
 holding `!`, `"`, `(`, `)` or a control character, or the letters "eval" in a session without
 allow_eval). For the events with such names the event log carries one `events_unwatched`

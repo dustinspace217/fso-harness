@@ -1905,6 +1905,8 @@ H.HOOK_FNS = {
 		H.run_mark.ended = true
 		H.flush_evfile()
 	end,
+	-- The engine runs this after a state's own closing code, so after a mission was stopped.
+	["On State End"] = function() H.final_look() end,
 }
 
 -- hook name -> "installed" | "not in this build" | "failed: ..." (bridge_info shows it)
@@ -1950,7 +1952,9 @@ H.POLL_EVERY_SEC = 1.0         -- goals and events are compared once per mission
 H.EVENT_POLL_MAX = 100         -- events compared in one pass after a run's first
 -- event_at: the last event index compared; the next pass goes on from there and round again.
 -- baselined: false until a run's first pass has looked at every event once.
-H.poll_mark = { epoch = nil, goals = {}, events = {}, event_at = 0, baselined = false }
+-- final: true once the run's last look (H.final_look) was taken.
+H.poll_mark = { epoch = nil, goals = {}, events = {}, event_at = 0, baselined = false,
+                final = false }
 
 -- The name and status of event i, read under one pcall. It raises for a name that cannot go
 -- into a sexp: empty, holding " ! ( ) or a control character, or holding "eval" in a session
@@ -1963,10 +1967,12 @@ local function event_look(i)
 	return looking_at, H.event_status(looking_at)
 end
 
-local function poll_changes()
+-- `final`: the run's last look (H.final_look), which compares every event like the first.
+local function poll_changes(final)
 	local P = H.poll_mark
 	if P.epoch ~= H.run_epoch then
 		P.epoch, P.goals, P.events, P.event_at, P.baselined = H.run_epoch, {}, {}, 0, false
+		P.final = false
 		H.log_event("mission", { mission = mn.getMissionFilename(), epoch = H.run_epoch,
 		                         seed = H.switches.seed or json.null })
 		H.termination = nil
@@ -2008,16 +2014,17 @@ local function poll_changes()
 	-- the first EVENT_POLL_MAX (as once): the later events were never compared at all. What
 	-- the bound costs: a change is logged up to ceil(N / EVENT_POLL_MAX) PASSES after it
 	-- happened (a pass is one mission second that a frame lands in) and carries the time it
-	-- was seen; a status that flips and flips back between two looks, or changes in the last
-	-- passes before the mission ends, is not logged. Status is asked by NAME, and the engine's
-	-- lookup ignores case: of events sharing a name it answers for the first, so the statuses are
-	-- kept by the lowercased name (kept by the name as written, "Wave" and "wave" logged the
-	-- one change twice). The first pass costs two lookups and up to two sexp evaluations per
-	-- event, each a scan of the event list: measured on FSO 26.3, 0.03 s for 1,000 events and
-	-- 0.8 s for 5,000 (1.6 s in a debug build), once per run.
+	-- was seen; a status that flips and flips back between two looks is not logged, and a
+	-- change after the run's last pass is logged only by H.final_look. Status is asked by
+	-- NAME, and the engine's lookup ignores case: of events sharing a name it answers for the
+	-- first, so the statuses are kept by the lowercased name (kept by the name as written,
+	-- "Wave" and "wave" logged the one change twice). A pass over every event (a run's first,
+	-- and its final look) costs two lookups and up to two sexp evaluations per event, each a
+	-- scan of the event list: the first was measured on FSO 26.3 at 0.03 s for 1,000 events
+	-- and 0.8 s for 5,000 (1.6 s in a debug build).
 	local total = #mn.Events
 	local first = not P.baselined
-	local span = first and total or math.min(total, H.EVENT_POLL_MAX)
+	local span = (first or final) and total or math.min(total, H.EVENT_POLL_MAX)
 	local i, unread, who, why = P.event_at, 0, nil, nil
 	for _ = 1, span do
 		i = i % total + 1
@@ -2045,6 +2052,29 @@ local function poll_changes()
 		H.log_event("events_unwatched", { count = unread, name = who or json.null, reason = why })
 	end
 	P.event_at, P.baselined = i, true
+end
+
+-- A run's LAST look: goals and every event, compared once more when the mission has been
+-- stopped. WHY: passes run on gameplay frames, once a mission second, so a change after the
+-- last pass was never compared (in a mission of more than EVENT_POLL_MAX events, after the last
+-- few), and the usual victim was the event that ends the mission. WHY from On State End and not
+-- from On Mission About To End: there the engine is still in the mission, where its event
+-- sexps answer "not yet" for an event that fired on the current frame, as the event that ends
+-- a mission has (probed on FSO 26.3: such an event read pending at About To End and true at
+-- On State End). WHY not on the next frame: by then a debriefing has failed every
+-- incomplete goal and marked every unfired event false (same probe), which are not changes of
+-- the run. So: only between a mission's end and the next gameplay frame (run_mark.ended), only
+-- with the mission stopped, only for a run that had a pass (P.epoch is the run's from its
+-- first pass on), and once (P.final): a later state end in the same debriefing would log
+-- those rewrites.
+-- The records follow the run's mission_end record and carry the mission's last clock reading.
+function H.final_look()
+	local P = H.poll_mark
+	if P.final or P.epoch ~= H.run_epoch then return end
+	if not H.run_mark.ended or mn.isInMission() then return end
+	P.final = true
+	poll_changes(true)
+	H.flush_evfile()     -- now: another screen loads next, and a crash there must not lose these
 end
 
 -- Trace: one checkpoint per mission second; a checkpoint hashes every ship's position (0.1 m),
