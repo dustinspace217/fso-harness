@@ -113,7 +113,9 @@ them on a run's first look, then 100 per look, going round, one look per mission
 frame lands in. So in a mission with N events a change is logged up to N/100 looks (rounded
 up) after it happened (more mission seconds than that under high time compression), with the
 time it was seen. An event already decided at a run's first look is logged on that look, as
-a change from `pending` (retail SM1-01 has two). Not logged: a status that flips back between
+a change from `pending` marked `first_look: true` (retail SM1-01 has two), with the time of
+the look and not of the event: on a client that joins a mission in progress these are the
+events decided before it joined. Not logged: a status that flips back between
 two looks; a change in the last looks before the mission ends. Not watched: all but the first of events
 sharing a name (ignoring case), and an event whose name cannot go into a sexp (empty, or
 holding `!`, `"`, `(`, `)` or a control character, or the letters "eval" in a session without

@@ -1695,7 +1695,7 @@ test("every_event_of_a_long_mission_is_watched_a_bounded_number_a_second", funct
 	W.mission_time = 11
 	frames(H, 1)
 	eq(events_asked(W, 0), 250, "a run's first pass looks at every event")
-	eq(#H.read_events(0, 100, { "event" }).events, 0, "a first look logs nothing")
+	eq(#H.read_events(0, 100, { "event" }).events, 0, "a first look at pending events logs nothing")
 	-- changed right after the first pass: late, never lost (it was lost while the first looks
 	-- at events past 100 were spread over the next passes)
 	for _, name in ipairs({ "E1", "E100", "E101", "E230", "E250" }) do on[name] = true end
@@ -1718,19 +1718,20 @@ end)
 test("an_event_already_decided_at_a_runs_first_look_is_logged_on_that_look", function(W)
 	-- every event is pending when a run starts, so one that reads true or false at the first
 	-- look changed before it (it used to be the baseline, and was never in the log)
+	-- "START" is a second event the engine answers for as "Start" (its lookup ignores case)
 	W.events = { stubs.handle({ Name = "Start" }), stubs.handle({ Name = "Never" }),
-	             stubs.handle({ Name = "Later" }) }
+	             stubs.handle({ Name = "Later" }), stubs.handle({ Name = "START" }) }
 	local later = false
 	W.sexp_fn = function(text)
 		local is_true = string.find(text, "is-event-true", 1, true) ~= nil
-		if string.find(text, "!Start!", 1, true) then return is_true end
+		if string.find(string.lower(text), "!start!", 1, true) then return is_true end
 		if string.find(text, "!Never!", 1, true) then return not is_true end
 		return later and is_true
 	end
 	local H = boot(W, { poll_events = true })
 	W.mission_time = 1; frames(H, 1)
 	local e = H.read_events(0, 100, { "event" }).events
-	eq(#e, 2, "the two decided events, and not the pending one")
+	eq(#e, 2, "the two decided events once each: not the pending one, not the second spelling")
 	eq(e[1].name .. ":" .. e[1].status .. ":" .. e[1].was, "Start:true:pending", "true at the start")
 	eq(e[2].name .. ":" .. e[2].status .. ":" .. e[2].was, "Never:false:pending", "false at the start")
 	W.mission_time = 2; frames(H, 1)
@@ -1739,8 +1740,31 @@ test("an_event_already_decided_at_a_runs_first_look_is_logged_on_that_look", fun
 	W.mission_time = 3; frames(H, 1)
 	e = H.read_events(0, 100, { "event" }).events
 	eq(#e, 3, "a later change as before"); eq(e[3].was, "pending", "from pending")
-	W.mission_time = 1; frames(H, 1)                 -- a restart: every event is pending again
+	eq(e[1].first_look, true, "a first-look record says it is one"); eq(e[2].first_look, true, "both")
+	eq(e[3].first_look, nil, "a change seen after a look at pending does not")
+	-- The clock going back starts a new run for the bridge. The stand-in keeps its answers, so
+	-- this pins that a new run forgets the statuses it kept and logs what it finds decided.
+	W.mission_time = 1; frames(H, 1)
 	eq(#H.read_events(0, 100, { "event" }).events, 6, "a new run logs what it finds decided")
+end)
+
+test("an_advance_waiting_on_any_event_stops_when_a_new_run_finds_one_decided", function(W)
+	-- the cost of logging first looks: an advance that is running when a run starts (a restart
+	-- during it) stops on an event that run finds already decided
+	W.events = { stubs.handle({ Name = "Start" }) }
+	W.sexp_fn = function(text) return string.find(text, "is-event-true", 1, true) ~= nil end
+	local H = boot(W, { poll_events = true })
+	W.mission_time = 5; frames(H, 1)                 -- the first run's first look logs it
+	send(W, 1, "advance", { seconds = 60, interrupts = { "event" }, pause_after = false })
+	frames(H, 1)
+	W.mission_time = 6; frames(H, 1)
+	eq(reply(W, 1), nil, "an advance taken after that first look is not stopped by it")
+	W.mission_time = 1; frames(H, 2)                 -- the mission restarts under the advance
+	local r = reply(W, 1).result
+	eq(r.stopped_because, "interrupt", "the new run's first look stops it")
+	eq(r.interrupt.k, "event", "on the event record"); eq(r.interrupt.name, "Start", "which")
+	eq(r.interrupt.was, "pending", "logged as a change from pending")
+	eq(r.interrupt.first_look, true, "and marked as a first look")
 end)
 
 test("a_restart_or_another_mission_looks_at_every_event_again", function(W)

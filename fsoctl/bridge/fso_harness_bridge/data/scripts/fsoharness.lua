@@ -1970,10 +1970,14 @@ local function poll_changes()
 	-- switch (the unit tier) evaluates no sexp of its own.
 	if H.switches.poll_events ~= true then return end
 	-- A run's FIRST pass looks at every event; later passes compare EVENT_POLL_MAX of them,
-	-- going round. A first look compares against "pending": every event is pending when a run
-	-- starts, so an event already decided by then is a change like any other. WHY not treat
-	-- the first look as a baseline that logs nothing (as before): retail SM1-01 has two events
-	-- decided before the first look, and they were never in the log. WHY a whole first pass:
+	-- going round. A first look compares against "pending", the status every event has when a
+	-- mission is loaded, so an event already decided by then is logged like a change. That
+	-- record carries first_look = true, because "pending" there is the status a loaded mission
+	-- starts from and not one this bridge saw. Should a run begin for the bridge with the
+	-- mission under way (a client joining late would be one), the record is what the look
+	-- found, at the look's time. WHY not treat the first look as a baseline that logs nothing
+	-- (as before): retail SM1-01 has two events decided before the first look, and they were
+	-- never in the log. WHY a whole first pass:
 	-- those are then logged at the run's first frame and not up to N / EVENT_POLL_MAX passes
 	-- later, and the notice below needs one look at everything. WHY going round and not only
 	-- the first EVENT_POLL_MAX (as once): the later events were never compared at all. What
@@ -1995,9 +1999,12 @@ local function poll_changes()
 		local ok, name, st = pcall(event_look, i)
 		if ok then
 			local key = string.lower(name)
-			local was = P.events[key] or "pending"
+			local seen = P.events[key]
+			local was = seen or "pending"
 			if was ~= st then
-				H.log_event("event", { name = name, status = st, was = was })
+				-- first_look: true only on a record made by an event's first look in a run
+				H.log_event("event", { name = name, status = st, was = was,
+				                       first_look = seen == nil or nil })
 			end
 			P.events[key] = st
 		elseif first then
