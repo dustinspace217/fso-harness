@@ -410,10 +410,13 @@ def log(id: str, source: str = "auto", tail: int = 200, grep: str | None = None)
 
 @mcp.tool()
 def state(id: str, ships: bool = True, goals: bool = True, events: bool = True,
-          limit: int = 200) -> str:
-    """Game state, mission time, player, ships (pos, hull, shields, target), goals, events."""
+          limit: int = 200, offset: int = 0) -> str:
+    """Game state, mission time, player, ships (pos, hull, shields, target), goals, events.
+    Each list holds `limit` entries (at most 1000) after the first `offset`; ships_total,
+    goals_total, events_total and the *_truncated flags say when more follow."""
     return _ctl("state", *_opt("no-ships", not ships), *_opt("no-goals", not goals),
-                *_opt("no-events", not events), f"--limit={limit}", *_pos(id), timeout=60)
+                *_opt("no-events", not events), f"--limit={limit}", f"--offset={offset}",
+                *_pos(id), timeout=60)
 
 
 @mcp.tool()

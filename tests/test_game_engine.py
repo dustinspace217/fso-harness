@@ -1,3 +1,5 @@
+import argparse
+
 import pytest
 
 from fsoctl import channel, game, launcher, session
@@ -22,6 +24,13 @@ def test_state_lists_player_ships_goals_events(in_mission):
     assert st["player"]["name"] == "Alpha 1" and st["player"]["hull_pct"] > 0
     assert any(s["name"] == st["player"]["name"] for s in st["ships"])
     assert len(st["events"]) == 62 and len(st["goals"]) == 1   # SM1-01 (probe results section 5)
+    # issue #33: the lists say how many there are and whether more follow, and can be read on
+    assert (st["events_total"], st["events_truncated"], st["offset"]) == (62, False, 0)
+    assert (st["goals_total"], st["goals_truncated"]) == (1, False)
+    page = game._cli_state(argparse.Namespace(id=in_mission, no_ships=True, no_goals=True,
+                                              no_events=False, limit=1, offset=60))
+    assert [e["name"] for e in page["events"]] == [st["events"][60]["name"]]
+    assert (page["events_truncated"], page["offset"]) == (True, 60)
     assert all(e["status"] in ("true", "false", "pending") for e in st["events"])
     assert st["goals"][0]["status"] in ("complete", "failed", "incomplete")
 

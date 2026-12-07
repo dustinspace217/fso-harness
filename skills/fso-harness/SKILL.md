@@ -16,7 +16,8 @@ A mission or an engine change is tested fastest from outside the cockpit:
 1. `launch` with `mission`, `pilot: "create:Test"`, all `skip_*` flags, `dismiss_popups` and
    `allow_eval: true`.
 2. `wait_for state GS_STATE_GAME_PLAY`.
-3. `state` to read the goals, events and ships; those names are what you wait on.
+3. `state` to read the goals, events and ships; those names are what you wait on. A list
+   longer than `limit` says `*_truncated`: read on with `offset`.
 4. `autopilot on`, `time` compression 400 or more.
 5. `sexp` mode `eval` asks (`( is-destroyed-delay 0 !Alpha 2! )`; `!` quotes strings), mode
    `number` reads a value, mode `run` makes anything happen that a mission event could.

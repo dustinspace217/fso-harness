@@ -356,6 +356,7 @@ def test_first_divergence_names_the_second_and_the_ships():
     assert r["diverged"] is True and r["same_until"] == {"epoch": 0, "second": 1}
     assert r["first"]["second"] == 2 and r["first"]["ships_differ"] == ["B"]
     assert r["first"]["goals_or_mission_differ"] is False      # a ship differs: say so
+    assert r["first"]["only_in_a_total"] == 0 and r["first"]["only_in_b_total"] == 0
     assert r["checkpoints"] == {"a": 3, "b": 3, "common": 3}
     assert observe.first_divergence(a, a)["diverged"] is False
     assert observe.first_divergence(a, [])["diverged"] is None      # nothing to compare
@@ -419,6 +420,7 @@ def test_first_divergence_aligns_by_run_and_second():
     c = [_cp(1, "x", {}, epoch=0), _cp(1, "y2", {"A": "1", "B": "1"}, epoch=1)]
     first = observe.first_divergence(a, c)["first"]
     assert (first["epoch"], first["only_in_b"]) == (1, ["B"])
+    assert (first["only_in_a_total"], first["only_in_b_total"]) == (0, 1)
     assert first["goals_or_mission_differ"] is False          # a ship more is not a goal change
     d = [_cp(1, "x", {}, epoch=0, mission="other.fs2")]
     assert observe.first_divergence(a, d)["first"]["goals_or_mission_differ"] is True

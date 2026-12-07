@@ -18,7 +18,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import launcher, observe, platform, scenario, session
+from . import game, launcher, observe, platform, scenario, session
 from .cli import register
 from .errors import EXIT_LAUNCH, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
@@ -26,9 +26,10 @@ from .platform import programs
 
 _MAE = re.compile(r"\(([0-9.eE+-]+)\)")   # "123.4 (0.00188)": the normalised value
 _MAGICK_TIMEOUT = 60
-# Set by the bridge's state reply when the ship list hit its cap (QA SF-15). A truncated list
-# cannot prove two runs had the same ships, so it blocks an "identical" verdict.
-SHIPS_TRUNCATED_KEY = "ships_truncated"
+# The state reply's lists and the word for one entry. The bridge sets <list>_truncated when a
+# list was cut at the limit (ships: QA SF-15; goals and events: issue #33). A truncated list
+# cannot prove two runs had the same ships, goals or events, so it blocks an "identical" verdict.
+_LISTS = (("ships", "ship"), ("goals", "goal"), ("events", "event"))
 # Stage switches every comparison run uses, so both runs start the mission the same way.
 _RUN_DEFAULTS = {"pilot_mode": "create", "skip_movies": True, "dismiss_popups": True,
                  "skip_command_briefing": True, "skip_briefing": True}
@@ -78,7 +79,7 @@ def diff_states(a: dict, b: dict, pos_tol: float = 1.0, hull_tol: float = 1.0) -
         diffs.append({"kind": "missing_in_a", "name": name})
     for name in sorted(sa.keys() & sb.keys()):
         diffs += _ship_diffs(name, sa[name], sb[name], pos_tol, hull_tol)
-    for key, kind in (("goals", "goal"), ("events", "event")):
+    for key, kind in _LISTS[1:]:
         ga, gb = _by_name(a.get(key, [])), _by_name(b.get(key, []))
         for name in sorted(ga.keys() - gb.keys()):
             diffs.append({"kind": "only_in_a", "of": kind, "name": name})
@@ -169,10 +170,11 @@ def shared_seed(launch: dict) -> dict:
 _DEFAULT_TOL = {"pos": 1.0, "hull": 1.0, "image": 0.01}
 
 
-def _truncated(a: dict, b: dict) -> bool | None:
-    """True if either snapshot's ship list was cut, False if both say complete, None if either
-    lacks the flag (a bridge older than SF-15): unknown, which never counts as complete."""
-    flags = [a.get(SHIPS_TRUNCATED_KEY), b.get(SHIPS_TRUNCATED_KEY)]
+def _truncated(a: dict, b: dict, key: str) -> bool | None:
+    """True if either snapshot's list was cut, False if both say complete, None if either lacks
+    the flag `key` (a state taken outside a mission has empty lists and no flags; one from an
+    older bridge has no flags either): unknown, which never counts as complete."""
+    flags = [a.get(key), b.get(key)]
     if True in flags:
         return True
     return None if None in flags else False
@@ -186,7 +188,9 @@ def _diff_runs(a: dict, b: dict, tol: dict) -> dict:
         diff_png = str(Path(session.run_dir(session.load(b["id"]))) / f"diff-{label}.png")
         out[label] = {"state_diffs": diff_states(sa["state"], sb["state"], tol["pos"],
                                                  tol["hull"]),
-                      "ships_truncated": _truncated(sa["state"], sb["state"]),
+                      **{f"{name}_truncated": _truncated(sa["state"], sb["state"],
+                                                         f"{name}_truncated")
+                         for name, _ in _LISTS},
                       "image": diff_images(sa["screenshot"], sb["screenshot"], diff_png)}
     return out
 
@@ -196,7 +200,8 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
 
     WHY every condition: each one is a way the old all()-over-shared-snapshots check returned
     "identical" without comparing anything (QA SF-12, TA-9): no snapshots at all, a label only
-    one run took, a ship list cut at the bridge's cap, and screenshots that were never judged.
+    one run took, a ship, goal or event list cut at the bridge's cap, and screenshots that were
+    never judged.
     states_identical keeps the state-only answer for callers who expect render differences.
     """
     only_a = sorted(a["snapshots"].keys() - b["snapshots"].keys())
@@ -213,16 +218,27 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
     for label, s in snaps.items():
         if s["state_diffs"]:
             why.append(f"{label}: {len(s['state_diffs'])} state difference(s)")
-        if s["ships_truncated"] is True:
-            why.append(f"{label}: ship list truncated by the bridge, ships not fully compared")
-        elif s["ships_truncated"] is None:
-            why.append(f"{label}: unknown whether the ship list is complete (no "
-                       f"{SHIPS_TRUNCATED_KEY} in the state); update the bridge")
+        for name, one in _LISTS:
+            if s[f"{name}_truncated"] is True:
+                # compare's own sessions have ended by now, so the advice is to launch again
+                why.append(f"{label}: {one} list truncated by the bridge, {name} not fully "
+                           f"compared (compare reads at most {game.LIST_LIMIT_MAX} entries of "
+                           f"a list; to see the rest, launch each build and read on with "
+                           f"`state --offset {game.LIST_LIMIT_MAX}`)")
+        unknown = [one for name, one in _LISTS if s[f"{name}_truncated"] is None]
+        if unknown:
+            # ONE line for all of them: a snapshot taken outside a mission lacks all three
+            # flags, and "update the bridge" three times over was wrong advice for it.
+            lists = "list is" if len(unknown) == 1 else "lists are"
+            why.append(f"{label}: unknown whether the {', '.join(unknown)} {lists} complete "
+                       f"(the state has no *_truncated flag for them: it was taken outside a "
+                       f"mission, or by an older bridge)")
         if s["image"]["mean_abs_diff"] > tol["image"]:
             why.append(f"{label}: image differs by {s['image']['mean_abs_diff']:.4f} "
                        f"(tolerance {tol['image']})")
     states_same = bool(snaps) and not (only_a or only_b) and all(
-        not s["state_diffs"] and s["ships_truncated"] is False for s in snaps.values())
+        not s["state_diffs"] and all(s[f"{name}_truncated"] is False for name, _ in _LISTS)
+        for s in snaps.values())
     return {"identical_within_tolerance": not why, "states_identical": states_same,
             "not_identical_because": why, "only_in_a": only_a, "only_in_b": only_b}
 

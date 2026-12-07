@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 
@@ -150,3 +151,37 @@ def test_time_arguments_validated(kw):
                                 {"resume": True}])
 def test_time_arguments_accepted_at_the_boundaries(kw):
     game.check_time_args(**kw)
+
+
+def _state_args(**kw):
+    """The parsed arguments of `fsoctl state`, as argparse hands them to the command."""
+    base = {"id": "s2", "no_ships": False, "no_goals": False, "no_events": False,
+            "limit": 200, "offset": 0}
+    return argparse.Namespace(**{**base, **kw})
+
+
+def test_state_sends_its_slice_and_the_command_line_reads_on(tmp_runtime, monkeypatch):
+    # issue #33: a list longer than the limit is read on with --offset, the path the MCP tool
+    # and an agent use
+    sent = []
+    monkeypatch.setattr(game, "call", lambda sid, cmd, args, timeout=20:
+                        sent.append((sid, cmd, args)) or {"ok": True})
+    game.state("s1")                            # the defaults: every list, 200 a slice
+    game.state("s1", ships=False, limit=5000)
+    game._cli_state(_state_args(no_goals=True, limit=50, offset=400))
+    every = {"ships": True, "goals": True, "events": True}
+    assert sent == [
+        ("s1", "state", {**every, "limit": 200, "offset": 0}),
+        ("s1", "state", {**every, "ships": False, "limit": 1000, "offset": 0}),
+        ("s2", "state", {**every, "goals": False, "limit": 50, "offset": 400}),
+    ]
+    for bad in ({"offset": -1}, {"limit": 0}, {"limit": -5}):
+        with pytest.raises(HarnessError) as e:
+            game._cli_state(_state_args(**bad))
+        assert e.value.code == EXIT_USAGE and "limit must be 1 or more and offset 0 or more" \
+            in e.value.message
+        want = {"limit": 200, "offset": 0, **bad}
+        assert f"(got limit {want['limit']}, offset {want['offset']})" in e.value.message
+    with pytest.raises(HarnessError):
+        game.state("s1", limit=0)
+    assert len(sent) == 3                       # each refused before anything was sent

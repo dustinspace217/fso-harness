@@ -233,6 +233,16 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   Linux), the `linux` mark for single tests, the `symlinks` mark. A test that fails on
   Windows is read before it is marked: three of the first batch were product faults.
 
+## Issue priority tiers (owner, 2026-12-06)
+Every issue title starts with its tier and a colon ("P2: ..."). The owner's words: "P1: Breaks
+the harness. P2: Creates blind spots and problems we can't work around, without completely
+breaking things. P3: Token wastage, without blindspots or breakage. P4:
+annoying/cosmetic/slightly interferes with how you work."
+Say the tier and its one-line reason when filing; a tier he questions changes (the practice of
+the FSO project's tiers, carried over). Said of two parked issues, #14 and #17, the same day: "if
+14 and 17 are P3 or below, they can stay parked for now. If they're P2 or above let's unpark and
+fix."
+
 ## Build, test, lint
 - `pytest` (unit) · `bounded-run pytest -m engine -p no:xdist` · `-m qtfred` · `-m vulkan`
   (needs `VK_ICD_FILENAMES`). Engine tiers need FS2PATH, FSO_BIN (+ FSO_BIN_DEBUG, QTFRED_BIN).
