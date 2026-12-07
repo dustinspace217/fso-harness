@@ -643,30 +643,45 @@ function H.goal_text(g)
 	return H.GOAL[g.isGoalSatisfied] or "unknown"
 end
 
+-- The ships, goals and events of the state reply, one slice each: entries offset + 1 to
+-- offset + limit. <list>_total and <list>_truncated tell a reader (compare, an agent) that more
+-- follow the slice. Ships said so since QA SF-15 / SF-12; goals and events said nothing, so a
+-- mission with more than `limit` of them looked complete (issue #33). WHY an offset as well as
+-- the flag: the limit is capped (fsoctl: 1000), and a flag alone would say "there is more"
+-- with no way to read it. A long list is read by asking again with offset = offset + limit
+-- until <list>_truncated is false.
 local function add_lists(out, args)
-	local limit = args.limit or 200
+	-- at least 1: with a limit of 0 every slice is empty and "more follow" never turns false
+	local limit = math.max(1, math.floor(tonumber(args.limit) or 200))
+	local offset = math.max(0, math.floor(tonumber(args.offset) or 0))
+	out.offset = offset
+	local function last(total) return math.min(total, offset + limit) end
 	if args.ships ~= false then
-		-- ships_total / ships_truncated tell a reader (compare, an agent) that the list was cut at
-		-- `limit` rather than being every ship (QA finding SF-15 / SF-12).
 		local total = #mn.Ships
-		for i = 1, math.min(total, limit) do out.ships[#out.ships + 1] = ship_entry(mn.Ships[i]) end
+		for i = offset + 1, last(total) do out.ships[#out.ships + 1] = ship_entry(mn.Ships[i]) end
 		out.ships_total = total
-		out.ships_truncated = total > limit
+		out.ships_truncated = total > offset + limit
 	end
 	if args.goals ~= false then
-		for i = 1, math.min(#mn.Goals, limit) do
+		local total = #mn.Goals
+		for i = offset + 1, last(total) do
 			local g = mn.Goals[i]
 			out.goals[#out.goals + 1] = { name = g.Name, status = H.goal_text(g) }
 		end
+		out.goals_total = total
+		out.goals_truncated = total > offset + limit
 	end
 	if args.events ~= false then
-		for i = 1, math.min(#mn.Events, limit) do
+		local total = #mn.Events
+		for i = offset + 1, last(total) do
 			local e = mn.Events[i]
 			-- One event whose name cannot go into a sexp (see quoted) reports "unknown" instead of
 			-- failing the whole report (QA finding CR-12).
 			local ok, st = pcall(H.event_status, e.Name)
 			out.events[#out.events + 1] = { name = e.Name, status = ok and st or "unknown" }
 		end
+		out.events_total = total
+		out.events_truncated = total > offset + limit
 	end
 end
 
@@ -2336,6 +2351,7 @@ H.handlers.sitrep = function(args)
 		out.threats_in_range = #found
 		local inc = sitrep_incoming(me)
 		for i = 1, math.min(#inc, limit) do out.incoming[i] = inc[i] end
+		out.incoming_total = #inc          -- the list above is cut at `limit` (issue #33)
 	end
 	for i = 1, #mn.Goals do
 		local g = mn.Goals[i]

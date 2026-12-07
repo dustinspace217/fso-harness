@@ -385,7 +385,8 @@ def first_divergence(trace_a: list[dict], trace_b: list[dict]) -> dict:
         out["first"] = {"epoch": key[0], "second": key[1], "mission_time_a": a.get("t"),
                         "mission_time_b": b.get("t"), "ships_differ": differ[:_LIST_CAP],
                         "ships_differ_total": len(differ), "only_in_a": only_a[:_LIST_CAP],
-                        "only_in_b": only_b[:_LIST_CAP],
+                        "only_in_a_total": len(only_a), "only_in_b": only_b[:_LIST_CAP],
+                        "only_in_b_total": len(only_b),
                         "goals_or_mission_differ": not (differ or only_a or only_b)}
         return out
     out["diverged"] = False

@@ -1,7 +1,7 @@
 """Group D fix-wave tests for compare's verdict (QA SF-12, TA-9)."""
 import pytest
 
-from fsoctl import compare, features, session
+from fsoctl import compare, features, scenario, session
 from fsoctl.errors import EXIT_LAUNCH, HarnessError
 
 
@@ -11,7 +11,8 @@ def _state(goals=("G",), events=("E",), truncated=False):
           "ships": [{"name": "Alpha 1", "pos": [0, 0, 0], "hull_pct": 100.0}],
           "goals": [{"name": g, "status": "incomplete"} for g in goals],
           "events": [{"name": e, "status": "pending"} for e in events]}
-    st[compare.SHIPS_TRUNCATED_KEY] = truncated
+    st["ships_truncated"] = truncated
+    st["goals_truncated"] = st["events_truncated"] = False
     return st
 
 
@@ -92,6 +93,55 @@ def test_truncated_ship_list_is_not_identical(fake_runs):
     assert any("truncated" in x for x in r["not_identical_because"])
 
 
+@pytest.mark.parametrize("which,word", [("goals", "goal"), ("events", "event")])
+def test_a_truncated_goal_or_event_list_is_not_identical(fake_runs, which, word):
+    # issue #33: a list cut at the bridge's limit cannot prove the two runs agree past the cut
+    a = _state()
+    a[f"{which}_truncated"] = True
+    fake_runs({"t": a}, {"t": _state()})
+    r = _compare()
+    assert r["identical_within_tolerance"] is False and r["states_identical"] is False
+    assert r["snapshots"]["t"][f"{which}_truncated"] is True
+    assert (f"t: {word} list truncated by the bridge, {which} not fully compared (compare reads "
+            f"at most 1000 entries of a list; to see the rest, launch each build and read on "
+            f"with `state --offset 1000`)") in r["not_identical_because"]
+
+
+@pytest.mark.parametrize("which", ["goals", "events"])
+def test_a_goal_or_event_list_without_the_flag_is_not_certified(fake_runs, which):
+    a = _state()
+    del a[f"{which}_truncated"]
+    fake_runs({"t": a}, {"t": _state()})
+    r = _compare()
+    assert r["identical_within_tolerance"] is False and r["states_identical"] is False
+    assert r["snapshots"]["t"][f"{which}_truncated"] is None
+    assert [x for x in r["not_identical_because"] if "unknown" in x] == [
+        f"t: unknown whether the {which[:-1]} list is complete (the state has no "
+        f"*_truncated flag for them: it was taken outside a mission, or by an older bridge)"]
+
+
+def test_a_snapshot_taken_outside_a_mission_gets_one_line_not_three(fake_runs):
+    # the bridge's state reply has no lists and no flags there (it returns before them)
+    a = {"state": "GS_STATE_MAIN_MENU", "ships": [], "goals": [], "events": []}
+    fake_runs({"t": a}, {"t": dict(a)})
+    r = _compare()
+    assert r["identical_within_tolerance"] is False and r["states_identical"] is False
+    assert [x for x in r["not_identical_because"] if "unknown" in x] == [
+        "t: unknown whether the ship, goal, event lists are complete (the state has no "
+        "*_truncated flag for them: it was taken outside a mission, or by an older bridge)"]
+
+
+def test_a_snapshot_asks_for_the_largest_slice_in_one_call(monkeypatch):
+    # compare cannot read on from a cut list, so its snapshots take all the command gives
+    asked = []
+    monkeypatch.setattr(scenario.game, "state",
+                        lambda sid, **kw: asked.append((sid, kw)) or {"state": "x"})
+    monkeypatch.setattr(scenario.xinput, "screenshot", lambda sid: {"path": "/x/s.png"})
+    snaps = scenario.run("s1", [{"snapshot": "t"}])
+    assert asked == [("s1", {"limit": 1000})]
+    assert snaps == {"t": {"state": {"state": "x"}, "screenshot": "/x/s.png"}}
+
+
 def test_image_difference_over_tolerance_is_not_identical(fake_runs):
     fake_runs({"t": _state()}, {"t": _state()}, mae=0.02)
     r = _compare()
@@ -118,7 +168,7 @@ def test_unreadable_hull_or_position_does_not_crash_the_diff():
 def test_ship_list_without_a_truncation_flag_is_not_certified(fake_runs):
     # An older bridge (before SF-15) sends no ships_truncated: unknown, so never "identical".
     a, b = _state(), _state()
-    del a[compare.SHIPS_TRUNCATED_KEY]
+    del a["ships_truncated"]
     fake_runs({"t": a}, {"t": b})
     r = _compare()
     assert r["identical_within_tolerance"] is False and r["states_identical"] is False

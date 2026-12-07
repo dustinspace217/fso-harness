@@ -93,7 +93,11 @@ def run(sid: str, steps: list) -> dict:
     for step in validate(steps):
         kind, v = next(iter(step.items()))
         if kind == "snapshot":
-            snaps[v] = {"state": game.state(sid), "screenshot": xinput.screenshot(sid)["path"]}
+            # The largest slice the state command gives, in ONE call: compare reads these
+            # snapshots and cannot read on from a cut list, and a second call would be a later
+            # moment of the mission (issue #33).
+            snaps[v] = {"state": game.state(sid, limit=game.LIST_LIMIT_MAX),
+                        "screenshot": xinput.screenshot(sid)["path"]}
         else:
             _do(sid, kind, v)
     return snaps

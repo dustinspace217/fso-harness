@@ -18,7 +18,7 @@ from .errors import EXIT_BRIDGE, EXIT_ENGINE, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_U
 from .platform import safefs
 
 _MODES = ("eval", "run", "number")
-_LIST_LIMIT_MAX = 1000
+LIST_LIMIT_MAX = 1000
 # Sexp operators that run Lua: script-eval, script-eval-block/-bool/-num/-string, multi-eval
 # (this build's sexps.html). Without a check, `sexp` would be a way around --allow-eval (found by a
 # background security review of the Task 11 commit). WHY "contains eval" and not a parser of our
@@ -78,11 +78,29 @@ def call(sid: str, cmd: str, args: dict | None = None, timeout: float = 10.0) ->
                                       alive=lambda: launcher.alive(sess))
 
 
+def _state(sid: str, lists: dict) -> dict:
+    """Send the state command. `lists` = {"ships", "goals", "events": bool; "limit", "offset":
+    int}: which lists to include and which slice of each. Raises EXIT_USAGE for a limit below 1
+    or a negative offset. WHY a dict: the five-argument limit this package's functions keep
+    (ruff.toml)."""
+    if lists["limit"] < 1 or lists["offset"] < 0:
+        raise HarnessError(EXIT_USAGE, "state: limit must be 1 or more and offset 0 or more "
+                                       f"(got limit {lists['limit']}, offset {lists['offset']})",
+                           "e.g. --limit 200 --offset 200")
+    return call(sid, "state", {**lists, "limit": min(lists["limit"], LIST_LIMIT_MAX)},
+                timeout=20)
+
+
 def state(sid: str, ships: bool = True, goals: bool = True, events: bool = True,
           limit: int = 200) -> dict:
-    """Return game state, mission time, player, ships, goals and event statuses."""
-    return call(sid, "state", {"ships": ships, "goals": goals, "events": events,
-                               "limit": min(limit, _LIST_LIMIT_MAX)}, timeout=20)
+    """Return game state, mission time, player, ships, goals and event statuses.
+
+    Each list holds its first `limit` entries (at most LIST_LIMIT_MAX). ships_total /
+    goals_total / events_total and the matching *_truncated flags say whether more follow;
+    the entries after them are read with the `state` command's --offset.
+    """
+    return _state(sid, {"ships": ships, "goals": goals, "events": events, "limit": limit,
+                        "offset": 0})
 
 
 def sexp(sid: str, expr: str, mode: str = "eval") -> dict:
@@ -549,13 +567,18 @@ def _cfg_state(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-ships", action="store_true")
     p.add_argument("--no-goals", action="store_true")
     p.add_argument("--no-events", action="store_true")
-    p.add_argument("--limit", type=int, default=200)
+    p.add_argument("--limit", type=int, default=200,
+                   help="entries per list (at most 1000)")
+    p.add_argument("--offset", type=int, default=0,
+                   help="skip this many entries of each list (read on when *_truncated is true)")
 
 
 @register("state", "game state, player, ships, goals and events", _cfg_state)
 def _cli_state(args: argparse.Namespace) -> dict:
-    """CLI wrapper for state()."""
-    return state(args.id, not args.no_ships, not args.no_goals, not args.no_events, args.limit)
+    """CLI wrapper for the state command."""
+    return _state(args.id, {"ships": not args.no_ships, "goals": not args.no_goals,
+                            "events": not args.no_events, "limit": args.limit,
+                            "offset": args.offset})
 
 
 def _cfg_sexp(p: argparse.ArgumentParser) -> None:
