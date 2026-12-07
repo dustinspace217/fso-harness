@@ -209,6 +209,8 @@ Discussions. Phase 3 gets its own full QA.
   an out-of-date bridge is refused), and the fix is bridge behaviour, outside a deletion-only PR. Fix
   direction: put the hook test in the damage check itself. Revisit when the polling fallback or the
   observe level changes. Obsolete if the fallback is removed.
+  UPDATE (issue #20): done as the fix direction says; H.claim_cond no longer tests the hook, because
+  `wait` and `advance` evaluate their condition once before they start anything.
 
 ## Deferments register
 | ID | Severity | Title | Defer target | Status |
@@ -216,12 +218,12 @@ Discussions. Phase 3 gets its own full QA.
 | DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14) | open |
 | DEF-Q-02 | LOW | Trace runs in every session though only fixed-step runs compare | Phase 3 | open |
 | DEF-Q-05 | MEDIUM | AppRun sessions: crash_report core match, --sound, unquoted arguments, docs cache key, qtFRED AppRun | own PR, indefinite (#17) | open |
-| DEF-Q-06 | LOW | Unscanned handling and events cap marker could be simpler (the rest of the cleanup is done) | indefinite (#18) | open |
-| DEF-Q-07 | LOW | Bridge `check` does not refuse a hook-less damage condition (unreachable fallback) | indefinite (#20) | open |
-| DEF-Q-08 | LOW | CI never runs the MCP self-test (instruction cap, prompt headings, tool mapping); found in review of the MCP instructions change, pre-existing; full detail in issue #22 | next CI workflow change (#22) | open |
 
 ### Resolved
 | ID | Severity | Title | Resolved by |
 |---|---|---|---|
+| DEF-Q-06 | LOW | Unscanned handling and events cap marker could be simpler | closed with issue #18 on 2026-12-06: both are kept on purpose (they work, and removing either changes behaviour on configurations that have not been run); the small leftovers are issue #31 |
+| DEF-Q-07 | LOW | Bridge `check` does not refuse a hook-less damage condition (unreachable fallback) | this change (issue #20): the hook test sits in H.damage_check, which `check`, `wait` and `advance` all evaluate through. A session started by an older fsoctl runs the older bridge and is not changed by it |
+| DEF-Q-08 | LOW | CI never runs the MCP self-test | 057910a (#30): the Linux and Windows jobs run the setup script and a missing venv fails there |
 | DEF-Q-03 | MEDIUM | AppImage engines cannot be scanned | 08c8e0f: the feature scan reads the engine a release's AppRun starts; release builds run unpacked through AppRun, the way they have been run here. The other AppRun gaps are DEF-Q-05 |
 | DEF-Q-04 | MEDIUM | Default seed on unscanned builds | 08c8e0f: the harness's release path (an unpacked AppRun) is scanned, so it keeps its seed (Dustin, 2026-12-06: "I want you to be able to continue using the harness as you have been"). Accepted residual: a packed AppImage stays unscanned and gets a seed only when one is given (Dustin, same day: "I have never been asked or thought about appimage releases in the context of this harness") |

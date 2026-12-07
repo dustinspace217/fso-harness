@@ -1005,7 +1005,7 @@ end
 -- The `damage` wait: the first kept hit numbered above f.since whose target, attacker and lethal
 -- flag match the filters that are set. Names compare without regard to case, like ship lookups.
 -- Refused without the On Ship Damage hook: the hit counter never moves then, so the answer would
--- be "not met" for ever. WHY here and not where a condition is taken (H.claim_cond, as before):
+-- be "not met" for ever. WHY here and not where a condition is taken (H.claim_cond):
 -- every damage condition is evaluated by this function, `wait` and `advance` evaluate theirs
 -- once before they start anything, and `check` never went through the claim (QA FR9-3; #20).
 function H.damage_check(f)
