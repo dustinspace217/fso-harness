@@ -651,7 +651,8 @@ end
 -- with no way to read it. A long list is read by asking again with offset = offset + limit
 -- until <list>_truncated is false.
 local function add_lists(out, args)
-	local limit = args.limit or 200
+	-- at least 1: with a limit of 0 every slice is empty and "more follow" never turns false
+	local limit = math.max(1, math.floor(tonumber(args.limit) or 200))
 	local offset = math.max(0, math.floor(tonumber(args.offset) or 0))
 	out.offset = offset
 	local function last(total) return math.min(total, offset + limit) end

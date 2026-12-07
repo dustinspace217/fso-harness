@@ -195,6 +195,19 @@ test("state_lists_come_a_slice_at_a_time_and_say_when_more_follow", function(W)
 	eq(r.events_truncated, false, "a list that fits exactly is not truncated")
 	r = call(W, H, 6, "state", { limit = 2, offset = -3 }).result
 	eq(r.offset, 0, "a negative offset reads from the start"); eq(r.events[1].name, "E1", "so")
+	-- ships take the same slice (two in the stand-in's mission)
+	r = call(W, H, 7, "state", { limit = 1, offset = 1 }).result
+	eq(#r.ships, 1, "one ship in the second slice"); eq(r.ships[1].name, W.ships[2].Name, "the second")
+	eq(r.ships_total, 2, "of two"); eq(r.ships_truncated, false, "and nothing after it")
+	eq(call(W, H, 8, "state", { limit = 1 }).result.ships_truncated, true, "the first slice says more")
+	-- a list that fits exactly is complete, for goals as for events
+	eq(call(W, H, 9, "state", { limit = 3 }).result.goals_truncated, false, "three goals, limit 3")
+	-- numbers a sender could get wrong
+	r = call(W, H, 10, "state", { limit = 2, offset = 2.5 }).result
+	eq(r.offset, 2, "a fractional offset is cut to a whole one"); eq(r.events[1].name, "E3", "so")
+	r = call(W, H, 11, "state", { limit = 0 }).result
+	eq(#r.events, 1, "a limit of 0 is read as 1, so reading on always moves")
+	eq(#call(W, H, 12, "state", { limit = "x" }).result.events, 5, "a limit that is no number is the default")
 end)
 
 test("state_unreadable_fields_are_null_and_ship_list_says_truncated", function(W)
@@ -2760,6 +2773,8 @@ test("sitrep_lists_threats_incoming_and_the_player", function(W)
 	W.weapons = { shot(near, "Weapon", "Javelin", { HomingObject = me, Position = vec(0, 0, 100),
 		Physics = stubs.handle({ Velocity = vec(0, 0, -50) }) }),
 		shot(near, "Weapon", "Javelin", { HomingObject = friend, Position = vec(0, 0, 50),
+		Physics = stubs.handle({ Velocity = vec(0, 0, -50) }) }),
+		shot(near, "Weapon", "Javelin", { HomingObject = me, Position = vec(0, 0, 400),
 		Physics = stubs.handle({ Velocity = vec(0, 0, -50) }) }) }
 	local H = boot(W, { hooks = ALL_HOOKS })
 	fire(W, "On Ship Death Started", { Ship = friend })
@@ -2773,7 +2788,10 @@ test("sitrep_lists_threats_incoming_and_the_player", function(W)
 	eq(#r.threats, 2, "hostiles in range only"); eq(r.threats_in_range, 2, "count")
 	eq(r.threats[1].name, "Mara 1", "nearest first"); eq(r.threats[1].targeting_me, true, "on me")
 	eq(r.threats[2].targeting_me, false, "not on me")
-	eq(#r.incoming, 1, "only weapons homing on me"); eq(r.incoming[1].eta, 2, "eta")
+	eq(#r.incoming, 2, "only weapons homing on me"); eq(r.incoming[1].eta, 2, "nearest first")
+	eq(r.incoming_total, 2, "and how many there are")
+	local cut = call(W, H, 3, "sitrep", { limit = 1 }).result
+	eq(#cut.incoming, 1, "a limit cuts the list"); eq(cut.incoming_total, 2, "and the total says so")
 	eq(r.goals[1].status, "incomplete", "goals")
 	eq(r.recent[#r.recent].ship, "Alpha 2", "recent deaths")
 	eq(#call(W, H, 2, "sitrep", { radius = 400 }).result.threats, 1, "radius")

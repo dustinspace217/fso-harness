@@ -420,6 +420,7 @@ def test_first_divergence_aligns_by_run_and_second():
     c = [_cp(1, "x", {}, epoch=0), _cp(1, "y2", {"A": "1", "B": "1"}, epoch=1)]
     first = observe.first_divergence(a, c)["first"]
     assert (first["epoch"], first["only_in_b"]) == (1, ["B"])
+    assert (first["only_in_a_total"], first["only_in_b_total"]) == (0, 1)
     assert first["goals_or_mission_differ"] is False          # a ship more is not a goal change
     d = [_cp(1, "x", {}, epoch=0, mission="other.fs2")]
     assert observe.first_divergence(a, d)["first"]["goals_or_mission_differ"] is True

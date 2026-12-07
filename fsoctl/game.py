@@ -18,7 +18,7 @@ from .errors import EXIT_BRIDGE, EXIT_ENGINE, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_U
 from .platform import safefs
 
 _MODES = ("eval", "run", "number")
-_LIST_LIMIT_MAX = 1000
+LIST_LIMIT_MAX = 1000
 # Sexp operators that run Lua: script-eval, script-eval-block/-bool/-num/-string, multi-eval
 # (this build's sexps.html). Without a check, `sexp` would be a way around --allow-eval (found by a
 # background security review of the Task 11 commit). WHY "contains eval" and not a parser of our
@@ -80,12 +80,14 @@ def call(sid: str, cmd: str, args: dict | None = None, timeout: float = 10.0) ->
 
 def _state(sid: str, lists: dict) -> dict:
     """Send the state command. `lists` = {"ships", "goals", "events": bool; "limit", "offset":
-    int}: which lists to include and which slice of each. Raises EXIT_USAGE for a negative
-    offset. WHY a dict: the five-argument limit this package's functions keep (ruff.toml)."""
-    if lists["offset"] < 0:
-        raise HarnessError(EXIT_USAGE, f"state: offset must be 0 or more (got {lists['offset']})",
+    int}: which lists to include and which slice of each. Raises EXIT_USAGE for a limit below 1
+    or a negative offset. WHY a dict: the five-argument limit this package's functions keep
+    (ruff.toml)."""
+    if lists["limit"] < 1 or lists["offset"] < 0:
+        raise HarnessError(EXIT_USAGE, "state: limit must be 1 or more and offset 0 or more "
+                                       f"(got limit {lists['limit']}, offset {lists['offset']})",
                            "e.g. --limit 200 --offset 200")
-    return call(sid, "state", {**lists, "limit": min(lists["limit"], _LIST_LIMIT_MAX)},
+    return call(sid, "state", {**lists, "limit": min(lists["limit"], LIST_LIMIT_MAX)},
                 timeout=20)
 
 
@@ -93,22 +95,12 @@ def state(sid: str, ships: bool = True, goals: bool = True, events: bool = True,
           limit: int = 200) -> dict:
     """Return game state, mission time, player, ships, goals and event statuses.
 
-    Each list holds its first `limit` entries (at most 1000). ships_total / goals_total /
-    events_total and the matching *_truncated flags say whether more follow; state_page reads
-    them.
+    Each list holds its first `limit` entries (at most LIST_LIMIT_MAX). ships_total /
+    goals_total / events_total and the matching *_truncated flags say whether more follow;
+    the entries after them are read with the `state` command's --offset.
     """
     return _state(sid, {"ships": ships, "goals": goals, "events": events, "limit": limit,
                         "offset": 0})
-
-
-def state_page(sid: str, offset: int, limit: int = 200) -> dict:
-    """Return the state reply with each list starting after its first `offset` entries.
-
-    How a list longer than `limit` is read: call again with offset + limit while the list's
-    *_truncated flag is true. Raises EXIT_USAGE for a negative offset.
-    """
-    return _state(sid, {"ships": True, "goals": True, "events": True, "limit": limit,
-                        "offset": offset})
 
 
 def sexp(sid: str, expr: str, mode: str = "eval") -> dict:

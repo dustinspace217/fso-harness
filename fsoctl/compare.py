@@ -26,10 +26,9 @@ from .platform import programs
 
 _MAE = re.compile(r"\(([0-9.eE+-]+)\)")   # "123.4 (0.00188)": the normalised value
 _MAGICK_TIMEOUT = 60
-# Set by the bridge's state reply when a list hit its cap (ships: QA SF-15; goals and events:
-# issue #33). A truncated list cannot prove two runs had the same ships, goals or events, so it
-# blocks an "identical" verdict.
-SHIPS_TRUNCATED_KEY = "ships_truncated"
+# The state reply's lists and the word for one entry. The bridge sets <list>_truncated when a
+# list was cut at the limit (ships: QA SF-15; goals and events: issue #33). A truncated list
+# cannot prove two runs had the same ships, goals or events, so it blocks an "identical" verdict.
 _LISTS = (("ships", "ship"), ("goals", "goal"), ("events", "event"))
 # Stage switches every comparison run uses, so both runs start the mission the same way.
 _RUN_DEFAULTS = {"pilot_mode": "create", "skip_movies": True, "dismiss_popups": True,
@@ -80,7 +79,7 @@ def diff_states(a: dict, b: dict, pos_tol: float = 1.0, hull_tol: float = 1.0) -
         diffs.append({"kind": "missing_in_a", "name": name})
     for name in sorted(sa.keys() & sb.keys()):
         diffs += _ship_diffs(name, sa[name], sb[name], pos_tol, hull_tol)
-    for key, kind in (("goals", "goal"), ("events", "event")):
+    for key, kind in _LISTS[1:]:
         ga, gb = _by_name(a.get(key, [])), _by_name(b.get(key, []))
         for name in sorted(ga.keys() - gb.keys()):
             diffs.append({"kind": "only_in_a", "of": kind, "name": name})
@@ -171,9 +170,10 @@ def shared_seed(launch: dict) -> dict:
 _DEFAULT_TOL = {"pos": 1.0, "hull": 1.0, "image": 0.01}
 
 
-def _truncated(a: dict, b: dict, key: str = SHIPS_TRUNCATED_KEY) -> bool | None:
+def _truncated(a: dict, b: dict, key: str) -> bool | None:
     """True if either snapshot's list was cut, False if both say complete, None if either lacks
-    the flag `key` (an older bridge): unknown, which never counts as complete."""
+    the flag `key` (a state taken outside a mission has no lists and no flags; so has one from
+    an older bridge): unknown, which never counts as complete."""
     flags = [a.get(key), b.get(key)]
     if True in flags:
         return True
@@ -200,7 +200,8 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
 
     WHY every condition: each one is a way the old all()-over-shared-snapshots check returned
     "identical" without comparing anything (QA SF-12, TA-9): no snapshots at all, a label only
-    one run took, a ship list cut at the bridge's cap, and screenshots that were never judged.
+    one run took, a ship, goal or event list cut at the bridge's cap, and screenshots that were
+    never judged.
     states_identical keeps the state-only answer for callers who expect render differences.
     """
     only_a = sorted(a["snapshots"].keys() - b["snapshots"].keys())
@@ -218,13 +219,16 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
         if s["state_diffs"]:
             why.append(f"{label}: {len(s['state_diffs'])} state difference(s)")
         for name, one in _LISTS:
-            cut = s[f"{name}_truncated"]
-            if cut is True:
+            if s[f"{name}_truncated"] is True:
                 why.append(f"{label}: {one} list truncated by the bridge, {name} not fully "
-                           f"compared")
-            elif cut is None:
-                why.append(f"{label}: unknown whether the {one} list is complete (no "
-                           f"{name}_truncated in the state); update the bridge")
+                           f"compared (read the rest with `state --offset` on each session)")
+        unknown = [one for name, one in _LISTS if s[f"{name}_truncated"] is None]
+        if unknown:
+            # ONE line for all of them: a snapshot taken outside a mission lacks all three
+            # flags, and "update the bridge" three times over was wrong advice for it.
+            why.append(f"{label}: unknown whether the {', '.join(unknown)} list(s) are complete "
+                       f"(the state has no *_truncated flag for them: it was taken outside a "
+                       f"mission, or by an older bridge)")
         if s["image"]["mean_abs_diff"] > tol["image"]:
             why.append(f"{label}: image differs by {s['image']['mean_abs_diff']:.4f} "
                        f"(tolerance {tol['image']})")
