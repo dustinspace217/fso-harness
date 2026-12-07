@@ -33,6 +33,10 @@ jobs:
       - run: pip install -e . pytest ruff==0.16.10
       # The project's lint gate (Power of Ten rule 10) in CI, not only a local habit (QA TA-13).
       - run: ruff check .
+      # The MCP server's venv (one package, pinned in the script), so that tests/mcp_check.py
+      # runs here: it is the only check of the instruction text's size cap, of every prompt
+      # pointing at a real guide heading, and of the tool-to-fsoctl mapping (issue #22).
+      - run: bash mcp/setup.sh
       - run: python -m pytest -q
       - name: Show the logs the harness wrote during failed tests
         if: failure()
@@ -53,6 +57,8 @@ jobs:
       # could be squatted (plan A QA SA-3). The bridge's Lua tests are skipped here for
       # want of it and run on Linux; the Lua they test is the same file on every OS.
       - run: pip install -e . pytest
+      # The MCP server's venv, as on Linux (issue #22).
+      - run: powershell -ExecutionPolicy Bypass -File mcp\setup.ps1
       - run: python -m pytest -q
       # Real Win32 calls: Job Objects, a hidden desktop, window capture, the stop request.
       - run: python -m pytest -q -m winlive tests/winlive
