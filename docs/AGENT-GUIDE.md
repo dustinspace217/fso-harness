@@ -117,9 +117,10 @@ last looks before the mission ends; the status an event already has at a run's f
 (retail SM1-01 has two events decided by then). Not watched: all but the first of events
 sharing a name (ignoring case), and an event whose name cannot go into a sexp (empty, or
 holding `!`, `"`, `(`, `)` or a control character, or the letters "eval" in a session without
-allow_eval): the event log then carries one `events_unwatched` record per run, with their
-count, the first such name and the reason. To catch one event exactly, `advance` with
-`until_kind event_true` tests it every frame.
+allow_eval). For the events with such names the event log carries one `events_unwatched`
+record per run (how many, the first such name, the reason); it is logged on a run's first
+look, so read `events` from 0 or with that kind to see it. To catch one event exactly,
+`advance` with `until_kind event_true` tests it every frame.
 
 **Repeating a run.** Every single-player game `launch` on a build that has `-seed` gets a seed
 (yours with `seed`, or a random one; `seed: 0` for none; qtFRED and multiplayer sessions get
@@ -136,7 +137,8 @@ the bridge writes. `same_until` is the last second of an unbroken stretch of mat
 from the first one both runs recorded; `first_unpaired` is the second only one run recorded
 that ended that stretch with compared seconds still to come, or, when none did, the earliest
 such second (often just the longer run's tail); `diverged: false` means no second both
-recorded differed, and `null` that they recorded no second in common. `compare` reports the same under `trace`. Without a fixed timestep
+recorded differed, and `null` that they recorded no second in common. `compare` reports the
+same under `trace`. Without a fixed timestep
 (`comparable: false`) each run samples its checkpoint at a different moment within the second, so
 moving ships differ from timing alone (two seed-4242 runs "differed" at second 2, sampled 26 ms
 apart): read such a result only as "the runs had parted by here", never as a bug.

@@ -601,7 +601,8 @@ def sitrep(id: str, radius: float = 5000.0, limit: int = 8) -> str:
 def events(id: str, since: int = 0, limit: int = 200, kinds: list[str] | None = None) -> str:
     """What happened since cursor `since` (pass the last reply's next): death (killer, weapon),
     arrive, depart, subsystem, message, hud, damage (summed per second), player_lethal_hit,
-    goal, event, collision, state, mission, mission_end; each with frame f and mission time t."""
+    goal, event, collision, state, mission, mission_end, events_unwatched (once a run: events
+    whose names cannot be read); each with frame f and mission time t."""
     k = [f"--kinds={','.join(kinds)}"] if kinds else []
     return _ctl("events", f"--since={since}", f"--limit={limit}", *k, *_pos(id), timeout=60)
 
