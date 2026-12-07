@@ -130,6 +130,7 @@ _HOG = "#!/usr/bin/python3\nimport time\nhog = [b\"x\" * (64 << 20) for _ in ran
        "time.sleep(60)\n"
 
 
+@pytest.mark.memcap
 def test_the_scope_memory_cap_still_kills_a_sandboxed_engine(engine_env, tmp_runtime,
                                                               tmp_path, monkeypatch):
     # A stand-in that touches 4 GiB under a 512 MiB cap: the kernel OOM-kills it inside the
