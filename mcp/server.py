@@ -566,7 +566,9 @@ def advance(id: str, seconds: float | None = None, until_kind: str | None = None
     until_value holds), then PAUSE it, so thinking time never moves the game. interrupts stop it
     early: player_hit, player_hull_below:N, message, death, death:SHIP, arrive, depart, goal,
     event, collision. Reply: stopped_because, ran_seconds, player hull/shields, event_counts,
-    events (first 30) and cursor (for events). Works from paused. Not in multiplayer."""
+    events (first 30; events_truncated when there are more, events_dropped when the log had
+    already pushed some out) and cursor (events from it goes on after the ones shown). Works
+    from paused. Not in multiplayer."""
     # collision and damage need no value ("any"); for the other kinds a missing value is left out,
     # so fsoctl refuses it with its own message instead of being sent the text "None" (QA CR-17)
     if until_value is None and until_kind in ("collision", "damage"):
@@ -599,7 +601,8 @@ def sitrep(id: str, radius: float = 5000.0, limit: int = 8) -> str:
 def events(id: str, since: int = 0, limit: int = 200, kinds: list[str] | None = None) -> str:
     """What happened since cursor `since` (pass the last reply's next): death (killer, weapon),
     arrive, depart, subsystem, message, hud, damage (summed per second), player_lethal_hit,
-    goal, event, collision, state, mission, mission_end; each with frame f and mission time t."""
+    goal, event, collision, state, mission, mission_end, events_unwatched (once a run: events
+    whose names cannot be read); each with frame f and mission time t."""
     k = [f"--kinds={','.join(kinds)}"] if kinds else []
     return _ctl("events", f"--since={since}", f"--limit={limit}", *k, *_pos(id), timeout=60)
 
@@ -627,7 +630,10 @@ def trace_status(id: str) -> str:
 @mcp.tool()
 def diverge(a: str, b: str) -> str:
     """Compare two sessions' per-second state traces (running or stopped): the first mission
-    second at which they differ and which ships differ. Same seed needed to expect a match."""
+    second at which they differ and which ships differ. same_until: the last second of an
+    unbroken matching stretch; first_unpaired: the second only one run recorded that ended it
+    with compared seconds still to come, else the earliest such second (often the longer run's
+    tail). Same seed needed to expect a match."""
     return _ctl("diverge", *_pos(a, b), timeout=120)
 
 
