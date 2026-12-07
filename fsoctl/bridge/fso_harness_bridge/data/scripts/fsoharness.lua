@@ -1956,12 +1956,21 @@ local function poll_changes()
 		                         seed = H.switches.seed or json.null })
 		H.termination = nil
 	end
-	-- by index: two goals may share a name, and keyed by name they would flap every second
+	-- by index: two goals may share a name, and keyed by name they would flap every second.
+	-- A first look compares against "incomplete", the status every goal has when a mission is
+	-- loaded (the engine's mission_goal starts with satisfied = GOAL_INCOMPLETE), and marks the
+	-- record first_look, as the event loop below does with "pending". WHY not a baseline that
+	-- logs nothing (as before): a goal already complete or failed by then was never in the
+	-- log. Only a DECIDED goal is logged on a first look: "unknown" there says the status
+	-- could not be read, not that it changed.
 	for i = 1, #mn.Goals do
 		local g = mn.Goals[i]
 		local st = H.goal_text(g)
-		if P.goals[i] ~= nil and P.goals[i] ~= st then
-			H.log_event("goal", { name = g.Name, status = st, was = P.goals[i] })
+		local seen = P.goals[i]
+		local was = seen or "incomplete"
+		if was ~= st and (seen ~= nil or st == "complete" or st == "failed") then
+			H.log_event("goal", { name = g.Name, status = st, was = was,
+			                      first_look = seen == nil or nil })
 		end
 		P.goals[i] = st
 	end
