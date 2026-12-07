@@ -590,6 +590,7 @@ What the engine actually does under the harness, with sources, is recorded in
 ```
 pytest                                            # unit tier, no engine
 bounded-run pytest -m engine -p no:xdist          # real engine (needs FS2PATH, FSO_BIN)
+bounded-run pytest -m "engine and memcap" -p no:xdist   # the memory-cap kill; run it when scope.py changes
 bounded-run pytest -m qtfred -p no:xdist          # real qtFRED (QTFRED_BIN)
 bounded-run pytest -m vulkan -p no:xdist          # needs VK_ICD_FILENAMES and a GPU
 ```
