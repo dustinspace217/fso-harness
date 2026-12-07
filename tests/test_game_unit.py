@@ -150,3 +150,20 @@ def test_time_arguments_validated(kw):
                                 {"resume": True}])
 def test_time_arguments_accepted_at_the_boundaries(kw):
     game.check_time_args(**kw)
+
+
+def test_state_sends_the_slice_and_state_page_reads_on(tmp_runtime, monkeypatch):
+    # issue #33: a list longer than the limit is read with an offset
+    sent = []
+    monkeypatch.setattr(game, "call", lambda sid, cmd, args, timeout=20: sent.append((cmd, args))
+                        or {"ok": True})
+    game.state("s1", ships=False, limit=5000)
+    game.state_page("s1", 400, limit=100)
+    assert sent == [
+        ("state", {"ships": False, "goals": True, "events": True, "limit": 1000, "offset": 0}),
+        ("state", {"ships": True, "goals": True, "events": True, "limit": 100, "offset": 400}),
+    ]
+    with pytest.raises(HarnessError) as e:
+        game.state_page("s1", -1)
+    assert e.value.code == EXIT_USAGE and "offset must be 0 or more" in e.value.message
+    assert len(sent) == 2                       # refused before anything was sent

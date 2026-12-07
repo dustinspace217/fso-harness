@@ -26,9 +26,11 @@ from .platform import programs
 
 _MAE = re.compile(r"\(([0-9.eE+-]+)\)")   # "123.4 (0.00188)": the normalised value
 _MAGICK_TIMEOUT = 60
-# Set by the bridge's state reply when the ship list hit its cap (QA SF-15). A truncated list
-# cannot prove two runs had the same ships, so it blocks an "identical" verdict.
+# Set by the bridge's state reply when a list hit its cap (ships: QA SF-15; goals and events:
+# issue #33). A truncated list cannot prove two runs had the same ships, goals or events, so it
+# blocks an "identical" verdict.
 SHIPS_TRUNCATED_KEY = "ships_truncated"
+_LISTS = (("ships", "ship"), ("goals", "goal"), ("events", "event"))
 # Stage switches every comparison run uses, so both runs start the mission the same way.
 _RUN_DEFAULTS = {"pilot_mode": "create", "skip_movies": True, "dismiss_popups": True,
                  "skip_command_briefing": True, "skip_briefing": True}
@@ -169,10 +171,10 @@ def shared_seed(launch: dict) -> dict:
 _DEFAULT_TOL = {"pos": 1.0, "hull": 1.0, "image": 0.01}
 
 
-def _truncated(a: dict, b: dict) -> bool | None:
-    """True if either snapshot's ship list was cut, False if both say complete, None if either
-    lacks the flag (a bridge older than SF-15): unknown, which never counts as complete."""
-    flags = [a.get(SHIPS_TRUNCATED_KEY), b.get(SHIPS_TRUNCATED_KEY)]
+def _truncated(a: dict, b: dict, key: str = SHIPS_TRUNCATED_KEY) -> bool | None:
+    """True if either snapshot's list was cut, False if both say complete, None if either lacks
+    the flag `key` (an older bridge): unknown, which never counts as complete."""
+    flags = [a.get(key), b.get(key)]
     if True in flags:
         return True
     return None if None in flags else False
@@ -186,7 +188,9 @@ def _diff_runs(a: dict, b: dict, tol: dict) -> dict:
         diff_png = str(Path(session.run_dir(session.load(b["id"]))) / f"diff-{label}.png")
         out[label] = {"state_diffs": diff_states(sa["state"], sb["state"], tol["pos"],
                                                  tol["hull"]),
-                      "ships_truncated": _truncated(sa["state"], sb["state"]),
+                      **{f"{name}_truncated": _truncated(sa["state"], sb["state"],
+                                                         f"{name}_truncated")
+                         for name, _ in _LISTS},
                       "image": diff_images(sa["screenshot"], sb["screenshot"], diff_png)}
     return out
 
@@ -213,16 +217,20 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
     for label, s in snaps.items():
         if s["state_diffs"]:
             why.append(f"{label}: {len(s['state_diffs'])} state difference(s)")
-        if s["ships_truncated"] is True:
-            why.append(f"{label}: ship list truncated by the bridge, ships not fully compared")
-        elif s["ships_truncated"] is None:
-            why.append(f"{label}: unknown whether the ship list is complete (no "
-                       f"{SHIPS_TRUNCATED_KEY} in the state); update the bridge")
+        for name, one in _LISTS:
+            cut = s[f"{name}_truncated"]
+            if cut is True:
+                why.append(f"{label}: {one} list truncated by the bridge, {name} not fully "
+                           f"compared")
+            elif cut is None:
+                why.append(f"{label}: unknown whether the {one} list is complete (no "
+                           f"{name}_truncated in the state); update the bridge")
         if s["image"]["mean_abs_diff"] > tol["image"]:
             why.append(f"{label}: image differs by {s['image']['mean_abs_diff']:.4f} "
                        f"(tolerance {tol['image']})")
     states_same = bool(snaps) and not (only_a or only_b) and all(
-        not s["state_diffs"] and s["ships_truncated"] is False for s in snaps.values())
+        not s["state_diffs"] and all(s[f"{name}_truncated"] is False for name, _ in _LISTS)
+        for s in snaps.values())
     return {"identical_within_tolerance": not why, "states_identical": states_same,
             "not_identical_because": why, "only_in_a": only_a, "only_in_b": only_b}
 

@@ -165,6 +165,38 @@ test("state_reports_an_unquotable_event_as_unknown", function(W)
 	eq(r.result.events[1].status, "pending", "good name")
 end)
 
+test("state_lists_come_a_slice_at_a_time_and_say_when_more_follow", function(W)
+	-- issue #33: goals and events were cut at the limit with nothing saying so
+	W.events = {}
+	for n = 1, 5 do W.events[n] = stubs.handle({ Name = "E" .. n }) end
+	W.goals = { stubs.handle({ Name = "G1", isGoalSatisfied = 2 }),
+	            stubs.handle({ Name = "G2", isGoalSatisfied = 2 }),
+	            stubs.handle({ Name = "G3", isGoalSatisfied = 2 }) }
+	local H = boot(W)
+	local r = call(W, H, 1, "state", { limit = 2 }).result
+	eq(#r.events, 2, "the first two events"); eq(r.events[1].name, "E1", "from the start")
+	eq(r.events_total, 5, "how many there are"); eq(r.events_truncated, true, "more follow")
+	eq(r.goals_total, 3, "goals say their total too"); eq(#r.goals, 2, "and come a slice at a time")
+	eq(r.goals_truncated, true, "and say more follow")
+	eq(r.offset, 0, "the slice starts at the beginning")
+	r = call(W, H, 2, "state", { limit = 2, offset = 2 }).result
+	eq(r.events[1].name, "E3", "the next slice starts where the last ended")
+	eq(#r.events, 2, "two more"); eq(r.events_truncated, true, "one is still to come")
+	eq(r.offset, 2, "the reply says which slice it is")
+	eq(r.goals[1].name, "G3", "the goals' next slice"); eq(r.goals_truncated, false, "their last")
+	r = call(W, H, 3, "state", { limit = 2, offset = 4 }).result
+	eq(#r.events, 1, "the last one"); eq(r.events[1].name, "E5", "which")
+	eq(r.events_truncated, false, "nothing follows"); eq(r.events_total, 5, "the total stays")
+	eq(r.ships_truncated, false, "a slice past the ships says nothing follows")
+	eq(#r.ships, 0, "and holds none")
+	r = call(W, H, 4, "state", { limit = 2, offset = 9 }).result
+	eq(#r.events, 0, "a slice past the end is empty"); eq(r.events_truncated, false, "and final")
+	r = call(W, H, 5, "state", { limit = 5 }).result
+	eq(r.events_truncated, false, "a list that fits exactly is not truncated")
+	r = call(W, H, 6, "state", { limit = 2, offset = -3 }).result
+	eq(r.offset, 0, "a negative offset reads from the start"); eq(r.events[1].name, "E1", "so")
+end)
+
 test("state_unreadable_fields_are_null_and_ship_list_says_truncated", function(W)
 	stubs.unset(W.ships[1], "HitpointsMax")                    -- the engine reports nil
 	W.ships[1].isDying = function() local t = nil return t.x end  -- a plain Lua error

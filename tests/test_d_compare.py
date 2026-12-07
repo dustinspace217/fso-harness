@@ -12,6 +12,7 @@ def _state(goals=("G",), events=("E",), truncated=False):
           "goals": [{"name": g, "status": "incomplete"} for g in goals],
           "events": [{"name": e, "status": "pending"} for e in events]}
     st[compare.SHIPS_TRUNCATED_KEY] = truncated
+    st["goals_truncated"] = st["events_truncated"] = False
     return st
 
 
@@ -90,6 +91,30 @@ def test_truncated_ship_list_is_not_identical(fake_runs):
     r = _compare()
     assert r["identical_within_tolerance"] is False and r["states_identical"] is False
     assert any("truncated" in x for x in r["not_identical_because"])
+
+
+@pytest.mark.parametrize("which,word", [("goals", "goal"), ("events", "event")])
+def test_a_truncated_goal_or_event_list_is_not_identical(fake_runs, which, word):
+    # issue #33: a list cut at the bridge's limit cannot prove the two runs agree past the cut
+    a = _state()
+    a[f"{which}_truncated"] = True
+    fake_runs({"t": a}, {"t": _state()})
+    r = _compare()
+    assert r["identical_within_tolerance"] is False and r["states_identical"] is False
+    assert r["snapshots"]["t"][f"{which}_truncated"] is True
+    assert f"t: {word} list truncated by the bridge, {which} not fully compared" in \
+        r["not_identical_because"]
+
+
+@pytest.mark.parametrize("which", ["goals", "events"])
+def test_a_goal_or_event_list_without_the_flag_is_not_certified(fake_runs, which):
+    a = _state()
+    del a[f"{which}_truncated"]
+    fake_runs({"t": a}, {"t": _state()})
+    r = _compare()
+    assert r["identical_within_tolerance"] is False and r["states_identical"] is False
+    assert r["snapshots"]["t"][f"{which}_truncated"] is None
+    assert any(f"no {which}_truncated in the state" in x for x in r["not_identical_because"])
 
 
 def test_image_difference_over_tolerance_is_not_identical(fake_runs):

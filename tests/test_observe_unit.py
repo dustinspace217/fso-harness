@@ -356,6 +356,7 @@ def test_first_divergence_names_the_second_and_the_ships():
     assert r["diverged"] is True and r["same_until"] == {"epoch": 0, "second": 1}
     assert r["first"]["second"] == 2 and r["first"]["ships_differ"] == ["B"]
     assert r["first"]["goals_or_mission_differ"] is False      # a ship differs: say so
+    assert r["first"]["only_in_a_total"] == 0 and r["first"]["only_in_b_total"] == 0
     assert r["checkpoints"] == {"a": 3, "b": 3, "common": 3}
     assert observe.first_divergence(a, a)["diverged"] is False
     assert observe.first_divergence(a, [])["diverged"] is None      # nothing to compare

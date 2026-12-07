@@ -46,7 +46,9 @@ change mission state while the AI plays.
 1. `launch` with `mission`, `pilot: "create:Test"`, every `skip_*` flag, `dismiss_popups`, and
    `allow_eval: true` (without it, `lua` and script-running sexps are refused).
 2. `wait_for` kind `state`, value `GS_STATE_GAME_PLAY`.
-3. Read the mission's goals and events: `state`. These names are what you wait on.
+3. Read the mission's goals and events: `state`. These names are what you wait on. Each list
+   comes `limit` at a time (200; at most 1000): when `events_truncated` (or `goals_truncated`,
+   `ships_truncated`) is true, read on with `offset`.
 4. Let the AI fly (`autopilot on`) and speed time up (`time` compression 400 or more).
 5. Steer the test with sexps:
    - ask a question: `sexp` mode `eval`, e.g. `( is-destroyed-delay 0 !Alpha 2! )` (`!` quotes

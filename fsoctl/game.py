@@ -78,11 +78,37 @@ def call(sid: str, cmd: str, args: dict | None = None, timeout: float = 10.0) ->
                                       alive=lambda: launcher.alive(sess))
 
 
+def _state(sid: str, lists: dict) -> dict:
+    """Send the state command. `lists` = {"ships", "goals", "events": bool; "limit", "offset":
+    int}: which lists to include and which slice of each. Raises EXIT_USAGE for a negative
+    offset. WHY a dict: the five-argument limit this package's functions keep (ruff.toml)."""
+    if lists["offset"] < 0:
+        raise HarnessError(EXIT_USAGE, f"state: offset must be 0 or more (got {lists['offset']})",
+                           "e.g. --limit 200 --offset 200")
+    return call(sid, "state", {**lists, "limit": min(lists["limit"], _LIST_LIMIT_MAX)},
+                timeout=20)
+
+
 def state(sid: str, ships: bool = True, goals: bool = True, events: bool = True,
           limit: int = 200) -> dict:
-    """Return game state, mission time, player, ships, goals and event statuses."""
-    return call(sid, "state", {"ships": ships, "goals": goals, "events": events,
-                               "limit": min(limit, _LIST_LIMIT_MAX)}, timeout=20)
+    """Return game state, mission time, player, ships, goals and event statuses.
+
+    Each list holds its first `limit` entries (at most 1000). ships_total / goals_total /
+    events_total and the matching *_truncated flags say whether more follow; state_page reads
+    them.
+    """
+    return _state(sid, {"ships": ships, "goals": goals, "events": events, "limit": limit,
+                        "offset": 0})
+
+
+def state_page(sid: str, offset: int, limit: int = 200) -> dict:
+    """Return the state reply with each list starting after its first `offset` entries.
+
+    How a list longer than `limit` is read: call again with offset + limit while the list's
+    *_truncated flag is true. Raises EXIT_USAGE for a negative offset.
+    """
+    return _state(sid, {"ships": True, "goals": True, "events": True, "limit": limit,
+                        "offset": offset})
 
 
 def sexp(sid: str, expr: str, mode: str = "eval") -> dict:
@@ -549,13 +575,18 @@ def _cfg_state(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-ships", action="store_true")
     p.add_argument("--no-goals", action="store_true")
     p.add_argument("--no-events", action="store_true")
-    p.add_argument("--limit", type=int, default=200)
+    p.add_argument("--limit", type=int, default=200,
+                   help="entries per list (at most 1000)")
+    p.add_argument("--offset", type=int, default=0,
+                   help="skip this many entries of each list (read on when *_truncated is true)")
 
 
 @register("state", "game state, player, ships, goals and events", _cfg_state)
 def _cli_state(args: argparse.Namespace) -> dict:
-    """CLI wrapper for state()."""
-    return state(args.id, not args.no_ships, not args.no_goals, not args.no_events, args.limit)
+    """CLI wrapper for the state command."""
+    return _state(args.id, {"ships": not args.no_ships, "goals": not args.no_goals,
+                            "events": not args.no_events, "limit": args.limit,
+                            "offset": args.offset})
 
 
 def _cfg_sexp(p: argparse.ArgumentParser) -> None:
