@@ -1969,18 +1969,23 @@ local function poll_changes()
 	-- asked for it (switches.poll_events; fsoctl always does). A bridge booted without that
 	-- switch (the unit tier) evaluates no sexp of its own.
 	if H.switches.poll_events ~= true then return end
-	-- A run's FIRST pass looks at every event (the baseline); later passes compare
-	-- EVENT_POLL_MAX of them, going round. WHY a whole first pass: a first look can log nothing
-	-- (there is no earlier status to differ from), so with the first pass bounded too, a change
-	-- to event 230 in a run's opening seconds became its baseline and was never logged. WHY
-	-- going round and not only the first EVENT_POLL_MAX (as before): the later events were
-	-- never compared at all. What the bound costs: a change is logged up to
-	-- ceil(N / EVENT_POLL_MAX) PASSES after it happened (a pass is one mission second that a
-	-- frame lands in) and carries the time it was seen; a status that flips and flips back
-	-- between two looks, or changes in the last passes before the mission ends, is not logged;
-	-- nor is the status an event already has at the first look (retail SM1-01 has two events
-	-- already decided by then). Status is asked by NAME, and the engine's lookup
-	-- ignores case: of events sharing a name it answers for the first, so the statuses are
+	-- A run's FIRST pass looks at every event; later passes compare EVENT_POLL_MAX of them,
+	-- going round. A first look compares against "pending", the status every event has when a
+	-- mission is loaded, so an event already decided by then is logged like a change. That
+	-- record carries first_look = true, because "pending" there is the status a loaded mission
+	-- starts from and not one this bridge saw. Should a run begin for the bridge with the
+	-- mission under way (a client joining late would be one), the record is what the look
+	-- found, at the look's time. WHY not treat the first look as a baseline that logs nothing
+	-- (as before): retail SM1-01 has two events decided before the first look, and they were
+	-- never in the log. WHY a whole first pass:
+	-- those are then logged at the run's first frame and not up to N / EVENT_POLL_MAX passes
+	-- later, and the notice below needs one look at everything. WHY going round and not only
+	-- the first EVENT_POLL_MAX (as once): the later events were never compared at all. What
+	-- the bound costs: a change is logged up to ceil(N / EVENT_POLL_MAX) PASSES after it
+	-- happened (a pass is one mission second that a frame lands in) and carries the time it
+	-- was seen; a status that flips and flips back between two looks, or changes in the last
+	-- passes before the mission ends, is not logged. Status is asked by NAME, and the engine's
+	-- lookup ignores case: of events sharing a name it answers for the first, so the statuses are
 	-- kept by the lowercased name (kept by the name as written, "Wave" and "wave" logged the
 	-- one change twice). The first pass costs two lookups and up to two sexp evaluations per
 	-- event, each a scan of the event list: measured on FSO 26.3, 0.03 s for 1,000 events and
@@ -1994,8 +1999,12 @@ local function poll_changes()
 		local ok, name, st = pcall(event_look, i)
 		if ok then
 			local key = string.lower(name)
-			if P.events[key] ~= nil and P.events[key] ~= st then
-				H.log_event("event", { name = name, status = st, was = P.events[key] })
+			local seen = P.events[key]
+			local was = seen or "pending"
+			if was ~= st then
+				-- first_look: true only on a record made by an event's first look in a run
+				H.log_event("event", { name = name, status = st, was = was,
+				                       first_look = seen == nil or nil })
 			end
 			P.events[key] = st
 		elseif first then
