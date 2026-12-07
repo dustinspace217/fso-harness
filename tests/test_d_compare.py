@@ -102,8 +102,9 @@ def test_a_truncated_goal_or_event_list_is_not_identical(fake_runs, which, word)
     r = _compare()
     assert r["identical_within_tolerance"] is False and r["states_identical"] is False
     assert r["snapshots"]["t"][f"{which}_truncated"] is True
-    assert (f"t: {word} list truncated by the bridge, {which} not fully compared (read the "
-            f"rest with `state --offset` on each session)") in r["not_identical_because"]
+    assert (f"t: {word} list truncated by the bridge, {which} not fully compared (compare reads "
+            f"at most 1000 entries of a list; to see the rest, launch each build and read on "
+            f"with `state --offset 1000`)") in r["not_identical_because"]
 
 
 @pytest.mark.parametrize("which", ["goals", "events"])
@@ -115,7 +116,7 @@ def test_a_goal_or_event_list_without_the_flag_is_not_certified(fake_runs, which
     assert r["identical_within_tolerance"] is False and r["states_identical"] is False
     assert r["snapshots"]["t"][f"{which}_truncated"] is None
     assert [x for x in r["not_identical_because"] if "unknown" in x] == [
-        f"t: unknown whether the {which[:-1]} list(s) are complete (the state has no "
+        f"t: unknown whether the {which[:-1]} list is complete (the state has no "
         f"*_truncated flag for them: it was taken outside a mission, or by an older bridge)"]
 
 
@@ -126,7 +127,7 @@ def test_a_snapshot_taken_outside_a_mission_gets_one_line_not_three(fake_runs):
     r = _compare()
     assert r["identical_within_tolerance"] is False and r["states_identical"] is False
     assert [x for x in r["not_identical_because"] if "unknown" in x] == [
-        "t: unknown whether the ship, goal, event list(s) are complete (the state has no "
+        "t: unknown whether the ship, goal, event lists are complete (the state has no "
         "*_truncated flag for them: it was taken outside a mission, or by an older bridge)"]
 
 

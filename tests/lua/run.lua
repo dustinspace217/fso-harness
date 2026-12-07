@@ -206,7 +206,7 @@ test("state_lists_come_a_slice_at_a_time_and_say_when_more_follow", function(W)
 	r = call(W, H, 10, "state", { limit = 2, offset = 2.5 }).result
 	eq(r.offset, 2, "a fractional offset is cut to a whole one"); eq(r.events[1].name, "E3", "so")
 	r = call(W, H, 11, "state", { limit = 0 }).result
-	eq(#r.events, 1, "a limit of 0 is read as 1, so reading on always moves")
+	eq(#r.events, 1, "a limit of 0 is read as 1, so a slice is never empty while more follow")
 	eq(#call(W, H, 12, "state", { limit = "x" }).result.events, 5, "a limit that is no number is the default")
 end)
 

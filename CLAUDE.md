@@ -238,9 +238,10 @@ Every issue title starts with its tier and a colon ("P2: ..."). The owner's word
 the harness. P2: Creates blind spots and problems we can't work around, without completely
 breaking things. P3: Token wastage, without blindspots or breakage. P4:
 annoying/cosmetic/slightly interferes with how you work."
-Say the tier and its one-line reason when filing; a tier he questions changes. On what gets
-worked: "if 14 and 17 are P3 or below, they can stay parked for now. If they're P2 or above
-let's unpark and fix."
+Say the tier and its one-line reason when filing; a tier he questions changes (the practice of
+the FSO project's tiers, carried over). Said of two parked issues, #14 and #17, the same day: "if
+14 and 17 are P3 or below, they can stay parked for now. If they're P2 or above let's unpark and
+fix."
 
 ## Build, test, lint
 - `pytest` (unit) · `bounded-run pytest -m engine -p no:xdist` · `-m qtfred` · `-m vulkan`

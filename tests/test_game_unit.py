@@ -180,6 +180,8 @@ def test_state_sends_its_slice_and_the_command_line_reads_on(tmp_runtime, monkey
             game._cli_state(_state_args(**bad))
         assert e.value.code == EXIT_USAGE and "limit must be 1 or more and offset 0 or more" \
             in e.value.message
+        want = {"limit": 200, "offset": 0, **bad}
+        assert f"(got limit {want['limit']}, offset {want['offset']})" in e.value.message
     with pytest.raises(HarnessError):
         game.state("s1", limit=0)
     assert len(sent) == 3                       # each refused before anything was sent

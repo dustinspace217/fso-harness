@@ -18,7 +18,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import launcher, observe, platform, scenario, session
+from . import game, launcher, observe, platform, scenario, session
 from .cli import register
 from .errors import EXIT_LAUNCH, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
@@ -172,8 +172,8 @@ _DEFAULT_TOL = {"pos": 1.0, "hull": 1.0, "image": 0.01}
 
 def _truncated(a: dict, b: dict, key: str) -> bool | None:
     """True if either snapshot's list was cut, False if both say complete, None if either lacks
-    the flag `key` (a state taken outside a mission has no lists and no flags; so has one from
-    an older bridge): unknown, which never counts as complete."""
+    the flag `key` (a state taken outside a mission has empty lists and no flags; one from an
+    older bridge has no flags either): unknown, which never counts as complete."""
     flags = [a.get(key), b.get(key)]
     if True in flags:
         return True
@@ -220,13 +220,17 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
             why.append(f"{label}: {len(s['state_diffs'])} state difference(s)")
         for name, one in _LISTS:
             if s[f"{name}_truncated"] is True:
+                # compare's own sessions have ended by now, so the advice is to launch again
                 why.append(f"{label}: {one} list truncated by the bridge, {name} not fully "
-                           f"compared (read the rest with `state --offset` on each session)")
+                           f"compared (compare reads at most {game.LIST_LIMIT_MAX} entries of "
+                           f"a list; to see the rest, launch each build and read on with "
+                           f"`state --offset {game.LIST_LIMIT_MAX}`)")
         unknown = [one for name, one in _LISTS if s[f"{name}_truncated"] is None]
         if unknown:
             # ONE line for all of them: a snapshot taken outside a mission lacks all three
             # flags, and "update the bridge" three times over was wrong advice for it.
-            why.append(f"{label}: unknown whether the {', '.join(unknown)} list(s) are complete "
+            lists = "list is" if len(unknown) == 1 else "lists are"
+            why.append(f"{label}: unknown whether the {', '.join(unknown)} {lists} complete "
                        f"(the state has no *_truncated flag for them: it was taken outside a "
                        f"mission, or by an older bridge)")
         if s["image"]["mean_abs_diff"] > tol["image"]:
