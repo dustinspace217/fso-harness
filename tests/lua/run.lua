@@ -1693,6 +1693,38 @@ test("goal_changes_are_logged_once_per_change", function(W)
 	local g = H.read_events(0, 100, { "goal" }).events
 	eq(#g, 1, "one change"); eq(g[1].status, "complete", "status"); eq(g[1].was, "incomplete", "was")
 	eq(#W.sexps, 0, "event states are not polled without the switch")
+	eq(g[1].first_look, nil, "a change seen after a first look is not marked as one")
+end)
+
+test("a_goal_already_decided_at_a_runs_first_look_is_logged_on_that_look", function(W)
+	-- every goal is incomplete when a mission is loaded, so one that reads complete or failed at
+	-- the first look changed before it (it used to be the baseline, and was never in the log)
+	W.goals = { stubs.handle({ Name = "Done", isGoalSatisfied = 1 }),
+	            stubs.handle({ Name = "Lost", isGoalSatisfied = 0 }),
+	            stubs.handle({ Name = "Open", isGoalSatisfied = 2 }),
+	            stubs.handle({ Name = "Odd", isGoalSatisfied = 7 }) }   -- reads "unknown"
+	local H = boot(W)
+	frames(H, 1)
+	local g = H.read_events(0, 100, { "goal" }).events
+	eq(#g, 2, "the two decided goals: not the open one, not the one with an unrecognised status")
+	eq(g[1].name .. ":" .. g[1].status .. ":" .. g[1].was, "Done:complete:incomplete", "complete")
+	eq(g[2].name .. ":" .. g[2].status .. ":" .. g[2].was, "Lost:failed:incomplete", "failed")
+	eq(g[1].first_look, true, "marked as a first look"); eq(g[2].first_look, true, "both")
+	W.mission_time = 11; frames(H, 1)
+	eq(#H.read_events(0, 100, { "goal" }).events, 2, "once, not on every pass")
+	W.goals[3].isGoalSatisfied = 1
+	W.goals[4].isGoalSatisfied = 0
+	W.mission_time = 12; frames(H, 1)
+	g = H.read_events(0, 100, { "goal" }).events
+	eq(#g, 4, "later changes as before")
+	eq(g[3].name .. ":" .. g[3].was, "Open:incomplete", "from the status last seen")
+	eq(g[4].name .. ":" .. g[4].was, "Odd:unknown", "also when that was unknown")
+	eq(g[3].first_look, nil, "and without the mark")
+	eq(g[4].first_look, nil, "also after a look that read unknown")
+	-- The clock going back starts a new run for the bridge. The stand-in keeps its answers (a
+	-- real restart would reset them), so this pins that a new run forgets the statuses it kept.
+	W.mission_time = 1; frames(H, 1)
+	eq(#H.read_events(0, 100, { "goal" }).events, 8, "and logs the four it finds decided")
 end)
 
 test("event_changes_are_polled_only_when_asked", function(W)
