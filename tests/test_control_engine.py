@@ -88,7 +88,14 @@ def test_autopilot_flies_the_ship_and_hands_it_back(mission):
     time.sleep(6)
     assert (_pitch(mission), _heading(mission)) != before
     assert game.autopilot(mission, False) == {"on": False, "applied": True}
-    time.sleep(1)
+    # The ship is still coming to rest when it is handed back. Probed on 2026-12-06 (six
+    # hand-backs, read every half second): its last change came within 0.5 s four times, by
+    # 1.1 s once and by 1.6 s once, then it held for the 8 s watched. Read after 1 s, as this
+    # test did, it failed on the degree the ship still had to turn (issue #19). 3 s is about
+    # twice the longest settle seen. WHY a fixed wait and not "until two readings agree": one
+    # hand-back sat still from 0.5 s to 1.1 s and then turned one more degree, which is what
+    # such a gate opens on.
+    time.sleep(3)
     held = (_pitch(mission), _heading(mission))
     time.sleep(3)
     assert (_pitch(mission), _heading(mission)) == held
