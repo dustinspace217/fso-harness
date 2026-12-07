@@ -1715,6 +1715,34 @@ test("every_event_of_a_long_mission_is_watched_a_bounded_number_a_second", funct
 		.. "E230:true:pending E250:true:pending", "each change once, three passes at most")
 end)
 
+test("an_event_already_decided_at_a_runs_first_look_is_logged_on_that_look", function(W)
+	-- every event is pending when a run starts, so one that reads true or false at the first
+	-- look changed before it (it used to be the baseline, and was never in the log)
+	W.events = { stubs.handle({ Name = "Start" }), stubs.handle({ Name = "Never" }),
+	             stubs.handle({ Name = "Later" }) }
+	local later = false
+	W.sexp_fn = function(text)
+		local is_true = string.find(text, "is-event-true", 1, true) ~= nil
+		if string.find(text, "!Start!", 1, true) then return is_true end
+		if string.find(text, "!Never!", 1, true) then return not is_true end
+		return later and is_true
+	end
+	local H = boot(W, { poll_events = true })
+	W.mission_time = 1; frames(H, 1)
+	local e = H.read_events(0, 100, { "event" }).events
+	eq(#e, 2, "the two decided events, and not the pending one")
+	eq(e[1].name .. ":" .. e[1].status .. ":" .. e[1].was, "Start:true:pending", "true at the start")
+	eq(e[2].name .. ":" .. e[2].status .. ":" .. e[2].was, "Never:false:pending", "false at the start")
+	W.mission_time = 2; frames(H, 1)
+	eq(#H.read_events(0, 100, { "event" }).events, 2, "once, not on every pass")
+	later = true
+	W.mission_time = 3; frames(H, 1)
+	e = H.read_events(0, 100, { "event" }).events
+	eq(#e, 3, "a later change as before"); eq(e[3].was, "pending", "from pending")
+	W.mission_time = 1; frames(H, 1)                 -- a restart: every event is pending again
+	eq(#H.read_events(0, 100, { "event" }).events, 6, "a new run logs what it finds decided")
+end)
+
 test("a_restart_or_another_mission_looks_at_every_event_again", function(W)
 	local on = {}
 	long_mission(W, 250, on)
