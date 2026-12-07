@@ -566,8 +566,9 @@ def advance(id: str, seconds: float | None = None, until_kind: str | None = None
     until_value holds), then PAUSE it, so thinking time never moves the game. interrupts stop it
     early: player_hit, player_hull_below:N, message, death, death:SHIP, arrive, depart, goal,
     event, collision. Reply: stopped_because, ran_seconds, player hull/shields, event_counts,
-    events (first 30; events_truncated when there are more) and cursor (events from it goes on
-    after the ones shown). Works from paused. Not in multiplayer."""
+    events (first 30; events_truncated when there are more, events_dropped when the log had
+    already pushed some out) and cursor (events from it goes on after the ones shown). Works
+    from paused. Not in multiplayer."""
     # collision and damage need no value ("any"); for the other kinds a missing value is left out,
     # so fsoctl refuses it with its own message instead of being sent the text "None" (QA CR-17)
     if until_value is None and until_kind in ("collision", "damage"):
@@ -628,7 +629,9 @@ def trace_status(id: str) -> str:
 @mcp.tool()
 def diverge(a: str, b: str) -> str:
     """Compare two sessions' per-second state traces (running or stopped): the first mission
-    second at which they differ and which ships differ. Same seed needed to expect a match."""
+    second at which they differ and which ships differ. same_until: the last second of an
+    unbroken matching stretch; first_unpaired: the earliest second only one run recorded (often
+    the longer run's tail). Same seed needed to expect a match."""
     return _ctl("diverge", *_pos(a, b), timeout=120)
 
 

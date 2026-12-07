@@ -78,7 +78,9 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
     """Return the event log from cursor `since` (0: the oldest kept): {"events", "next", "first",
     "dropped"}. Pass `next` back as `since` to read only what is new. dropped: records after
     `since` were pushed out (the log keeps the newest 20,000). When the engine is no longer
-    running, the records come from the copy the bridge wrote to disk (events_from_files)."""
+    running, the records come from the copy the bridge wrote to disk (events_from_files). That
+    copy starts at record 1 unless a write failed, so there `since=0` also reports records
+    lost before the first one kept; the live log's oldest kept record is never a loss."""
     if since < 0 or not 1 <= limit <= _EVENTS_MAX:
         raise HarnessError(EXIT_USAGE, f"since must be >= 0 and limit 1..{_EVENTS_MAX}",
                            "pass the previous reply's next as since")
@@ -344,19 +346,23 @@ def first_divergence(trace_a: list[dict], trace_b: list[dict]) -> dict:
     out: dict[str, Any] = {"checkpoints": {"a": len(ka), "b": len(kb), "common": len(common)},
                            "diverged": None, "first": None, "same_until": None,
                            "first_unpaired": None}
+    unpaired = sorted(ka.keys() ^ kb.keys())
+    if unpaired:            # the earliest second only one run recorded, wherever it lies
+        out["first_unpaired"] = {"epoch": unpaired[0][0], "second": unpaired[0][1],
+                                 "only_in": "a" if unpaired[0] in ka else "b"}
     if not common:
         return out
-    # In order over every second EITHER run recorded: a second only one of them has (a run that
-    # restarted, a checkpoint lost to a failed write) was never compared, so "the same until"
-    # must not reach past it. It is named; the comparison of the paired seconds goes on.
-    unbroken = True
+    # "The same until" is an unbroken stretch of compared seconds, from the first one both runs
+    # have. A second only one of them has AFTER that (a run that restarted, a checkpoint lost to
+    # a failed write, a second a long frame jumped over) was never compared, so the stretch
+    # ends there; the comparison of the paired seconds goes on. Before the first paired second
+    # it is only a run that began recording earlier, and nothing is claimed about it.
+    unbroken, paired_seen = True, False
     for key in sorted(ka.keys() | kb.keys()):
         if key not in common:
-            if out["first_unpaired"] is None:
-                out["first_unpaired"] = {"epoch": key[0], "second": key[1],
-                                         "only_in": "a" if key in ka else "b"}
-            unbroken = False
+            unbroken = unbroken and not paired_seen
             continue
+        paired_seen = True
         a, b = ka[key], kb[key]
         if a["h"] == b["h"] and a.get("mission") == b.get("mission"):
             if unbroken:

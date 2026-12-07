@@ -31,7 +31,7 @@ to-do lists them for FSO (link the FSO issue here once filed).
   stream proposed upstream). The launch's `repeatability.notes` says so. Update them as each
   fix lands (features.py can detect a fix by a new flag or hook name, if it adds one).
 - [ ] **Event and goal change hooks.** Replace `poll_events` (two sexp evaluations per event per
-  mission second, at most 100 events) and the per-second goal poll, when the engine has the
+  mission second, 100 events a look, going round) and the per-second goal poll, when the engine has the
   hooks.
 - [ ] **Hook detection without scanning the binary.** Switch `features.py` to a non-fatal
   `engine.hasHook` (or a non-raising `addHook`) when one exists. Keep the scan for older builds.

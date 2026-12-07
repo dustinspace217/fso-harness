@@ -377,6 +377,32 @@ def test_a_second_only_one_run_recorded_ends_same_until_and_is_named():
     assert later["diverged"] is True and later["first"]["second"] == 3
     assert later["same_until"] == {"epoch": 0, "second": 1}
     assert observe.first_divergence(a, a)["first_unpaired"] is None
+    # the hole is in b's record of the same run: named as b's
+    r = observe.first_divergence(b, a)
+    assert r["first_unpaired"] == {"epoch": 0, "second": 2, "only_in": "b"}
+    # two holes: the earliest is the one named
+    r = observe.first_divergence([*a, _cp(4, "w", {}), _cp(5, "v", {})],
+                                 [_cp(1, "x", {}), _cp(3, "z", {}), _cp(5, "v", {})])
+    assert r["first_unpaired"]["second"] == 2 and r["same_until"]["second"] == 1
+
+
+def test_seconds_only_one_run_has_outside_the_compared_stretch_do_not_shorten_it():
+    a = [_cp(0, "s", {}), _cp(1, "x", {}), _cp(2, "y", {})]
+    b = [_cp(1, "x", {}), _cp(2, "y", {}), _cp(3, "z", {})]
+    # a began recording a second earlier and b ran a second longer: both are named or ignored,
+    # and the two seconds both have still count as an unbroken match
+    r = observe.first_divergence(a, b)
+    assert r["diverged"] is False and r["same_until"] == {"epoch": 0, "second": 2}
+    assert r["first_unpaired"] == {"epoch": 0, "second": 0, "only_in": "a"}
+    # nothing in common: nothing compared, and the earliest second is still named
+    r = observe.first_divergence([_cp(1, "x", {})], [_cp(2, "x", {})])
+    assert r["diverged"] is None and r["same_until"] is None
+    assert r["first_unpaired"] == {"epoch": 0, "second": 1, "only_in": "a"}
+    r = observe.first_divergence([], [_cp(2, "x", {})])
+    assert r["first_unpaired"] == {"epoch": 0, "second": 2, "only_in": "b"}
+    # a difference found first does not hide a second only one run has after it
+    r = observe.first_divergence([_cp(1, "x", {}), _cp(2, "y", {})], [_cp(1, "other", {})])
+    assert r["diverged"] is True and r["first_unpaired"]["second"] == 2
 
 
 def test_first_divergence_aligns_by_run_and_second():

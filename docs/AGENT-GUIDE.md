@@ -77,7 +77,9 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   `depart`, `goal`, `event`, `collision`; or `until_kind`/`until_value`, any `wait_for`
   condition. The reply says why it stopped and what happened meanwhile (`event_counts`, the
   first 30 `events`, the player's hull and shields) and gives a `cursor`: `events` from it goes
-  on after the ones shown (`events_truncated` says there are more). Not in multiplayer.
+  on after the ones shown (`events_truncated` says there are more; `events_dropped` says the
+  log had already pushed some of this advance's records out, so the 30 are the oldest still
+  kept). Not in multiplayer.
 - **What happened:** `events` from a cursor (pass the last reply's `next` as `since`). Deaths
   name the killer ship and weapon class; damage comes summed per second; goal and event changes,
   messages, arrivals and departures, contacts and state changes are there too, each with gameplay
@@ -106,8 +108,13 @@ refused; `crash_report` finds no core dump. A packed AppImage cannot be read: it
 hooks stay off (no deaths, arrivals, departures, messages or damage; the interrupts and waits fed
 by them are refused) and it gets a seed only when you give one. Engines older than 23.0 have no
 -seed. Goal changes, event
-changes, contacts and state changes are polled and always there (events 100 a second: in a
-mission with more, a change shows up to a few seconds late).
+changes, contacts and state changes are polled and always there. Events are sampled: all of
+them on a run's first look, then 100 per look, going round, one look per mission second that a
+frame lands in. So in a mission with N events a change is logged up to N/100 looks after it
+happened (more mission seconds than that under high time compression), with the time it was
+seen; a status that flips back between two looks, or changes in the last looks before the
+mission ends, is not logged; of events sharing a name only the first is seen. To catch one
+event exactly, `advance` with `until_kind event_true` tests it every frame.
 
 **Repeating a run.** Every single-player game `launch` on a build that has `-seed` gets a seed
 (yours with `seed`, or a random one; `seed: 0` for none; qtFRED and multiplayer sessions get
@@ -120,7 +127,11 @@ out its next entry's budget (up to about an hour) and then stops with a timeout.
 build with one seed still part
 eventually, because frame times come from the wall clock; `diverge <a> <b>` names the first
 mission second at which their states differ, and the ships that differ, from a per-second hash
-the bridge writes. `compare` reports the same under `trace`. Without a fixed timestep
+the bridge writes. `same_until` is the last second of an unbroken stretch of matching seconds,
+from the first one both runs recorded; `first_unpaired` is the earliest second only one run
+recorded (often just the longer run's tail; inside the stretch it is where `same_until`
+stops); `diverged: false` means no second both recorded differed. `compare` reports the same
+under `trace`. Without a fixed timestep
 (`comparable: false`) each run samples its checkpoint at a different moment within the second, so
 moving ships differ from timing alone (two seed-4242 runs "differed" at second 2, sampled 26 ms
 apart): read such a result only as "the runs had parted by here", never as a bug.

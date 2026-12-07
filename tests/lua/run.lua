@@ -1662,31 +1662,109 @@ test("event_changes_are_polled_only_when_asked", function(W)
 	eq(#e, 1, "one event changed"); eq(e[1].name, "Arrival", "name"); eq(e[1].status, "true", "status")
 end)
 
+-- The names of the events whose status a slice of the stand-in's sexp log asked for.
+local function events_asked(W, from)
+	local seen, n = {}, 0
+	for k = from + 1, #W.sexps do
+		local name = string.match(W.sexps[k], "!(E%d+)!")     -- a name is quoted with ! in a sexp
+		if name and not seen[name] then seen[name] = true; n = n + 1 end
+	end
+	return n
+end
+
+-- A mission of `count` events E1..En; `on` holds the names that read true.
+local function long_mission(W, count, on)
+	W.events = {}
+	for n = 1, count do W.events[n] = stubs.handle({ Name = "E" .. n }) end
+	W.sexp_fn = function(text)
+		local name = string.match(text, "!(E%d+)!")
+		return string.find(text, "is-event-true", 1, true) ~= nil and on[name] == true
+	end
+end
+
 test("every_event_of_a_long_mission_is_watched_a_bounded_number_a_second", function(W)
 	-- 250 events: the 230th must not be invisible (it was, when only the first 100 were compared)
-	W.events = {}
-	for n = 1, 250 do W.events[n] = stubs.handle({ Name = "E" .. n }) end
+	local on = {}
+	long_mission(W, 250, on)
 	local H = boot(W, { poll_events = true })
-	local changed = false
-	W.sexp_fn = function(text)
-		return changed and string.find(text, "is-event-true", 1, true) ~= nil
-			and string.find(text, "!E230!", 1, true) ~= nil   -- a name is quoted with ! in a sexp
-	end
-	for sec = 11, 13 do                 -- three passes see every event once (the baseline)
+	W.mission_time = 11
+	frames(H, 1)
+	eq(events_asked(W, 0), 250, "a run's first pass looks at every event")
+	eq(#H.read_events(0, 100, { "event" }).events, 0, "a first look logs nothing")
+	-- changed right after the first pass: late, never lost (it was lost while the first looks
+	-- at events past 100 were spread over the next passes)
+	for _, name in ipairs({ "E1", "E100", "E101", "E230", "E250" }) do on[name] = true end
+	for _, sec in ipairs({ 12, 15, 20 }) do      -- a pass per frame, however many seconds went by
 		W.mission_time = sec
 		local before = #W.sexps
 		frames(H, 1)
 		truthy(#W.sexps - before <= 2 * H.EVENT_POLL_MAX, "at most EVENT_POLL_MAX events a pass")
-	end
-	eq(#H.read_events(0, 100, { "event" }).events, 0, "a first look logs nothing")
-	changed = true
-	for sec = 14, 16 do
-		W.mission_time = sec
-		frames(H, 1)
+		eq(events_asked(W, before), H.EVENT_POLL_MAX, "and no event twice in one")
 	end
 	local e = H.read_events(0, 100, { "event" }).events
-	eq(#e, 1, "the change past the first 100 is logged"); eq(e[1].name, "E230", "which")
-	eq(e[1].status, "true", "its new status"); eq(e[1].was, "pending", "what it was")
+	local got = {}
+	for _, r in ipairs(e) do got[#got + 1] = r.name .. ":" .. r.status .. ":" .. r.was end
+	table.sort(got)
+	eq(table.concat(got, " "), "E100:true:pending E101:true:pending E1:true:pending "
+		.. "E230:true:pending E250:true:pending", "each change once, three passes at most")
+end)
+
+test("a_restart_or_another_mission_looks_at_every_event_again", function(W)
+	local on = {}
+	long_mission(W, 250, on)
+	local H = boot(W, { poll_events = true })
+	W.mission_time = 11; frames(H, 1)
+	W.mission_time = 12; frames(H, 1)               -- part of the way round
+	W.mission_time = 1                               -- clock jumped back: the mission restarted
+	local before = #W.sexps
+	frames(H, 1)
+	eq(H.run_epoch, 1, "a new run")
+	eq(events_asked(W, before), 250, "whose first pass is every event again")
+	on.E230 = true
+	for sec = 2, 4 do W.mission_time = sec; frames(H, 1) end
+	eq(#H.read_events(0, 100, { "event" }).events, 1, "so a change early in the new run is logged")
+	-- another mission with fewer events than the place the last pass stopped at
+	on.E230 = nil
+	long_mission(W, 3, on)
+	W.mission_file = "sm1-02"; W.mission_time = 1
+	before = #W.sexps
+	frames(H, 1)
+	eq(events_asked(W, before), 3, "the shorter list is read from its start")
+	on.E2 = true
+	W.mission_time = 2; frames(H, 1)
+	local e = H.read_events(0, 100, { "event" }).events
+	eq(e[#e].name, "E2", "and compared every pass")
+	eq(H.errors, 0, "with no error on the way")
+end)
+
+test("event_watching_at_the_edges_of_the_per_pass_bound", function(W)
+	for _, count in ipairs({ 0, 100, 101 }) do
+		local on = {}
+		long_mission(W, count, on)
+		local H = boot(W, { poll_events = true })
+		W.mission_time = 11; frames(H, 1)
+		if count > 0 then on["E" .. count] = true end
+		W.mission_time = 12; frames(H, 1)
+		W.mission_time = 13; frames(H, 1)
+		eq(#H.read_events(0, 100, { "event" }).events, count > 0 and 1 or 0,
+			count .. " events: the last one's change is logged once within two passes")
+		eq(H.errors, 0, count .. " events: no error")
+	end
+end)
+
+test("events_sharing_a_name_log_one_change_not_one_each", function(W)
+	-- status is asked by name and the engine answers for the first of them
+	W.events = { stubs.handle({ Name = "Dup" }), stubs.handle({ Name = "Dup" }) }
+	local flipped = false
+	W.sexp_fn = function(text)
+		return flipped and string.find(text, "is-event-true", 1, true) ~= nil
+	end
+	local H = boot(W, { poll_events = true })
+	W.mission_time = 11; frames(H, 1)
+	flipped = true
+	W.mission_time = 12; frames(H, 1)
+	W.mission_time = 13; frames(H, 1)
+	eq(#H.read_events(0, 100, { "event" }).events, 1, "one record, and no flapping after it")
 end)
 
 test("the_event_log_is_copied_to_disk_in_chunks", function(W)
@@ -1827,7 +1905,7 @@ test("advance_stops_on_an_interrupt_and_reports_what_happened", function(W)
 	local r = reply(W, 1).result
 	eq(r.stopped_because, "interrupt", "why"); eq(r.interrupt.ship, "Iota", "which")
 	eq(r.event_counts.death, 2, "counts"); eq(#r.events, 2, "digest")
-	eq(r.cursor, H.evlog.next, "cursor for the next events read")
+	eq(r.cursor, H.evlog.next, "a digest that was not cut: the cursor is the log's end")
 	eq(next(H.watchers), nil, "watcher removed")
 end)
 
@@ -1907,7 +1985,11 @@ test("advance_counts_records_pushed_out_of_the_ring", function(W)
 	for n = 1, 10 do H.log_event("message", { text = "m" .. n }) end
 	call(W, H, 2, "advance_cancel", { seq = 1 })
 	frames(H, 1)
-	eq(reply(W, 1).result.event_counts.message, 10, "all ten, not the three still kept")
+	local r = reply(W, 1).result
+	eq(r.event_counts.message, 10, "all ten, not the three still kept")
+	eq(r.events_dropped, true, "and the reply says records of this advance were pushed out")
+	eq(#r.events, 3, "the digest is what is still kept")
+	eq(r.events_truncated, false, "nothing after it"); eq(r.cursor, H.evlog.next, "so the cursor is the end")
 end)
 
 test("an_advance_stopped_by_an_error_asks_for_a_pause", function(W)

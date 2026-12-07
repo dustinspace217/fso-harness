@@ -1924,14 +1924,22 @@ end
 
 -- ---- per-frame bookkeeping: goal and event changes, the trace -----------------------------------
 H.POLL_EVERY_SEC = 1.0         -- goals and events are compared once per mission second
-H.EVENT_POLL_MAX = 100         -- events compared in one pass (each costs two sexp evaluations)
--- event_at: the last event index compared; the next pass goes on from there and round again
-H.poll_mark = { sec = nil, epoch = nil, goals = {}, events = {}, event_at = 0 }
+H.EVENT_POLL_MAX = 100         -- events compared in one pass after a run's first (two sexps each)
+-- event_at: the last event index compared; the next pass goes on from there and round again.
+-- baselined: false until a run's first pass has looked at every event once.
+H.poll_mark = { epoch = nil, goals = {}, events = {}, event_at = 0, baselined = false }
+
+-- The name and status of event i, read under one pcall: a name that cannot go into a sexp
+-- (empty, or holding " ! ( )) raises, and that event is passed over.
+local function event_look(i)
+	local name = mn.Events[i].Name
+	return name, H.event_status(name)
+end
 
 local function poll_changes()
 	local P = H.poll_mark
 	if P.epoch ~= H.run_epoch then
-		P.epoch, P.goals, P.events, P.event_at = H.run_epoch, {}, {}, 0
+		P.epoch, P.goals, P.events, P.event_at, P.baselined = H.run_epoch, {}, {}, 0, false
 		H.log_event("mission", { mission = mn.getMissionFilename(), epoch = H.run_epoch,
 		                         seed = H.switches.seed or json.null })
 		H.termination = nil
@@ -1949,18 +1957,22 @@ local function poll_changes()
 	-- asked for it (switches.poll_events; fsoctl always does). A bridge booted without that
 	-- switch (the unit tier) evaluates no sexp of its own.
 	if H.switches.poll_events ~= true then return end
-	-- Every event is compared, EVENT_POLL_MAX of them a pass, going round: WHY not only the
-	-- first EVENT_POLL_MAX (as before): a mission with more events had the later ones never
-	-- compared, so their changes were never logged and an `event` interrupt on them never
-	-- fired, with nothing saying so. The cost of the bound is lateness, not loss: in a mission
-	-- of N events a change is logged up to ceil(N / EVENT_POLL_MAX) seconds after it happened.
+	-- A run's FIRST pass looks at every event (the baseline); later passes compare
+	-- EVENT_POLL_MAX of them, going round. WHY a whole first pass: a first look can log nothing
+	-- (there is no earlier status to differ from), so with the first pass bounded too, a change
+	-- to event 230 in a run's opening seconds became its baseline and was never logged. WHY
+	-- going round and not only the first EVENT_POLL_MAX (as before): the later events were
+	-- never compared at all. What the bound costs: a change is logged up to
+	-- ceil(N / EVENT_POLL_MAX) PASSES after it happened (a pass is one mission second that a
+	-- frame lands in) and carries the time it was seen; a status that flips and flips back
+	-- between two looks, or changes in the last passes before the mission ends, is not logged.
+	-- Status is asked by NAME: of events sharing a name the engine answers for the first.
 	local total = #mn.Events
+	local span = P.baselined and math.min(total, H.EVENT_POLL_MAX) or total
 	local i = P.event_at
-	if i > total then i = 0 end         -- the list is never shorter in one run; stay in range
-	for _ = 1, math.min(total, H.EVENT_POLL_MAX) do
+	for _ = 1, span do
 		i = i % total + 1
-		local name = mn.Events[i].Name
-		local ok, st = pcall(H.event_status, name)
+		local ok, name, st = pcall(event_look, i)
 		if ok then
 			if P.events[name] ~= nil and P.events[name] ~= st then
 				H.log_event("event", { name = name, status = st, was = P.events[name] })
@@ -1968,7 +1980,7 @@ local function poll_changes()
 			P.events[name] = st
 		end
 	end
-	P.event_at = i
+	P.event_at, P.baselined = i, true
 end
 
 -- Trace: one checkpoint per mission second; a checkpoint hashes every ship's position (0.1 m),
@@ -2548,7 +2560,8 @@ local function advance_finish(A)
 		interrupt = A.hit or json.null, player = player_brief(),
 		event_counts = setmetatable(counts, { __jsontype = "object" }),
 		events = digest.events, events_truncated = digest.next < H.evlog.next,
-		-- records the ring had already pushed out before this digest was read
+		-- true when the ring had pushed out records of this advance before the digest was
+		-- read: `events` are then the oldest still kept, not the advance's first
 		events_dropped = digest.dropped,
 		damage_carried_in = A.carried, open_damage = A.open_damage,
 		-- the record after the last one SHOWN: `events` from here goes on with what a cut
