@@ -1959,10 +1959,11 @@ local function poll_changes()
 	-- by index: two goals may share a name, and keyed by name they would flap every second.
 	-- A first look compares against "incomplete", the status every goal has when a mission is
 	-- loaded (the engine's mission_goal starts with satisfied = GOAL_INCOMPLETE), and marks the
-	-- record first_look, as the event loop below does with "pending". WHY not a baseline that
-	-- logs nothing (as before): a goal already complete or failed by then was never in the
-	-- log. Only a DECIDED goal is logged on a first look: "unknown" there says the status
-	-- could not be read, not that it changed.
+	-- record first_look, as the event loop below does with "pending" (and with its caveat: a
+	-- run that begins for the bridge with the mission under way logs what the look found).
+	-- WHY not a baseline that logs nothing (as before): a goal already complete or failed by
+	-- then was never in the log. Only a DECIDED goal is logged on a first look: "unknown"
+	-- there is a status value the bridge does not recognise, not a change.
 	for i = 1, #mn.Goals do
 		local g = mn.Goals[i]
 		local st = H.goal_text(g)
