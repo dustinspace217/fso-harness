@@ -1924,13 +1924,26 @@ end
 
 -- ---- per-frame bookkeeping: goal and event changes, the trace -----------------------------------
 H.POLL_EVERY_SEC = 1.0         -- goals and events are compared once per mission second
-H.EVENT_POLL_MAX = 100         -- events compared (each costs two sexp evaluations)
-H.poll_mark = { sec = nil, epoch = nil, goals = {}, events = {} }
+H.EVENT_POLL_MAX = 100         -- events compared in one pass after a run's first
+-- event_at: the last event index compared; the next pass goes on from there and round again.
+-- baselined: false until a run's first pass has looked at every event once.
+H.poll_mark = { epoch = nil, goals = {}, events = {}, event_at = 0, baselined = false }
+
+-- The name and status of event i, read under one pcall. It raises for a name that cannot go
+-- into a sexp: empty, holding " ! ( ) or a control character, or holding "eval" in a session
+-- without allow_eval (H.runs_script reads the whole text). That event is passed over.
+-- looking_at keeps the name for the report when the status read is what raised.
+local looking_at
+local function event_look(i)
+	looking_at = nil
+	looking_at = mn.Events[i].Name
+	return looking_at, H.event_status(looking_at)
+end
 
 local function poll_changes()
 	local P = H.poll_mark
 	if P.epoch ~= H.run_epoch then
-		P.epoch, P.goals, P.events = H.run_epoch, {}, {}
+		P.epoch, P.goals, P.events, P.event_at, P.baselined = H.run_epoch, {}, {}, 0, false
 		H.log_event("mission", { mission = mn.getMissionFilename(), epoch = H.run_epoch,
 		                         seed = H.switches.seed or json.null })
 		H.termination = nil
@@ -1944,20 +1957,52 @@ local function poll_changes()
 		end
 		P.goals[i] = st
 	end
-	-- Event states cost two sexp evaluations each, so they are compared only when the launch
+	-- Event states cost up to two sexp evaluations each, so they are compared only when the launch
 	-- asked for it (switches.poll_events; fsoctl always does). A bridge booted without that
 	-- switch (the unit tier) evaluates no sexp of its own.
 	if H.switches.poll_events ~= true then return end
-	for i = 1, math.min(#mn.Events, H.EVENT_POLL_MAX) do
-		local name = mn.Events[i].Name
-		local ok, st = pcall(H.event_status, name)
+	-- A run's FIRST pass looks at every event (the baseline); later passes compare
+	-- EVENT_POLL_MAX of them, going round. WHY a whole first pass: a first look can log nothing
+	-- (there is no earlier status to differ from), so with the first pass bounded too, a change
+	-- to event 230 in a run's opening seconds became its baseline and was never logged. WHY
+	-- going round and not only the first EVENT_POLL_MAX (as before): the later events were
+	-- never compared at all. What the bound costs: a change is logged up to
+	-- ceil(N / EVENT_POLL_MAX) PASSES after it happened (a pass is one mission second that a
+	-- frame lands in) and carries the time it was seen; a status that flips and flips back
+	-- between two looks, or changes in the last passes before the mission ends, is not logged;
+	-- nor is the status an event already has at the first look (retail SM1-01 has two events
+	-- already decided by then). Status is asked by NAME, and the engine's lookup
+	-- ignores case: of events sharing a name it answers for the first, so the statuses are
+	-- kept by the lowercased name (kept by the name as written, "Wave" and "wave" logged the
+	-- one change twice). The first pass costs two lookups and up to two sexp evaluations per
+	-- event, each a scan of the event list: measured on FSO 26.3, 0.03 s for 1,000 events and
+	-- 0.8 s for 5,000 (1.6 s in a debug build), once per run.
+	local total = #mn.Events
+	local first = not P.baselined
+	local span = first and total or math.min(total, H.EVENT_POLL_MAX)
+	local i, unread, who, why = P.event_at, 0, nil, nil
+	for _ = 1, span do
+		i = i % total + 1
+		local ok, name, st = pcall(event_look, i)
 		if ok then
-			if P.events[name] ~= nil and P.events[name] ~= st then
-				H.log_event("event", { name = name, status = st, was = P.events[name] })
+			local key = string.lower(name)
+			if P.events[key] ~= nil and P.events[key] ~= st then
+				H.log_event("event", { name = name, status = st, was = P.events[key] })
 			end
-			P.events[name] = st
+			P.events[key] = st
+		elseif first then
+			unread = unread + 1
+			if unread == 1 then who, why = looking_at, (H.decode_error(name)) end
 		end
 	end
+	-- Said once per run, as a record in the event log like the bridge's other notices: the
+	-- events that cannot be read are not watched. WHY not the error count: such names are
+	-- ordinary in mods (a parenthesis in an event's name), and the count and its one
+	-- last-error slot are for the bridge's own faults.
+	if unread > 0 then
+		H.log_event("events_unwatched", { count = unread, name = who or json.null, reason = why })
+	end
+	P.event_at, P.baselined = i, true
 end
 
 -- Trace: one checkpoint per mission second; a checkpoint hashes every ship's position (0.1 m),
@@ -2537,8 +2582,13 @@ local function advance_finish(A)
 		interrupt = A.hit or json.null, player = player_brief(),
 		event_counts = setmetatable(counts, { __jsontype = "object" }),
 		events = digest.events, events_truncated = digest.next < H.evlog.next,
+		-- true when the ring had pushed out records of this advance before the digest was
+		-- read: `events` are then the oldest still kept, not the advance's first
+		events_dropped = digest.dropped,
 		damage_carried_in = A.carried, open_damage = A.open_damage,
-		cursor = H.evlog.next })
+		-- the record after the last one SHOWN: `events` from here goes on with what a cut
+		-- digest left out. (It was the log's end, which skipped them.)
+		cursor = digest.next })
 end
 
 -- Why a running advance stops on this frame, or nil to keep running (sets A.hit for interrupts).

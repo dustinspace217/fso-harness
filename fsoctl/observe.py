@@ -78,7 +78,9 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
     """Return the event log from cursor `since` (0: the oldest kept): {"events", "next", "first",
     "dropped"}. Pass `next` back as `since` to read only what is new. dropped: records after
     `since` were pushed out (the log keeps the newest 20,000). When the engine is no longer
-    running, the records come from the copy the bridge wrote to disk (events_from_files)."""
+    running, the records come from the copy the bridge wrote to disk (events_from_files). That
+    copy starts at record 1 unless a write failed, so there `since=0` also reports records
+    lost before the first one kept; the live log's oldest kept record is never a loss."""
     if since < 0 or not 1 <= limit <= _EVENTS_MAX:
         raise HarnessError(EXIT_USAGE, f"since must be >= 0 and limit 1..{_EVENTS_MAX}",
                            "pass the previous reply's next as since")
@@ -125,7 +127,8 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
     last_i = max(since, 1) - 1          # the live log's records start at 1, and so does `next`
     full = False
     gap = False          # a record number skipped (a lost chunk), or the copy was cut off
-    prev = None
+    prev = 0             # the log starts at record 1, so records lost before the first one kept
+                         # are a gap like any other (they were not flagged when this was None)
     prev_lines = 0       # lines in the last file read
     for n in range(EVENT_FILES):
         if full:                        # limit reached: the later files are not read (TA-18)
@@ -156,7 +159,7 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
                 gap = True
             # a gap counts when a missing number (prev+1 .. i-1) is in the caller's window, and
             # only for records within this page (QA FR6-7, FR7-5)
-            if prev is not None and i != prev + 1 and i - 1 >= since:
+            if i != prev + 1 and i - 1 >= since:
                 gap = True
             prev = i
             if i < since:
@@ -339,15 +342,40 @@ def first_divergence(trace_a: list[dict], trace_b: list[dict]) -> dict:
     """Compare two traces second by second; return what matched and where they first differ."""
     ka = {_key(c): c for c in trace_a}
     kb = {_key(c): c for c in trace_b}
-    common = sorted(ka.keys() & kb.keys())
+    common = ka.keys() & kb.keys()
     out: dict[str, Any] = {"checkpoints": {"a": len(ka), "b": len(kb), "common": len(common)},
-                           "diverged": None, "first": None, "same_until": None}
+                           "diverged": None, "first": None, "same_until": None,
+                           "first_unpaired": None}
+    def name_unpaired(key: tuple) -> None:
+        out["first_unpaired"] = {"epoch": key[0], "second": key[1],
+                                 "only_in": "a" if key in ka else "b"}
+
+    unpaired = sorted(ka.keys() ^ kb.keys())
+    if unpaired:            # the earliest second only one run recorded, wherever it lies
+        name_unpaired(unpaired[0])
     if not common:
         return out
-    for key in common:
+    # "The same until" is an unbroken stretch of compared seconds, from the first one both runs
+    # have. A second only one of them has AFTER that (a run that restarted, a checkpoint lost to
+    # a failed write, a second a long frame jumped over) was never compared, so the stretch
+    # ends there; the comparison of the paired seconds goes on. Before the first paired second
+    # it is only a run that began recording earlier, and nothing is claimed about it.
+    # first_unpaired names the second that ended the stretch when one did (the reader's
+    # question is why "the same until" stops where it does), else the earliest one.
+    unbroken, paired_seen, hole = True, False, None
+    for key in sorted(ka.keys() | kb.keys()):
+        if key not in common:
+            if unbroken and paired_seen:
+                unbroken, hole = False, key
+            continue
+        paired_seen = True
+        if hole is not None:        # a paired second follows it: a hole, not the longer run's tail
+            name_unpaired(hole)
+            hole = None
         a, b = ka[key], kb[key]
         if a["h"] == b["h"] and a.get("mission") == b.get("mission"):
-            out["same_until"] = {"epoch": key[0], "second": key[1]}
+            if unbroken:
+                out["same_until"] = {"epoch": key[0], "second": key[1]}
             continue
         sa = a.get("ships") if isinstance(a.get("ships"), dict) else {}
         sb = b.get("ships") if isinstance(b.get("ships"), dict) else {}

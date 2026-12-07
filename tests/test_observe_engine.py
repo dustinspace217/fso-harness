@@ -31,6 +31,7 @@ def test_every_scanned_hook_installs_and_the_observation_verbs_answer(engine_env
         launcher.stop(sid)
     after = observe.events(sid, 0, 500)
     assert after["from_files"] is True
+    assert after["dropped"] is False        # a real copy starts at record 1: nothing lost
     # everything logged up to the pause reached the disk copy (it flushes at each state change)
     assert len(after["events"]) >= logged, (len(after["events"]), logged)
 
