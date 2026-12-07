@@ -98,8 +98,16 @@ def _symlinks_allowed() -> bool:
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skip `linux` tests off Linux and `symlinks` tests where links cannot be made."""
+    """Skip `linux` tests off Linux, `symlinks` tests where links cannot be made, and `memcap`
+    tests unless the run asked for them by name (-m memcap, alone or in an expression)."""
+    memcap_asked = "memcap" in (config.getoption("-m") or "")
     for item in items:
+        if item.get_closest_marker("memcap") and not memcap_asked:
+            # WHY not part of `-m engine`: the test has the kernel OOM-kill a process on
+            # purpose, and the desktop reports every such kill as a memory shortage. Nine of
+            # those in one day of engine runs read as the machine running out of memory.
+            item.add_marker(pytest.mark.skip(reason="has the kernel OOM-kill a process on "
+                                                    "purpose; run it with -m memcap"))
         if item.get_closest_marker("linux") and sys.platform != "linux":
             item.add_marker(pytest.mark.skip(reason="tests Linux behaviour (a Linux tool, "
                                                     "path or feature not on this OS yet)"))
