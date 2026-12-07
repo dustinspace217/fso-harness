@@ -155,15 +155,20 @@ def test_time_arguments_accepted_at_the_boundaries(kw):
 def test_state_sends_the_slice_and_state_page_reads_on(tmp_runtime, monkeypatch):
     # issue #33: a list longer than the limit is read with an offset
     sent = []
-    monkeypatch.setattr(game, "call", lambda sid, cmd, args, timeout=20: sent.append((cmd, args))
-                        or {"ok": True})
+    monkeypatch.setattr(game, "call", lambda sid, cmd, args, timeout=20:
+                        sent.append((sid, cmd, args)) or {"ok": True})
+    game.state("s1")                            # the defaults: every list, 200 a slice
     game.state("s1", ships=False, limit=5000)
-    game.state_page("s1", 400, limit=100)
+    game.state_page("s2", 400)
+    game.state_page("s2", 400, limit=100)
+    every = {"ships": True, "goals": True, "events": True}
     assert sent == [
-        ("state", {"ships": False, "goals": True, "events": True, "limit": 1000, "offset": 0}),
-        ("state", {"ships": True, "goals": True, "events": True, "limit": 100, "offset": 400}),
+        ("s1", "state", {**every, "limit": 200, "offset": 0}),
+        ("s1", "state", {**every, "ships": False, "limit": 1000, "offset": 0}),
+        ("s2", "state", {**every, "limit": 200, "offset": 400}),
+        ("s2", "state", {**every, "limit": 100, "offset": 400}),
     ]
     with pytest.raises(HarnessError) as e:
         game.state_page("s1", -1)
     assert e.value.code == EXIT_USAGE and "offset must be 0 or more" in e.value.message
-    assert len(sent) == 2                       # refused before anything was sent
+    assert len(sent) == 4                       # refused before anything was sent
