@@ -1004,7 +1004,15 @@ end
 
 -- The `damage` wait: the first kept hit numbered above f.since whose target, attacker and lethal
 -- flag match the filters that are set. Names compare without regard to case, like ship lookups.
+-- Refused without the On Ship Damage hook: the hit counter never moves then, so the answer would
+-- be "not met" for ever. WHY here and not where a condition is taken (H.claim_cond, as before):
+-- every damage condition is evaluated by this function, `wait` and `advance` evaluate theirs
+-- once before they start anything, and `check` never went through the claim (QA FR9-3; #20).
 function H.damage_check(f)
+	if H.hooks_status["On Ship Damage"] ~= "installed" then
+		H.raise("a damage condition needs the On Ship Damage hook, which is not installed here ("
+		        .. tostring(H.hooks_status["On Ship Damage"]) .. ")", "see bridge_info")
+	end
 	local since = tonumber(f.since) or 0
 	local first = math.max(since + 1, H.hit_seq - H.HIT_KEEP + 1)
 	for n = first, H.hit_seq do
@@ -2360,12 +2368,6 @@ H.waits = {}
 -- into the journal (a replay re-sends the same args into a session whose counters differ).
 function H.claim_cond(cond)
 	if type(cond) ~= "table" then return cond end
-	if cond.kind == "damage" and H.hooks_status["On Ship Damage"] ~= "installed" then
-		-- no hit can be seen without the hook: refused here, the one place that checks, so
-		-- every sender is covered (fsoctl, a replayed advance; QA FR9-3)
-		H.raise("a damage condition needs the On Ship Damage hook, which is not installed here ("
-		        .. tostring(H.hooks_status["On Ship Damage"]) .. ")", "see bridge_info")
-	end
 	if cond.kind == "damage" then
 		local v = type(cond.value) == "table" and cond.value or {}
 		if v.since == nil or v.since == "now" then
