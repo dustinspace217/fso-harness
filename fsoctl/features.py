@@ -174,7 +174,8 @@ def repeatability(seed: int | None, extra_args: list[str], feats: dict,
     if feats.get("scanned") is False:
         notes.append("the build could not be scanned (an AppImage keeps its engine compressed), so "
                      "its optional engine hooks are off: no deaths, arrivals, departures, messages "
-                     "or damage in events or as advance interrupts, Lua's math.random is not "
+                     "or damage in events or as advance interrupts, no final look at a mission's "
+                     "end, Lua's math.random is not "
                      "reseeded per mission, a restart early in a mission can go unnoticed, and "
                      "summary has no termination; a seed is passed only when you give one")
     elif not (flags.get("-headless") and flags.get("-fixed_dt")):

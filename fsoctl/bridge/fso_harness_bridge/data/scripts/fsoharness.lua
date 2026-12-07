@@ -431,6 +431,12 @@ local function frame_body(in_dialog)
 		ok, err = pcall(H.observe_frame)
 		if not ok then H.note_error(err) end
 	end
+	-- A frame outside a mission: the goal and event lists are no longer the watched run's (a
+	-- debriefing has rewritten them, or another mission's are loaded), so no final look after
+	-- it. The real one is taken inside the engine's state change, before any frame. This is
+	-- for a run left WITHOUT a level close (a debriefing posted from the pause screen), whose
+	-- mark would otherwise stand until some later mission's close.
+	if not mn.isInMission() then H.poll_mark.final = true end
 	if in_dialog then
 		H.popup = (hv.Text and tostring(hv.Text)) or "(popup without text)"
 	else
@@ -1905,7 +1911,8 @@ H.HOOK_FNS = {
 		H.run_mark.ended = true
 		H.flush_evfile()
 	end,
-	-- The engine runs this after a state's own closing code, so after a mission was stopped.
+	-- The engine runs this after a state's own closing code, so after a mission was stopped
+	-- (unless another script overrides the hook: then nothing was closed, and no look is taken).
 	["On State End"] = function() H.final_look() end,
 }
 
@@ -1967,7 +1974,8 @@ local function event_look(i)
 	return looking_at, H.event_status(looking_at)
 end
 
--- `final`: the run's last look (H.final_look), which compares every event like the first.
+-- `final`: the run's last look (H.final_look), which compares every event like the first and
+-- marks its records final_look.
 local function poll_changes(final)
 	local P = H.poll_mark
 	if P.epoch ~= H.run_epoch then
@@ -1992,7 +2000,7 @@ local function poll_changes(final)
 		local was = seen or "incomplete"
 		if was ~= st and (seen ~= nil or st == "complete" or st == "failed") then
 			H.log_event("goal", { name = g.Name, status = st, was = was,
-			                      first_look = seen == nil or nil })
+			                      first_look = seen == nil or nil, final_look = final or nil })
 		end
 		P.goals[i] = st
 	end
@@ -2036,7 +2044,8 @@ local function poll_changes(final)
 			if was ~= st then
 				-- first_look: true only on a record made by an event's first look in a run
 				H.log_event("event", { name = name, status = st, was = was,
-				                       first_look = seen == nil or nil })
+				                       first_look = seen == nil or nil,
+				                       final_look = final or nil })
 			end
 			P.events[key] = st
 		elseif first then
@@ -2056,24 +2065,35 @@ end
 
 -- A run's LAST look: goals and every event, compared once more when the mission has been
 -- stopped. WHY: passes run on gameplay frames, once a mission second, so a change after the
--- last pass was never compared (in a mission of more than EVENT_POLL_MAX events, after the last
--- few), and the usual victim was the event that ends the mission. WHY from On State End and not
--- from On Mission About To End: there the engine is still in the mission, where its event
--- sexps answer "not yet" for an event that fired on the current frame, as the event that ends
--- a mission has (probed on FSO 26.3: such an event read pending at About To End and true at
--- On State End). WHY not on the next frame: by then a debriefing has failed every
+-- last pass was never compared: the last second (in a mission of more than EVENT_POLL_MAX
+-- events, the last few), and everything from the player's death on, since the death states
+-- are not gameplay frames. The usual victim was the event that ends the mission. WHY from On
+-- State End and not from On Mission About To End: there the engine is still in the mission,
+-- where its event sexps answer "not yet" for an event that fired on the current frame, as an
+-- end-mission event has (probed on FSO 26.3: such an event read pending at About To End and
+-- true at On State End). WHY not on the next frame: by then a debriefing has failed every
 -- incomplete goal and marked every unfired event false (same probe), which are not changes of
--- the run. So: only between a mission's end and the next gameplay frame (run_mark.ended), only
--- with the mission stopped, only for a run that had a pass (P.epoch is the run's from its
--- first pass on), and once (P.final): a later state end in the same debriefing would log
--- those rewrites.
--- The records follow the run's mission_end record and carry the mission's last clock reading.
+-- the run. So: only after a level was closed (run_mark.ended), only with the mission stopped
+-- (the condition the probe found; by On State End a level close has left the engine out of
+-- the mission, so this is a check of that), only for a run whose first pass began (P.epoch is
+-- the run's from then on; a first pass that raised part-way makes this look the first), and
+-- once (P.final): a later state end in the same debriefing would log those rewrites.
+-- frame_body sets P.final on any frame outside a mission, for a run that was left without a
+-- level close.
+-- What it cannot tell apart: a campaign's red-alert handoff fails what is open, and its "skip
+-- this mission" marks everything complete, BEFORE the mission is stopped (redalert.cpp,
+-- missioncampaign.cpp; read, not run). A look taken on such an end logs that closeout as
+-- changes. (In single player both name the next mission first, which H.track_run takes for a
+-- new run, so today no look is taken there at all.) Its records carry final_look = true for
+-- that reason and because their time is the look's: they follow the run's mission_end record
+-- and carry the mission's last clock reading.
 function H.final_look()
 	local P = H.poll_mark
 	if P.final or P.epoch ~= H.run_epoch then return end
 	if not H.run_mark.ended or mn.isInMission() then return end
 	P.final = true
-	poll_changes(true)
+	local ok, err = pcall(poll_changes, true)
+	if not ok then H.note_error(err) end
 	H.flush_evfile()     -- now: another screen loads next, and a crash there must not lose these
 end
 
