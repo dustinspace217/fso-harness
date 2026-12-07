@@ -51,6 +51,8 @@ agent (MCP client)  or  you (shell)
 
 ## Requirements
 
+**Linux**
+
 - Linux with a systemd user session, Python 3.12+
 - `Xvfb`, `xdotool`, ImageMagick (`import`, `identify`, `magick compare`), `tesseract`,
   `gdb` + `coredumpctl` (crash reports), `cmake` (builds)
@@ -61,6 +63,14 @@ agent (MCP client)  or  you (shell)
 - An FSO build. For Vulkan: built with `-DFSO_BUILD_WITH_VULKAN=ON` (needs `libshaderc-devel`) and
   a GPU Vulkan driver; point `VK_ICD_FILENAMES` at its ICD file (the harness never picks one).
 - qtFRED for the editor tools. A debug engine build (`FSO_BIN_DEBUG`) for full validation and logs.
+
+**Windows** (game sessions only; [Windows](#windows) lists what works and what does not)
+
+- Windows 10 or 11, Python 3.12+
+- An FSO build and a FreeSpace 2 install. Nothing else needs installing.
+- Optional: Microsoft's Debugging Tools for Windows (`cdb`) for crash backtraces; CMake and
+  Visual Studio's Build Tools for `build`; ImageMagick (`magick`) for `compare` and
+  `renderer_compare`.
 
 ## Display
 
@@ -89,6 +99,15 @@ renderer string the display gives, e.g. your GPU's name, or `llvmpipe` for softw
 
 ## Setup
 
+Get the code first, on either system:
+
+```
+git clone https://github.com/dustinspace217/fso-harness
+cd fso-harness
+```
+
+**Linux** (bash):
+
 ```
 pip install -e .                 # or: uv tool install .   -> the fsoctl command
 export FS2PATH=/path/to/FS2      # the folder with root_fs2.vp
@@ -101,6 +120,36 @@ bash mcp/register.sh             # registers it with Claude Code at user scope (
                                  # stores the four variables above in the registration, because
                                  # Claude Code does not pass your shell's environment to the server
 ```
+
+**Windows** (PowerShell):
+
+```
+pip install -e .
+$env:FS2PATH = 'C:\Games\FS2'                                  # the folder with root_fs2.vp
+$env:FSO_BIN = 'C:\Games\FS2\fs2_open_26_2_0_x64_SSE2.exe'
+powershell -ExecutionPolicy Bypass -File mcp\setup.ps1          # MCP server venv (mcp==2.0.0)
+powershell -ExecutionPolicy Bypass -File mcp\register.ps1       # -WhatIf shows the command only
+```
+
+On both systems, start a new Claude Code session afterwards: a session loads its MCP servers when
+it starts. Then try the [Quick start](#quick-start).
+
+### Installing with an AI agent
+
+You can hand the setup to a coding agent: give it this repository's address and ask it to install
+the harness by following this README. It will need three things from you, because it cannot work
+them out on its own:
+
+- **Where FreeSpace 2 is installed** (the folder with `root_fs2.vp`) and **which engine build to
+  use.** A Knossos install keeps both under its library folder (`FS2/` and `bin/FSO-<version>/`).
+- **Your go-ahead to register the MCP server.** The register script adds it to Claude Code for
+  every project of yours, and stores the paths above in that registration.
+- **On Linux, the system packages** in Requirements. Installing them needs your password, so run
+  that one command yourself.
+
+On Windows, expect one Windows Firewall question the first time an engine starts (see
+[Windows](#windows)), and note that `register.ps1` has so far only been run in its show-only mode
+(`-WhatIf`) on the test machine: if it fails for you, the command it prints can be run by hand.
 
 ### Guidance the agent sees
 
@@ -207,18 +256,8 @@ hidden desktop and screenshots use Windows' own interfaces from Python's standar
 window, no taskbar button, no change of focus. `launch --visible` puts the game window on
 your desktop instead (run in the test machine: launch, screenshot, stop).
 
-**Setup** (PowerShell):
-
-```
-pip install -e .
-$env:FS2PATH = 'C:\Games\FS2'                                  # the folder with root_fs2.vp
-$env:FSO_BIN = 'C:\Games\FS2\fs2_open_26_2_0_x64_SSE2.exe'
-powershell -ExecutionPolicy Bypass -File mcp\setup.ps1          # MCP server venv (mcp==2.0.0)
-powershell -ExecutionPolicy Bypass -File mcp\register.ps1       # -WhatIf shows the command only
-```
-
-`register.ps1` stores the variables in the registration, as `register.sh` does. Optional
-extras: Microsoft's Debugging Tools for Windows (`cdb`) for crash backtraces; CMake and
+**Setup** is in [Setup](#setup), with the Linux steps. `register.ps1` stores the variables in
+the registration, as `register.sh` does. Optional extras: Microsoft's Debugging Tools for Windows (`cdb`) for crash backtraces; CMake and
 Visual Studio's Build Tools for `build` (`--config Release` names the configuration; a
 cmake that is not on PATH is taken from the build folder's own record); Developer Mode for
 the three verbs that need to create links.
