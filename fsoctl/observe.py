@@ -346,10 +346,13 @@ def first_divergence(trace_a: list[dict], trace_b: list[dict]) -> dict:
     out: dict[str, Any] = {"checkpoints": {"a": len(ka), "b": len(kb), "common": len(common)},
                            "diverged": None, "first": None, "same_until": None,
                            "first_unpaired": None}
+    def name_unpaired(key: tuple) -> None:
+        out["first_unpaired"] = {"epoch": key[0], "second": key[1],
+                                 "only_in": "a" if key in ka else "b"}
+
     unpaired = sorted(ka.keys() ^ kb.keys())
     if unpaired:            # the earliest second only one run recorded, wherever it lies
-        out["first_unpaired"] = {"epoch": unpaired[0][0], "second": unpaired[0][1],
-                                 "only_in": "a" if unpaired[0] in ka else "b"}
+        name_unpaired(unpaired[0])
     if not common:
         return out
     # "The same until" is an unbroken stretch of compared seconds, from the first one both runs
@@ -357,12 +360,18 @@ def first_divergence(trace_a: list[dict], trace_b: list[dict]) -> dict:
     # a failed write, a second a long frame jumped over) was never compared, so the stretch
     # ends there; the comparison of the paired seconds goes on. Before the first paired second
     # it is only a run that began recording earlier, and nothing is claimed about it.
-    unbroken, paired_seen = True, False
+    # first_unpaired names the second that ended the stretch when one did (the reader's
+    # question is why "the same until" stops where it does), else the earliest one.
+    unbroken, paired_seen, hole = True, False, None
     for key in sorted(ka.keys() | kb.keys()):
         if key not in common:
-            unbroken = unbroken and not paired_seen
+            if unbroken and paired_seen:
+                unbroken, hole = False, key
             continue
         paired_seen = True
+        if hole is not None:        # a paired second follows it: a hole, not the longer run's tail
+            name_unpaired(hole)
+            hole = None
         a, b = ka[key], kb[key]
         if a["h"] == b["h"] and a.get("mission") == b.get("mission"):
             if unbroken:

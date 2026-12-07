@@ -1924,16 +1924,20 @@ end
 
 -- ---- per-frame bookkeeping: goal and event changes, the trace -----------------------------------
 H.POLL_EVERY_SEC = 1.0         -- goals and events are compared once per mission second
-H.EVENT_POLL_MAX = 100         -- events compared in one pass after a run's first (two sexps each)
+H.EVENT_POLL_MAX = 100         -- events compared in one pass after a run's first
 -- event_at: the last event index compared; the next pass goes on from there and round again.
 -- baselined: false until a run's first pass has looked at every event once.
 H.poll_mark = { epoch = nil, goals = {}, events = {}, event_at = 0, baselined = false }
 
--- The name and status of event i, read under one pcall: a name that cannot go into a sexp
--- (empty, or holding " ! ( )) raises, and that event is passed over.
+-- The name and status of event i, read under one pcall. It raises for a name that cannot go
+-- into a sexp: empty, holding " ! ( ) or a control character, or holding "eval" in a session
+-- without allow_eval (H.runs_script reads the whole text). That event is passed over.
+-- looking_at keeps the name for the report when the status read is what raised.
+local looking_at
 local function event_look(i)
-	local name = mn.Events[i].Name
-	return name, H.event_status(name)
+	looking_at = nil
+	looking_at = mn.Events[i].Name
+	return looking_at, H.event_status(looking_at)
 end
 
 local function poll_changes()
@@ -1965,20 +1969,36 @@ local function poll_changes()
 	-- never compared at all. What the bound costs: a change is logged up to
 	-- ceil(N / EVENT_POLL_MAX) PASSES after it happened (a pass is one mission second that a
 	-- frame lands in) and carries the time it was seen; a status that flips and flips back
-	-- between two looks, or changes in the last passes before the mission ends, is not logged.
-	-- Status is asked by NAME: of events sharing a name the engine answers for the first.
+	-- between two looks, or changes in the last passes before the mission ends, is not logged;
+	-- nor is the status an event already has at the first look (retail SM1-01 has two events
+	-- already decided by then). Status is asked by NAME, and the engine's lookup
+	-- ignores case: of events sharing a name it answers for the first, so the statuses are
+	-- kept by the lowercased name (kept by the name as written, "Wave" and "wave" logged the
+	-- one change twice). The first pass costs a lookup and up to two sexp evaluations per
+	-- event, each a scan of the event list: measured on FSO 26.3, 0.03 s for 1,000 events and
+	-- 0.8 s for 5,000 (1.6 s in a debug build), once per run.
 	local total = #mn.Events
-	local span = P.baselined and math.min(total, H.EVENT_POLL_MAX) or total
-	local i = P.event_at
+	local first = not P.baselined
+	local span = first and total or math.min(total, H.EVENT_POLL_MAX)
+	local i, unread, why = P.event_at, 0, nil
 	for _ = 1, span do
 		i = i % total + 1
 		local ok, name, st = pcall(event_look, i)
 		if ok then
-			if P.events[name] ~= nil and P.events[name] ~= st then
-				H.log_event("event", { name = name, status = st, was = P.events[name] })
+			local key = string.lower(name)
+			if P.events[key] ~= nil and P.events[key] ~= st then
+				H.log_event("event", { name = name, status = st, was = P.events[key] })
 			end
-			P.events[name] = st
+			P.events[key] = st
+		elseif first then
+			unread = unread + 1
+			why = why or (string.format("%q", tostring(looking_at)) .. ": " .. (H.decode_error(name)))
 		end
+	end
+	-- Said once per run, where the heartbeat and bridge_info show it: an event that cannot be
+	-- read is not watched, and without this nothing would say so.
+	if unread > 0 then
+		H.note_error(unread .. " mission event(s) cannot be watched; the first: " .. tostring(why))
 	end
 	P.event_at, P.baselined = i, true
 end

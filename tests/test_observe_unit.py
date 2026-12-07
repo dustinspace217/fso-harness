@@ -355,6 +355,7 @@ def test_first_divergence_names_the_second_and_the_ships():
     r = observe.first_divergence(a, b)
     assert r["diverged"] is True and r["same_until"] == {"epoch": 0, "second": 1}
     assert r["first"]["second"] == 2 and r["first"]["ships_differ"] == ["B"]
+    assert r["first"]["goals_or_mission_differ"] is False      # a ship differs: say so
     assert r["checkpoints"] == {"a": 3, "b": 3, "common": 3}
     assert observe.first_divergence(a, a)["diverged"] is False
     assert observe.first_divergence(a, [])["diverged"] is None      # nothing to compare
@@ -384,6 +385,12 @@ def test_a_second_only_one_run_recorded_ends_same_until_and_is_named():
     r = observe.first_divergence([*a, _cp(4, "w", {}), _cp(5, "v", {})],
                                  [_cp(1, "x", {}), _cp(3, "z", {}), _cp(5, "v", {})])
     assert r["first_unpaired"]["second"] == 2 and r["same_until"]["second"] == 1
+    # a second before the first common one AND a hole after it: the hole is the one named,
+    # because it is where "the same until" stops
+    r = observe.first_divergence([_cp(0, "s", {}), *a, _cp(4, "w", {})],
+                                 [_cp(1, "x", {}), _cp(2, "y", {}), _cp(4, "w", {})])
+    assert r["same_until"] == {"epoch": 0, "second": 2}
+    assert r["first_unpaired"] == {"epoch": 0, "second": 3, "only_in": "a"}
 
 
 def test_seconds_only_one_run_has_outside_the_compared_stretch_do_not_shorten_it():

@@ -1662,14 +1662,19 @@ test("event_changes_are_polled_only_when_asked", function(W)
 	eq(#e, 1, "one event changed"); eq(e[1].name, "Arrival", "name"); eq(e[1].status, "true", "status")
 end)
 
--- The names of the events whose status a slice of the stand-in's sexp log asked for.
+-- How many events a slice of the stand-in's sexp log asked about, and the most times any one
+-- of them was asked whether it is true (once per look).
 local function events_asked(W, from)
-	local seen, n = {}, 0
+	local asked, n, most = {}, 0, 0
 	for k = from + 1, #W.sexps do
 		local name = string.match(W.sexps[k], "!(E%d+)!")     -- a name is quoted with ! in a sexp
-		if name and not seen[name] then seen[name] = true; n = n + 1 end
+		if name and string.find(W.sexps[k], "is-event-true", 1, true) then
+			if not asked[name] then asked[name] = 0; n = n + 1 end
+			asked[name] = asked[name] + 1
+			most = math.max(most, asked[name])
+		end
 	end
-	return n
+	return n, most
 end
 
 -- A mission of `count` events E1..En; `on` holds the names that read true.
@@ -1699,7 +1704,8 @@ test("every_event_of_a_long_mission_is_watched_a_bounded_number_a_second", funct
 		local before = #W.sexps
 		frames(H, 1)
 		truthy(#W.sexps - before <= 2 * H.EVENT_POLL_MAX, "at most EVENT_POLL_MAX events a pass")
-		eq(events_asked(W, before), H.EVENT_POLL_MAX, "and no event twice in one")
+		local asked, most = events_asked(W, before)
+		eq(asked, H.EVENT_POLL_MAX, "EVENT_POLL_MAX different events"); eq(most, 1, "each once")
 	end
 	local e = H.read_events(0, 100, { "event" }).events
 	local got = {}
@@ -1765,6 +1771,43 @@ test("events_sharing_a_name_log_one_change_not_one_each", function(W)
 	W.mission_time = 12; frames(H, 1)
 	W.mission_time = 13; frames(H, 1)
 	eq(#H.read_events(0, 100, { "event" }).events, 1, "one record, and no flapping after it")
+end)
+
+test("events_whose_names_differ_only_in_case_log_one_change", function(W)
+	-- the engine's lookup ignores case, so both names read the first event's status
+	W.events = { stubs.handle({ Name = "Wave" }), stubs.handle({ Name = "wave" }) }
+	local flipped = false
+	W.sexp_fn = function(text)
+		return flipped and string.find(text, "is-event-true", 1, true) ~= nil
+	end
+	local H = boot(W, { poll_events = true })
+	W.mission_time = 11; frames(H, 1)
+	flipped = true
+	W.mission_time = 12; frames(H, 1)
+	eq(#H.read_events(0, 100, { "event" }).events, 1, "one record for the one change")
+end)
+
+test("an_event_that_cannot_be_read_is_reported_once_a_run", function(W)
+	-- "Retrieval" holds the letters e-v-a-l: without allow_eval its sexp is refused every look
+	W.events = { stubs.handle({ Name = "Retrieval" }), stubs.handle({ Name = "Fine" }) }
+	local on = false
+	W.sexp_fn = function(text)
+		return on and string.find(text, "is-event-true", 1, true) ~= nil
+	end
+	local H = boot(W, { poll_events = true })
+	W.mission_time = 11; frames(H, 1)
+	eq(H.errors, 1, "the first pass says so")
+	truthy(string.find(H.last_error, "1 mission event(s) cannot be watched", 1, true), H.last_error)
+	truthy(string.find(H.last_error, '"Retrieval": this sexp runs Lua', 1, true),
+		"with the event and the reason: " .. H.last_error)
+	on = true
+	W.mission_time = 12; frames(H, 1)
+	W.mission_time = 13; frames(H, 1)
+	eq(H.errors, 1, "and later passes do not repeat it")
+	local e = H.read_events(0, 100, { "event" }).events
+	eq(#e, 1, "the readable event is still watched"); eq(e[1].name, "Fine", "which")
+	W.mission_time = 1; frames(H, 1)                 -- a restart is a new run
+	eq(H.errors, 2, "a new run says it again")
 end)
 
 test("the_event_log_is_copied_to_disk_in_chunks", function(W)

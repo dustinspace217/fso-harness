@@ -630,8 +630,9 @@ def trace_status(id: str) -> str:
 def diverge(a: str, b: str) -> str:
     """Compare two sessions' per-second state traces (running or stopped): the first mission
     second at which they differ and which ships differ. same_until: the last second of an
-    unbroken matching stretch; first_unpaired: the earliest second only one run recorded (often
-    the longer run's tail). Same seed needed to expect a match."""
+    unbroken matching stretch; first_unpaired: the second only one run recorded that ended it,
+    else the earliest such second (often the longer run's tail). Same seed needed to expect a
+    match."""
     return _ctl("diverge", *_pos(a, b), timeout=120)
 
 

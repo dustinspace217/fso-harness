@@ -63,7 +63,7 @@ from it), #7895 (afterburner cooldowns on the mission clock), #7896 (no focus pa
 
 - [ ] **A hook for event status changes** (e.g. `On Event Status Changed`, with the event's name
   and its old and new status). The harness tests events with two sexp evaluations per event per
-  second (100 events a look, going round, so a change can be seen late); a hook would be exact and cost nothing between changes. Goals
+  second (all on a run's first look, then 100 a look, going round, so a change can be seen late); a hook would be exact and cost nothing between changes. Goals
   already have one (`On Mission Goal Status Changed`, `scripting/global_hooks.cpp`, with the
   goal's name, type and new state); the harness can subscribe to it on builds that have it.
 - [ ] **Feature-detect hooks without a fatal error.** `engine.addHook` with a name the build
