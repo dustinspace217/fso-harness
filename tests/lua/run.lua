@@ -2561,6 +2561,11 @@ test("a_damage_condition_without_the_damage_hook_is_refused_by_the_bridge", func
 	local w = call(W, H, 2, "wait", { kind = "damage", value = {} })
 	truthy(not w.ok, "the bridge wait too"); has(w.error, "On Ship Damage", "and says why (FR10-7)")
 	eq(r.kind, "refused", "advance: a refusal"); eq(w.kind, "refused", "wait: a refusal")
+	-- `check` is what a polling wait falls back to: it answered "not met" for ever (issue #20)
+	local c = call(W, H, 3, "check", { kind = "damage", value = { since = 0 } })
+	truthy(not c.ok, "check too"); eq(c.kind, "refused", "check: a refusal")
+	has(c.error, "On Ship Damage", "with the same reason")
+	eq(H.advancing, nil, "and nothing was started for the refused advance")
 end)
 
 -- H.INTERRUPT_HOOKS is the only copy of which hook feeds which interrupt. Each row is checked by
