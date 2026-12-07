@@ -88,8 +88,20 @@ def test_autopilot_flies_the_ship_and_hands_it_back(mission):
     time.sleep(6)
     assert (_pitch(mission), _heading(mission)) != before
     assert game.autopilot(mission, False) == {"on": False, "applied": True}
-    time.sleep(1)
+    # The ship is still coming to rest when it is handed back. Probed on 2026-12-06 (six
+    # hand-backs, read every half second): it stopped changing within 0.5 s four times, after
+    # 1.1 s once and after 1.6 s once, then held for the 8 s watched. Reading it after a fixed
+    # 1 s made this test fail on the degree it still had to turn (issue #19). So: wait for two
+    # readings a second apart to agree, then it must stay there.
     held = (_pitch(mission), _heading(mission))
+    for _ in range(8):   # bounded: a ship that never comes to rest fails below
+        time.sleep(1)
+        now = (_pitch(mission), _heading(mission))
+        if now == held:
+            break
+        held = now
+    else:
+        pytest.fail(f"still turning 8 s after the hand-back (last reading {held})")
     time.sleep(3)
     assert (_pitch(mission), _heading(mission)) == held
 
