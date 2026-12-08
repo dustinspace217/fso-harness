@@ -38,15 +38,14 @@ if ($missing) {
 	Exit-WithMessage "not registered: set $($missing -join ' and ') first (the registration stores them)" 2
 }
 
-# One "-e NAME=value" pair per variable that is set. The last six are optional.
+# One "-e NAME=value" pair per variable that is set. The last five are optional.
 # FSO_HARNESS_RUNTIME is among them because `launch` refuses a run folder whose path has a
 # letter outside ASCII and tells the user to set it: set in a shell only, it would never
 # reach a server that Claude Code starts. FSO_HARNESS_NO_UPDATE_CHECK (the update check's off
-# switch) and FSO_HARNESS_MOD_PATHS (extra mod folders outside FS2PATH, e.g. a Knossos
-# library's bin folder) are there for the same reason.
+# switch) is there for the same reason.
 $stored = @()
 foreach ($name in 'FS2PATH', 'FSO_BIN', 'FSO_BIN_DEBUG', 'QTFRED_BIN', 'FSO_HARNESS_MAX_SESSIONS',
-		'FSO_HARNESS_RUNTIME', 'FSO_HARNESS_NO_UPDATE_CHECK', 'FSO_HARNESS_MOD_PATHS') {
+		'FSO_HARNESS_RUNTIME', 'FSO_HARNESS_NO_UPDATE_CHECK') {
 	$value = [Environment]::GetEnvironmentVariable($name)
 	if ($value) {
 		$stored += @('-e', "$name=$value")

@@ -565,7 +565,7 @@ def test_a_working_folder_outside_the_runtime_root_is_refused(tmp_runtime, fs2, 
 
 
 @pytest.mark.parametrize("mod", ["../evil", "/abs/mod", "a/../b", "a/", "..", ".", ""])
-def test_mod_names_must_be_plain_folder_names(tmp_runtime, fs2, mod):
+def test_mod_names_must_be_folder_paths_inside_fs2path(tmp_runtime, fs2, mod):
     e = _raises(EXIT_USAGE, launcher._validate,
                 LaunchRequest(binary="/bin/true", mods=["MVPS-4.7.3", mod]))
     assert repr(mod) in e.message

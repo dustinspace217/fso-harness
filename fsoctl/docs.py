@@ -24,7 +24,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import launcher, modpaths, paths, platform, shadowdir
+from . import launcher, paths, platform, shadowdir
 from .cli import register
 from .errors import EXIT_ENGINE, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
@@ -66,11 +66,8 @@ def _mod_fingerprint(fs2: Path, mods: list[str]) -> list[tuple[str, int, int]]:
     """
     out: list[tuple[str, int, int]] = []
     seen = 0
-    roots = modpaths.extra_roots()
     for mod in mods:
-        # A mod in an extra mod folder is fingerprinted where the launch will load it from;
-        # its files are keyed by their full path, since they are not inside FS2PATH.
-        root = modpaths.locate(str(fs2), roots, mod)
+        root = fs2 / mod
         top = root.iterdir() if root.is_dir() else iter(())
         walk = itertools.chain((root / "data" / "tables").rglob("*"),
                                (root / "data" / "scripts").rglob("*"),
@@ -82,8 +79,7 @@ def _mod_fingerprint(fs2: Path, mods: list[str]) -> list[tuple[str, int, int]]:
                                    "entries in the mods", "pass fewer mods to api_docs")
             if p.is_file():
                 st = p.stat()
-                key = str(p.relative_to(fs2)) if p.is_relative_to(fs2) else str(p)
-                out.append((key, st.st_size, st.st_mtime_ns))
+                out.append((str(p.relative_to(fs2)), st.st_size, st.st_mtime_ns))
     return sorted(out)
 
 

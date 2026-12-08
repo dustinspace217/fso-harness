@@ -278,11 +278,11 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
     (chosen at match_create).
 
     pilot: "chooser" | "existing:NAME" (needs pilot_source: a folder holding that pilot's files)
-    | "create:NAME". mods: comma-separated mod folders in FS2PATH or in a FSO_HARNESS_MOD_PATHS
-    folder; a subfolder with / (e.g. "trollferno-1.0.0/trollferno"). Startup stages can each be
-    skipped: skip_movies, dismiss_popups, skip_command_briefing, skip_briefing (with mission =
-    straight into gameplay). allow_eval enables lua/post_event. interactive drops -noninteractive
-    (an engine Error() then waits on a dialog instead of ending the session). runtime is the hard
+    | "create:NAME". mods: comma-separated mod folders in FS2PATH; a package subfolder with /
+    (e.g. "trollferno-1.0.0/trollferno"). Startup stages can each be skipped: skip_movies,
+    dismiss_popups, skip_command_briefing, skip_briefing (with mission = straight into
+    gameplay). allow_eval enables lua/post_event. interactive drops -noninteractive (an
+    engine Error() then waits on a dialog instead of ending the session). runtime is the hard
     limit in seconds after which the session is killed (default 30 min). sound=true plays the
     game's audio into its own null sink (never the speakers; the result's sound.sink names it,
     record <sink>.monitor); default -nosound. display (Linux): "weston" draws on the GPU,

@@ -76,11 +76,6 @@ class Session:
     visible: bool = False
     # Working folder: a shadow folder for runs that write output files; None means fs2path.
     cwd: str | None = None
-    # The extra mod folders ($FSO_HARNESS_MOD_PATHS, modpaths.extra_roots) in force at launch,
-    # stored so the runner, the sandbox and later verbs find a mod where the launch found it
-    # whatever the environment of the process reading the record. Empty in records written
-    # before the field existed, which is the FS2PATH-only behaviour they ran with.
-    mod_paths: list[str] = field(default_factory=list)
     # How the run ended: "stop" | "runtime_limit" | "disk_limit" | "oom" | "signal" | "exit",
     # written by the runner (QA SL-7), so a scope killed by its own limits is not left
     # "running"; on Windows also "runner_error" (the runner failed and ended its engine) and,

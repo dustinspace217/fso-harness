@@ -802,7 +802,7 @@ def test_the_runner_never_loads_code_from_the_folder_fsoctl_was_typed_in(tmp_pat
                                  # one is not (any folder of the path is checked).
                                  "a/../b", "a//b", "a/", "a/..\\b", "a/C:x", "a/. ",
                                  ".. ", "...", ". ", " ", "ok,.. "])
-def test_a_mod_name_that_is_not_a_plain_folder_name_is_refused_on_every_system(mod):
+def test_a_mod_name_that_is_not_a_folder_path_inside_fs2path_is_refused_on_every_system(mod):
     # -mod names are joined to the game folder and to the session's prefs folder as they
     # are. On Windows a backslash is a separator and "C:" a drive, so "..\\x" left both
     # folders while the check, which knew "/" only, let it pass. No FSO mod folder needs
@@ -810,7 +810,7 @@ def test_a_mod_name_that_is_not_a_plain_folder_name_is_refused_on_every_system(m
     with pytest.raises(HarnessError) as e:
         launcher._check_folders(LaunchRequest(binary="x", mods=[mod]))
     assert e.value.code == EXIT_USAGE
-    assert "is not a folder path inside a mod folder" in e.value.message
+    assert "is not a folder path inside FS2PATH" in e.value.message
 
 
 def test_ordinary_mod_names_pass():
