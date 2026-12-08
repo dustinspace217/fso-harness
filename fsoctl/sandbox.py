@@ -218,9 +218,12 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
         try:
             target = (root / name).resolve()
             top_real = (root / top).resolve()
+            is_dir = target.is_dir()
         except (OSError, RuntimeError):
-            # RuntimeError: Python 3.12 raises it for a link loop (probed 2026-12-08, 3.12.13;
-            # 3.15 returns the path unresolved). Uncaught it ended the runner with a traceback.
+            # RuntimeError: Python 3.12 raises it for a link loop (probed 2026-12-08, 3.12.13).
+            # 3.15 returns a loop's path unresolved instead, and is_dir() is then False, so the
+            # loop is not bound (the engine cannot open it either). OSError: e.g. is_dir() on an
+            # unreadable folder (QA WP-3). Uncaught, either ended the runner with a traceback.
             raise HarnessError(EXIT_LAUNCH, f"mod {name!r} cannot be resolved (a link loop?)",
                                "fix or remove the link") from None
         if rest and target != top_real / rest and not target.is_relative_to(root):
@@ -228,7 +231,7 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
                                f"{top!r}, which the sandbox does not follow",
                                "link the folder it points to into FS2PATH at the top level, "
                                "and name that")
-        if target.is_dir() and not target.is_relative_to(root):
+        if is_dir and not target.is_relative_to(root):
             out.add(str(target))
     return sorted(out)
 
