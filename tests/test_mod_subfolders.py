@@ -70,6 +70,14 @@ def test_validate_finds_a_subfolder_mod_and_reports_a_missing_one(fs2, monkeypat
     with pytest.raises(HarnessError) as e:
         validate._check_mods(["trollferno-1.0.0/nope"])
     assert e.value.code == EXIT_USAGE and "trollferno-1.0.0/nope" in e.value.message
+    assert e.value.hint == ("check the spelling; --mods takes folder names inside FS2PATH, a "
+                            "package subfolder written with / (e.g. "
+                            "trollferno-1.0.0/trollferno)")
+    # Mutation run 3: a bad name in the SECOND list entry is still checked (entries are joined
+    # with "," and split again, as the engine reads -mod).
+    with pytest.raises(HarnessError) as e:
+        validate._check_mods(["MVPS-4.7.3", "../FS2"])
+    assert e.value.message == "mod name '../FS2' is not a folder path inside FS2PATH"
 
 
 def test_find_mission_searches_a_subfolder(fs2):
@@ -100,9 +108,12 @@ def test_the_fingerprint_splits_a_comma_entry_like_the_engine(fs2):
     (fs2 / "MVPS-4.7.3" / "data" / "tables").mkdir()
     (fs2 / "MVPS-4.7.3" / "data" / "tables" / "m.tbl").write_text("m", encoding="utf-8")
     (fs2 / PKG / "data" / "tables" / "x.tbl").write_text("x", encoding="utf-8")
+    want = sorted([str(Path("MVPS-4.7.3/data/tables/m.tbl")),
+                   str(Path(PKG) / "data" / "tables" / "x.tbl")])
     got = [k for k, _, _ in docs._mod_fingerprint(fs2, [f"MVPS-4.7.3,,{PKG}"])]
-    assert got == sorted([str(Path("MVPS-4.7.3/data/tables/m.tbl")),
-                          str(Path(PKG) / "data" / "tables" / "x.tbl")])
+    assert got == want
+    # The same two mods as two list entries (mutation run 3: the join must use ",").
+    assert [k for k, _, _ in docs._mod_fingerprint(fs2, ["MVPS-4.7.3", PKG])] == want
 
 
 @pytest.mark.linux
@@ -187,6 +198,7 @@ def test_a_link_loop_is_refused_not_a_traceback(fs2, monkeypatch):
         sandbox.mod_targets(str(fs2), ["MVPS-4.7.3/loop"])
     assert e.value.code == EXIT_LAUNCH
     assert e.value.message == "mod 'MVPS-4.7.3/loop' cannot be resolved (a link loop?)"
+    assert e.value.hint == "fix or remove the link"
 
 
 @pytest.mark.linux
