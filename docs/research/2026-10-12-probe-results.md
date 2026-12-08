@@ -588,3 +588,36 @@ Source references are to the 26.2.0 tree.
 - An engine build in a Knossos library (`bin/<id>-<version>/`, mod.json `"type": "engine"`)
   holds executables and no `data/`: it is a binary (FSO_BIN), not a mod.
 - Not measured on Windows; the separator conversion above is from source.
+
+## 26. Windows legacy config mode ignores FSO_PREFERENCES_PATH (2026-12-08, from source)
+
+Reported from a contributor's Windows machine (FSO 26.3.0 nightlies 20261206/20261207, game
+folder `C:\FreeSpace\FS2`). Six launches, hidden and `--visible`, with mods and with none:
+none became ready. The run folder's `engine.log` and `runner.log` were empty, and the session's
+prefs held only what the harness wrote. The same engine started by hand worked. Source
+references are to FSO master 83868f2 (2026-12-07).
+
+- **The engine picks legacy mode from the registry and the prefs folder.**
+  `os_is_legacy_mode` (`code/osapi/osapi.cpp`): the old config is a `Software\Volition\FreeSpace2`
+  key (`key_mod_time`, `code/osapi/osregistry.cpp`: HKLM in the 64-bit view, or the user's
+  `VirtualStore\MACHINE\SOFTWARE\WOW6432Node\...` copy; any open error other than "not found"
+  counts as the key being there). The new config is `<prefs>\fs2_open.ini`. Old only means
+  legacy. Both present means the newer one wins, compared in whole seconds with ties going to
+  the new one. Neither present means not legacy.
+- **Legacy mode on Windows uses the working folder for everything.** `os_get_config_path`
+  returns `.\<subpath>`, `cf_build_root_list` adds no user root, and `profile_read` reads no
+  config file. A bridge's `cf.openFile(..., "data/cache")` then resolves to
+  `<FS2PATH>\fso_harness_bridge\data\cache`. It never saw the session's `switches.txt`, and its
+  heartbeat went where the launch never looks.
+- **The legacy-mode notice is lost when the engine is killed.** The engine prints "FSO is
+  running in legacy config mode..." to stdout. Redirected to a file, stdout is buffered, and the
+  runner's kill discards the buffer. A release build writes no `fs2_open.log` either. Nothing
+  in the run folder said why.
+- **Why the VM never showed it (section 23):** retail data was copied into the VM, so there was
+  no installer and no Volition key. Linux sessions are not affected: the legacy location there
+  is `~/.fs2_open`, and each session has its own HOME.
+- **Fix:** Windows sessions get an empty `prefs\fs2_open.ini` just before the engine starts
+  (`launcher._keep_out_of_legacy_mode`). An empty file is ASCII with no sections
+  (`guess_encoding`, `profile_read`). Remaining hole: a legacy-mode engine that writes the key
+  after the file is made, within the same launch, wins again. Not yet run on the contributor's
+  machine.

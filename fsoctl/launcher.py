@@ -1255,6 +1255,26 @@ def _write_engine_settings(sess: session.Session) -> None:
     data.mkdir(exist_ok=True)
     (data / f"{paths.BRIDGE_MOD}_settings.ini").write_text("[Game]\nUnfocusedPause=false\n",
                                                          encoding="utf-8")
+    _keep_out_of_legacy_mode(sess)
+
+
+def _keep_out_of_legacy_mode(sess: session.Session) -> None:
+    """Create an empty fs2_open.ini in the session's prefs folder (Windows sessions), so the
+    engine keeps its files there and not in the game folder.
+
+    WHY (a contributor's Windows machine, 2026-12-08: six launches, none ready; probe-results
+    section 26): on Windows the engine runs in "legacy config mode" when a
+    Software\\Volition\\FreeSpace2 registry key exists (a retail or GOG install, an old
+    launcher, any earlier FSO run in legacy mode) and <prefs>\\fs2_open.ini does not
+    (os_is_legacy_mode, osapi.cpp). In that mode it ignores FSO_PREFERENCES_PATH and uses the
+    working folder for everything (os_get_config_path, cf_build_root_list): the bridge never
+    read switches.txt and wrote its heartbeat to FS2PATH\\fso_harness_bridge\\data\\cache,
+    where the launch never looks. With both present, the newer one wins; this file is made
+    just before the engine starts, so it is newer than the key unless another legacy-mode
+    engine writes to the key in between. Empty: the engine reads it as its settings, and an
+    empty file is no settings (profile_read). Not on Linux: there the legacy location is
+    ~/.fs2_open, and the session's own HOME (envsetup) has none."""
+    (session.prefs_dir(sess) / "fs2_open.ini").touch()
 
 
 def _wait_window(sid: str, timeout: float) -> None:
