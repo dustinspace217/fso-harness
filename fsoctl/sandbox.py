@@ -219,13 +219,16 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
             target = (root / name).resolve()
             top_real = (root / top).resolve()
             is_dir = target.is_dir()
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as e:
             # RuntimeError: Python 3.12 raises it for a link loop (probed 2026-12-08, 3.12.13).
             # 3.15 returns a loop's path unresolved instead, and is_dir() is then False, so the
-            # loop is not bound (the engine cannot open it either). OSError: e.g. is_dir() on an
-            # unreadable folder (QA WP-3). Uncaught, either ended the runner with a traceback.
-            raise HarnessError(EXIT_LAUNCH, f"mod {name!r} cannot be resolved (a link loop?)",
-                               "fix or remove the link") from None
+            # loop is not bound (the engine cannot open it either). OSError: e.g. is_dir() when
+            # a folder on the path has no search permission, which Python 3.12 raises (QA WP-3,
+            # FR2-2). Uncaught, either ended the runner with a traceback. The cause goes into
+            # the message, since a permission error has no link to fix (QA FR2-1).
+            raise HarnessError(EXIT_LAUNCH, f"mod {name!r} cannot be resolved: {e}",
+                               "fix or remove the link, or check the folder's permissions") \
+                from None
         if rest and target != top_real / rest and not target.is_relative_to(root):
             raise HarnessError(EXIT_LAUNCH, f"mod {name!r} goes through a link inside "
                                f"{top!r}, which the sandbox does not follow",

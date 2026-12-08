@@ -197,8 +197,27 @@ def test_a_link_loop_is_refused_not_a_traceback(fs2, monkeypatch):
     with pytest.raises(HarnessError) as e:
         sandbox.mod_targets(str(fs2), ["MVPS-4.7.3/loop"])
     assert e.value.code == EXIT_LAUNCH
-    assert e.value.message == "mod 'MVPS-4.7.3/loop' cannot be resolved (a link loop?)"
-    assert e.value.hint == "fix or remove the link"
+    assert e.value.message == ("mod 'MVPS-4.7.3/loop' cannot be resolved: Symlink loop from "
+                               f"'{fs2.resolve() / 'MVPS-4.7.3' / 'loop'}'")
+    assert e.value.hint == "fix or remove the link, or check the folder's permissions"
+
+
+@pytest.mark.linux
+def test_a_folder_that_cannot_be_statted_is_refused_not_a_traceback(fs2, monkeypatch):
+    # QA WP-3 / FR2-4: on Python 3.12 is_dir() raises PermissionError when a folder on the path
+    # has no search permission; it ran outside the guarded block and ended the runner.
+    real = Path.is_dir
+
+    def denied(self, *a, **k):
+        if self.name == "locked":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "is_dir", denied)
+    with pytest.raises(HarnessError) as e:
+        sandbox.mod_targets(str(fs2), ["MVPS-4.7.3/locked"])
+    assert e.value.code == EXIT_LAUNCH
+    assert e.value.message.startswith("mod 'MVPS-4.7.3/locked' cannot be resolved: ")
+    assert "Permission denied" in e.value.message
 
 
 @pytest.mark.linux

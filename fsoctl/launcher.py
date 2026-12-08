@@ -907,8 +907,9 @@ def _check_sandbox(req: LaunchRequest) -> None:
                            f"{floor}-byte floor", "free disk space, or point "
                            "FSO_HARNESS_SANDBOX_ROOT at a disk with room")
     if req.mods:
-        # A mod name the sandbox cannot bind (a link inside a package, a link loop) is refused
-        # here, with its hint, before any scope starts; the runner's call is the backstop (FR-3).
+        # A mod name the sandbox cannot bind (a link inside a package that leads out of FS2PATH;
+        # on Python 3.12 also a link loop or a folder it cannot stat) is refused here, with its
+        # hint, before any scope starts; the runner's call is the backstop (QA FR-3, FR2-3).
         # The returned bind list is the runner's business, so it is dropped here (QA WP-5).
         _ = sandbox.mod_targets(str(paths.fs2path()), req.mods)
     _warn_shared_sandbox_disk()
