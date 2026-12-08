@@ -281,10 +281,24 @@ def test_a_windows_session_is_told_not_to_pause_when_its_window_is_not_in_front(
     assert "-no_unfocused_pause" in launcher.build_argv(session.load(sess.id))   # older engines
 
 
+def test_a_windows_session_has_a_new_style_config_so_the_engine_uses_its_prefs_folder(
+        tmp_runtime, windows, groups):
+    # Seen on a contributor's machine (2026-12-08): with a Volition\FreeSpace2 registry key and
+    # no fs2_open.ini under FSO_PREFERENCES_PATH, the engine ran in legacy config mode, kept its
+    # files in the game folder, and the bridge's heartbeat never reached the session's channel.
+    # The file must exist (os_is_legacy_mode compares its time with the key's), and stay
+    # empty: anything in it is read as the engine's settings.
+    sess, _ = launcher._start(LaunchRequest(binary=sys.executable))
+    config = session.prefs_dir(sess) / "fs2_open.ini"
+    assert config.is_file() and config.read_bytes() == b""
+
+
 @pytest.mark.linux
 def test_linux_sessions_get_no_settings_file_written_for_them(tmp_runtime, groups):
     sess, _ = launcher._start(LaunchRequest(binary=sys.executable))
     assert not (session.prefs_dir(sess) / "data").exists()
+    # A private HOME already keeps the legacy ~/.fs2_open out of sight (envsetup).
+    assert not (session.prefs_dir(sess) / "fs2_open.ini").exists()
 
 
 # ---- gaps a mutation run found (QA Plan B, MU-7, MU-8): each test names what it pins ----
