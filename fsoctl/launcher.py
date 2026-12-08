@@ -703,8 +703,9 @@ def _check_extra_args(req: LaunchRequest) -> None:
 
 def _check_folders(req: LaunchRequest) -> None:
     """Refuse (EXIT_USAGE) a working folder outside the runtime root, and mod names that are not
-    plain folder names (QA SA2-2): -mod names resolve under FS2PATH, so "../x" or "/x" would point
-    the engine elsewhere, and a working folder elsewhere receives the engine's output files."""
+    folder paths inside FS2PATH (QA SA2-2; paths.check_mod_part): -mod names resolve under
+    FS2PATH, so "../x" or "/x" would point the engine elsewhere, and a working folder elsewhere
+    receives the engine's output files."""
     if req.cwd is not None and not _inside(req.cwd, paths.runtime_root()):
         raise HarnessError(EXIT_USAGE, f"working folder {req.cwd} is outside the harness's "
                            "runtime folder", "leave cwd unset; verbs that need a working "
@@ -720,10 +721,10 @@ def _check_folders(req: LaunchRequest) -> None:
         # leave "..". (One check in the VM, 2026-11-17: Python's listing of
         # "C:/Windows/.. " was "path not found", so that form did not reach the parent.
         # The engine builds its paths itself and was not tried; the refusal costs nothing.)
+        # Since 2026-12-08 these rules hold per "/"-separated folder, so a Nebula package's
+        # subfolder ("trollferno-1.0.0/trollferno") can be named.
         for part in mod.split(","):
-            if not part.rstrip(". ") or any(c in part for c in "/\\:\0"):
-                raise HarnessError(EXIT_USAGE, f"mod name {mod!r} is not a plain folder name",
-                                   "name mod folders inside FS2PATH, e.g. MVPS-4.7.3")
+            paths.check_mod_part(part)
 
 
 def _check_role(req: LaunchRequest) -> None:
@@ -905,6 +906,12 @@ def _check_sandbox(req: LaunchRequest) -> None:
         raise HarnessError(EXIT_REFUSED, f"the sandbox disk has {free} bytes free, under the "
                            f"{floor}-byte floor", "free disk space, or point "
                            "FSO_HARNESS_SANDBOX_ROOT at a disk with room")
+    if req.mods:
+        # A mod name the sandbox cannot bind (a link inside a package that leads out of FS2PATH;
+        # on Python 3.12 also a link loop or a folder it cannot stat) is refused here, with its
+        # hint, before any scope starts; the runner's call is the backstop (QA FR-3, FR2-3).
+        # The returned bind list is the runner's business, so it is dropped here (QA WP-5).
+        _ = sandbox.mod_targets(str(paths.fs2path()), req.mods)
     _warn_shared_sandbox_disk()
 
 

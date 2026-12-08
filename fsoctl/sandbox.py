@@ -60,7 +60,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import session
+from . import paths, session
 from .errors import EXIT_LAUNCH, HarnessError
 from .platform import safefs
 
@@ -195,15 +195,46 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
 
     A mod folder in FS2PATH may be a symlink into another library; binding FS2PATH alone would
     leave that link dangling inside the sandbox. Each list entry may itself hold several
-    comma-separated names, since the engine splits -mod on commas.
+    comma-separated names, since the engine splits -mod on commas. A name may be a subfolder
+    ("trollferno-1.0.0/trollferno"), bound by its real folder like a plain name; a name the
+    launcher refuses (paths.check_mod_part: "..", a leading "/", "\\", ":") is never bound.
+    Only the TOP folder of a name may be a link (QA SA-1, 2026-12-08): a link below it, as a
+    mod archive could plant (pkg/x -> /), would have the sandbox bind whatever it points at,
+    where before subfolders only a top-level FS2PATH entry, which the user places, was followed.
+    Such a name is refused (EXIT_LAUNCH), not skipped: skipped, the engine would run without the
+    mod and say nothing (cross-family XFA-1). The launch calls this before any scope starts
+    (launcher._check_sandbox), the runner again when it builds the bwrap command. A link below
+    the top folder that stays inside FS2PATH is allowed: FS2PATH is bound whole, so it reaches
+    nothing new (QA FR-2). Hints never suggest another network (QA CR-2).
     """
     root = Path(fs2path).resolve()
     out = set()
     for name in ",".join(mods).split(","):
-        if name in ("", ".", "..") or "/" in name:
+        try:
+            paths.check_mod_part(name)
+        except HarnessError:
             continue                  # never a mod folder; the launcher refuses these anyway
-        target = (root / name).resolve()
-        if target.is_dir() and not target.is_relative_to(root):
+        top, _, rest = name.partition("/")
+        try:
+            target = (root / name).resolve()
+            top_real = (root / top).resolve()
+            is_dir = target.is_dir()
+        except (OSError, RuntimeError) as e:
+            # RuntimeError: Python 3.12 raises it for a link loop (probed 2026-12-08, 3.12.13).
+            # 3.15 returns a loop's path unresolved instead, and is_dir() is then False, so the
+            # loop is not bound (the engine cannot open it either). OSError: e.g. is_dir() when
+            # a folder on the path has no search permission, which Python 3.12 raises (QA WP-3,
+            # FR2-2). Uncaught, either ended the runner with a traceback. The cause goes into
+            # the message, since a permission error has no link to fix (QA FR2-1).
+            raise HarnessError(EXIT_LAUNCH, f"mod {name!r} cannot be resolved: {e}",
+                               "fix or remove the link, or check the folder's permissions") \
+                from None
+        if rest and target != top_real / rest and not target.is_relative_to(root):
+            raise HarnessError(EXIT_LAUNCH, f"mod {name!r} goes through a link inside "
+                               f"{top!r}, which the sandbox does not follow",
+                               "link the folder it points to into FS2PATH at the top level, "
+                               "and name that")
+        if is_dir and not target.is_relative_to(root):
             out.add(str(target))
     return sorted(out)
 

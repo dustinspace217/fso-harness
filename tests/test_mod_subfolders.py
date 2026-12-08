@@ -1,0 +1,278 @@
+"""Mod subfolders: --mods may name a folder inside a mod folder (paths.check_mod_part, 2026-12-08).
+
+Reported by a mod developer on a Knossos library: a Nebula package keeps its data one level
+down (FS2/trollferno-1.0.0/trollferno/data), and the launch refused "trollferno-1.0.0/trollferno"
+as "not a plain folder name". The engine joins its working folder and each -mod part as written
+(cfilesystem.cpp, cf_add_mod_roots), so the harness only had to stop refusing "/". These tests
+pin that (1) a subfolder is accepted and reaches the engine as written, (2) every place that
+turns a mod name into a folder finds it (sandbox binds, validate, api_docs fingerprint, mission
+lookup, qtFRED), and (3) the caller still cannot write its way out of FS2PATH.
+"""
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from fsoctl import docs, fred, launcher, paths, sandbox, session, shadowdir, validate
+from fsoctl.errors import EXIT_LAUNCH, EXIT_USAGE, HarnessError
+from tests.test_vp import write_vp
+
+PKG = "trollferno-1.0.0/trollferno"
+
+
+@pytest.fixture
+def fs2(tmp_path):
+    """A Knossos-shaped FS2PATH with a plain mod and a Nebula package (data one level down)."""
+    root = tmp_path / "FS2"
+    (root / "MVPS-4.7.3" / "data").mkdir(parents=True)
+    (root / PKG / "data" / "missions").mkdir(parents=True)
+    (root / PKG / "data" / "tables").mkdir(parents=True)
+    return root
+
+
+def _sess(fs2: Path, mods: list[str], **kw):
+    base = dict(kind="game", binary="/x/fs2_open", fs2path=str(fs2), mods=mods, mission=None,
+                renderer="opengl", width=1280, height=720, switches={}, allow_eval=False,
+                extra_args=[])
+    base.update(kw)
+    return session.new_session(**base)
+
+
+# ---- 1. accepted, and passed to the engine as written ---------------------------------------
+
+@pytest.mark.parametrize("part", ["MVPS-4.7.3", PKG, "lib/pkg/deeper", "XL Mod", "X",
+                                  "my mod (v2)/Sub.Folder", "a.b/c d"])
+def test_subfolders_and_ordinary_names_are_accepted(part):
+    paths.check_mod_part(part)       # returns, raises nothing
+
+
+def test_a_subfolder_reaches_the_engine_as_written(tmp_runtime, fs2):
+    launcher._check_folders(launcher.LaunchRequest(binary="x", mods=[f"MVPS-4.7.3,{PKG}"]))
+    argv = launcher.build_argv(_sess(fs2, ["MVPS-4.7.3", PKG]))
+    assert argv[argv.index("-mod") + 1] == f"{paths.BRIDGE_MOD},MVPS-4.7.3,{PKG}"
+
+
+# ---- 2. every consumer finds the subfolder ---------------------------------------------------
+
+def test_qtfred_finds_a_mission_in_a_subfolder(tmp_runtime, fs2):
+    mission = fs2 / PKG / "data" / "missions" / "t.fs2"
+    mission.write_text("x", encoding="utf-8")
+    s = _sess(fs2, [PKG], kind="qtfred", binary="/x/qtfred", mission="t.fs2")
+    argv = launcher.build_argv(s)
+    assert argv[argv.index("-mod") + 1] == PKG
+    assert argv[argv.index("-start_mission") + 1] == str(mission)
+
+
+def test_validate_finds_a_subfolder_mod_and_reports_a_missing_one(fs2, monkeypatch):
+    monkeypatch.setenv("FS2PATH", str(fs2))
+    validate._check_mods([PKG, "MVPS-4.7.3"])
+    with pytest.raises(HarnessError) as e:
+        validate._check_mods(["trollferno-1.0.0/nope"])
+    assert e.value.code == EXIT_USAGE and "trollferno-1.0.0/nope" in e.value.message
+    assert e.value.hint == ("check the spelling; --mods takes folder names inside FS2PATH, a "
+                            "package subfolder written with / (e.g. "
+                            "trollferno-1.0.0/trollferno)")
+    # Mutation run 3: a bad name in the SECOND list entry is still checked (entries are joined
+    # with "," and split again, as the engine reads -mod).
+    with pytest.raises(HarnessError) as e:
+        validate._check_mods(["MVPS-4.7.3", "../FS2"])
+    assert e.value.message == "mod name '../FS2' is not a folder path inside FS2PATH"
+
+
+def test_find_mission_searches_a_subfolder(fs2):
+    mission = fs2 / PKG / "data" / "missions" / "t.fs2"
+    mission.write_text("troll", encoding="utf-8")
+    assert fred.find_mission("t.fs2", [PKG], fs2) == (b"troll", str(mission))
+
+
+def test_a_changed_table_in_a_subfolder_changes_the_api_docs_cache_key(fs2, tmp_path,
+                                                                       monkeypatch):
+    monkeypatch.setenv("FS2PATH", str(fs2))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    binary = tmp_path / "fs2_open"                 # cache_dir hashes the binary's bytes
+    binary.write_bytes(b"engine")
+    table = fs2 / PKG / "data" / "tables" / "x.tbl"
+    table.write_text("a", encoding="utf-8")
+    before = docs.cache_dir(str(binary), [PKG])
+    table.write_text("ab", encoding="utf-8")       # a different size: the fingerprint changes
+    assert docs.cache_dir(str(binary), [PKG]) != before
+    assert [k for k, _, _ in docs._mod_fingerprint(fs2, [PKG])] == \
+        [str(Path(PKG) / "data" / "tables" / "x.tbl")]
+
+
+def test_the_fingerprint_splits_a_comma_entry_like_the_engine(fs2):
+    # QA CR-7/AT-10: an entry "A,B" was fingerprinted as one folder named "A,B" (missing), so a
+    # changed table in either mod kept the old cache key. Empty parts are skipped, not read as
+    # FS2PATH itself.
+    (fs2 / "MVPS-4.7.3" / "data" / "tables").mkdir()
+    (fs2 / "MVPS-4.7.3" / "data" / "tables" / "m.tbl").write_text("m", encoding="utf-8")
+    (fs2 / PKG / "data" / "tables" / "x.tbl").write_text("x", encoding="utf-8")
+    want = sorted([str(Path("MVPS-4.7.3/data/tables/m.tbl")),
+                   str(Path(PKG) / "data" / "tables" / "x.tbl")])
+    got = [k for k, _, _ in docs._mod_fingerprint(fs2, [f"MVPS-4.7.3,,{PKG}"])]
+    assert got == want
+    # The same two mods as two list entries (mutation run 3: the join must use ",").
+    assert [k for k, _, _ in docs._mod_fingerprint(fs2, ["MVPS-4.7.3", PKG])] == want
+
+
+@pytest.mark.linux
+@pytest.mark.symlinks
+def test_the_sandbox_binds_a_subfolder_whose_package_is_a_link_out_of_fs2path(fs2, tmp_path):
+    # A package folder in FS2PATH may be a link into another library; the sandbox must bind
+    # the real subfolder, or the engine inside finds nothing there.
+    lib = tmp_path / "library" / "tvwp-1.0.1"
+    (lib / "tvwp_core" / "data").mkdir(parents=True)
+    os.symlink(lib, fs2 / "tvwp-1.0.1")
+    got = sandbox.mod_targets(str(fs2), ["MVPS-4.7.3,tvwp-1.0.1/tvwp_core", PKG])
+    assert got == [str((lib / "tvwp_core").resolve())]
+
+
+@pytest.mark.linux
+@pytest.mark.symlinks
+def test_the_sandbox_never_follows_a_link_below_a_packages_top_folder(fs2, tmp_path):
+    # QA SA-1: a link INSIDE a package (planted by a mod archive, say) must not make the sandbox
+    # bind what it points at; before subfolders only a top-level FS2PATH entry, which the user
+    # places, could be followed. Here pkg/rootlink -> / would have bound the whole disk.
+    # Refused, not skipped (cross-family XFA-1): skipped, the engine would run without the mod.
+    os.symlink("/", fs2 / "MVPS-4.7.3" / "rootlink")
+    (tmp_path / "elsewhere" / "data").mkdir(parents=True)
+    os.symlink(tmp_path / "elsewhere", fs2 / "MVPS-4.7.3" / "out")
+    for name in ("MVPS-4.7.3/rootlink", "MVPS-4.7.3/out"):
+        with pytest.raises(HarnessError) as e:
+            sandbox.mod_targets(str(fs2), [name])
+        assert e.value.code == EXIT_LAUNCH
+        assert e.value.message == (f"mod {name!r} goes through a link inside 'MVPS-4.7.3', "
+                                   "which the sandbox does not follow")
+
+
+@pytest.mark.linux
+def test_the_sandbox_never_binds_an_escape_written_as_a_subfolder(fs2, tmp_path):
+    (tmp_path / "beside").mkdir()
+    assert sandbox.mod_targets(str(fs2), ["MVPS-4.7.3/../../beside", "a/..", "/etc", "a//b"]) \
+        == []
+
+
+# ---- 3. still refused, with the same reasons --------------------------------------------------
+
+@pytest.mark.parametrize("part", ["..", "a/..", "a/../b", "../x", "/abs", "a//b", "a/", "a\\b",
+                                  "a/C:x", "a/. ", "a/...", "a\0b", "", "MVPS,../evil",
+                                  "ok,..", "a/b,c"])
+def test_an_escape_inside_a_subfolder_is_refused_with_its_reason(part):
+    # A comma inside one part (XFG-4): the engine splits -mod on it, so "MVPS,../evil" checked
+    # unsplit would have smuggled "../evil" past the check.
+    with pytest.raises(HarnessError) as e:
+        paths.check_mod_part(part)
+    assert e.value.code == EXIT_USAGE
+    # Exact sentences (mutation pass MU-4): the agent reads the hint to correct itself.
+    assert e.value.message == f"mod name {part!r} is not a folder path inside FS2PATH"
+    assert e.value.hint == ("name a mod folder in FS2PATH (e.g. MVPS-4.7.3), or a folder inside "
+                            "one with / (e.g. trollferno-1.0.0/trollferno); no '..', '\\', ':', "
+                            "'//', or leading or trailing '/'")
+
+
+# ---- 4. fix rounds: links in the sandbox, early refusals, more consumers ----------------------
+
+@pytest.mark.linux
+@pytest.mark.symlinks
+def test_a_link_inside_a_package_that_stays_in_fs2path_is_allowed(fs2):
+    # QA FR-2: FS2PATH is bound whole, so such a link reaches nothing new; refusing it broke a
+    # name that works on the real network.
+    (fs2 / "MVPS-4.7.3" / "v1.2" / "data").mkdir(parents=True)
+    os.symlink("v1.2", fs2 / "MVPS-4.7.3" / "current")
+    assert sandbox.mod_targets(str(fs2), ["MVPS-4.7.3/current"]) == []
+
+
+@pytest.mark.linux
+def test_a_link_loop_is_refused_not_a_traceback(fs2, monkeypatch):
+    # QA FR-4: Python 3.12's resolve() raises RuntimeError on a link loop (probed 2026-12-08);
+    # the runner caught only OSError and HarnessError and died with a traceback.
+    real = Path.resolve
+
+    def loop(self, *a, **k):
+        if self.name == "loop":
+            raise RuntimeError(f"Symlink loop from '{self}'")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "resolve", loop)
+    with pytest.raises(HarnessError) as e:
+        sandbox.mod_targets(str(fs2), ["MVPS-4.7.3/loop"])
+    assert e.value.code == EXIT_LAUNCH
+    assert e.value.message == ("mod 'MVPS-4.7.3/loop' cannot be resolved: Symlink loop from "
+                               f"'{fs2.resolve() / 'MVPS-4.7.3' / 'loop'}'")
+    assert e.value.hint == "fix or remove the link, or check the folder's permissions"
+
+
+@pytest.mark.linux
+def test_a_folder_that_cannot_be_statted_is_refused_not_a_traceback(fs2, monkeypatch):
+    # QA WP-3 / FR2-4: on Python 3.12 is_dir() raises PermissionError when a folder on the path
+    # has no search permission; it ran outside the guarded block and ended the runner.
+    real = Path.is_dir
+
+    def denied(self, *a, **k):
+        if self.name == "locked":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "is_dir", denied)
+    with pytest.raises(HarnessError) as e:
+        sandbox.mod_targets(str(fs2), ["MVPS-4.7.3/locked"])
+    assert e.value.code == EXIT_LAUNCH
+    assert e.value.message.startswith("mod 'MVPS-4.7.3/locked' cannot be resolved: ")
+    assert "Permission denied" in e.value.message
+
+
+@pytest.mark.linux
+@pytest.mark.symlinks
+def test_the_launch_refuses_a_sandbox_link_before_any_scope_starts(fs2, tmp_runtime,
+                                                                    monkeypatch):
+    # QA FR-3: refused in the launch's own checks, with the hint, not in the runner after the
+    # scope and display started (where the hint was dropped).
+    monkeypatch.setenv("FS2PATH", str(fs2))
+    os.symlink("/", fs2 / "MVPS-4.7.3" / "rootlink")
+    req = launcher.LaunchRequest(binary="/bin/true", mods=["MVPS-4.7.3/rootlink"],
+                                 network="sandbox")
+    with pytest.raises(HarnessError) as e:
+        launcher._check_sandbox(req)
+    assert e.value.code == EXIT_LAUNCH
+    assert e.value.hint == ("link the folder it points to into FS2PATH at the top level, and "
+                            "name that")
+    assert "network" not in e.value.hint     # QA CR-2: never point the way out of the sandbox
+
+
+def test_a_subfolder_passes_the_whole_launch_validation(fs2, tmp_runtime, monkeypatch):
+    # XFG-5(1): not only _check_folders: the full _validate path accepts a subfolder.
+    monkeypatch.setenv("FS2PATH", str(fs2))
+    launcher._validate(launcher.LaunchRequest(binary=sys.executable, mods=[PKG]))
+
+
+@pytest.mark.symlinks
+def test_a_shadow_folder_reaches_a_subfolder(fs2, tmp_path):
+    # XFG-5(2): api_docs and frame_stats run the engine in a shadow folder, which links
+    # FS2PATH's top-level entries; the subfolder must be reachable through that link.
+    shadow = shadowdir.make(fs2, tmp_path / "shadow")
+    assert (shadow / PKG / "data" / "missions").is_dir()
+
+
+def test_find_mission_reads_a_vp_inside_a_subfolder(fs2):
+    # XFG-5(3): a Nebula package ships packed assets as .vp files in the package folder.
+    arc = fs2 / PKG / "troll.vp"
+    write_vp(arc, {"data/missions/p.fs2": b"packed"})
+    assert fred.find_mission("p.fs2", [PKG], fs2) == (b"packed", str(arc))
+
+
+@pytest.mark.parametrize("call", ["validate", "api_docs",
+                                  # qtFRED is Linux-only: on Windows fred_open is refused by name
+                                  # (platform.needs_linux) before it reads anything (CI, #42).
+                                  pytest.param("fred_open", marks=pytest.mark.linux)])
+def test_read_before_launch_verbs_refuse_a_bad_name_first(call, fs2, tmp_path, monkeypatch):
+    # QA SA-6 / XFG-3: these verbs read mod folders (or take a cache lock, or stage a mission
+    # copy) before they launch; a refused name must stop them first, with the launch's hint.
+    monkeypatch.setenv("FS2PATH", str(fs2))
+    binary = tmp_path / "engine"
+    binary.write_bytes(b"x")
+    run = {"validate": lambda: validate._check_mods(["../FS2"]),
+           "api_docs": lambda: docs.api_docs(str(binary), ["../FS2"]),
+           "fred_open": lambda: fred.open("m.fs2", ["../FS2"], str(binary))}[call]
+    with pytest.raises(HarnessError) as e:
+        run()
+    assert e.value.code == EXIT_USAGE
+    assert e.value.message == "mod name '../FS2' is not a folder path inside FS2PATH"

@@ -49,13 +49,17 @@ def _check_mods(mods: list[str]) -> None:
     """Refuse mod folders that do not exist under FS2PATH (EXIT_USAGE).
 
     WHY: the engine skips a -mod folder it cannot find, so a misspelled mod "validated" clean
-    with 0 warnings and 0 errors while nothing of it was loaded (QA SF-7).
+    with 0 warnings and 0 errors while nothing of it was loaded (QA SF-7). The name check runs
+    first, so a refused name gets the launch's hint, not "not found" (QA SA-6, XFG-3).
     """
+    paths.check_mods(mods)
     fs2 = paths.fs2path()
     missing = [m for m in mods if not (fs2 / m).is_dir()]
     if missing:
         raise HarnessError(EXIT_USAGE, f"mod folder(s) not found in {fs2}: {missing}",
-                           "check the spelling; --mods takes folder names inside FS2PATH")
+                           "check the spelling; --mods takes folder names inside FS2PATH, "
+                           "a package subfolder written with / (e.g. "
+                           "trollferno-1.0.0/trollferno)")
 
 
 def _abort_reason(sid: str, e: HarnessError) -> dict:

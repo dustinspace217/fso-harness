@@ -576,3 +576,15 @@ Source references are to the 26.2.0 tree.
   +941 MiB; all returned at stop).
 - Engine tier 68 of 69, qtFRED tier 7 of 7, Vulkan tier 1 of 1 with Weston the default; the one
   failure (the sandbox seeing /home) fails the same way on main.
+
+## 25. -mod parts that name a subfolder (2026-12-08, session scd8c2883, 26.3.0 debug build)
+
+- Source: `cf_add_mod_roots` (code/cfile/cfilesystem.cpp) joins the root folder, a separator and
+  each comma-separated -mod part as written, then turns `/` and `\` into the system's separator.
+  It does so for the user (prefs) folder first and then for the working folder.
+- Measured on Linux with a Knossos library as FS2PATH: `-mod
+  fso_harness_bridge,SCPUI-1.1.4/content,...` loaded files from the package subfolder
+  (`cf.fileExists("undo-o.png", "data/interface", false)` true; a missing name false).
+- An engine build in a Knossos library (`bin/<id>-<version>/`, mod.json `"type": "engine"`)
+  holds executables and no `data/`: it is a binary (FSO_BIN), not a mod.
+- Not measured on Windows; the separator conversion above is from source.

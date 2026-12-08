@@ -797,21 +797,26 @@ def test_the_runner_never_loads_code_from_the_folder_fsoctl_was_typed_in(tmp_pat
 
 # ---- QA Plan B, SA-2 / TA-4: the mod-name rule on every system ----
 @pytest.mark.parametrize("mod", ["..\\evil", "a\\b", "C:x", "C:\\mods\\x", "x:y", "ok,..\\up",
-                                 "../evil", "/abs/mod", "a/b", "..", ".", "",
+                                 "../evil", "/abs/mod", "..", ".", "",
+                                 # Subfolders are allowed since 2026-12-08; an escape inside
+                                 # one is not (any folder of the path is checked).
+                                 "a/../b", "a//b", "a/", "a/..\\b", "a/C:x", "a/. ",
                                  ".. ", "...", ". ", " ", "ok,.. "])
-def test_a_mod_name_that_is_not_a_plain_folder_name_is_refused_on_every_system(mod):
+def test_a_mod_name_that_is_not_a_folder_path_inside_fs2path_is_refused_on_every_system(mod):
     # -mod names are joined to the game folder and to the session's prefs folder as they
     # are. On Windows a backslash is a separator and "C:" a drive, so "..\\x" left both
     # folders while the check, which knew "/" only, let it pass. No FSO mod folder needs
     # either character, so both are refused everywhere.
     with pytest.raises(HarnessError) as e:
         launcher._check_folders(LaunchRequest(binary="x", mods=[mod]))
-    assert e.value.code == EXIT_USAGE and "not a plain folder name" in e.value.message
+    assert e.value.code == EXIT_USAGE
+    assert "is not a folder path inside FS2PATH" in e.value.message
 
 
 def test_ordinary_mod_names_pass():
     launcher._check_folders(LaunchRequest(
-        binary="x", mods=["MVPS-4.7.3", "fsport-mediavps", "my mod (v2)", "a,b"]))
+        binary="x", mods=["MVPS-4.7.3", "fsport-mediavps", "my mod (v2)", "a,b",
+                          "trollferno-1.0.0/trollferno", "lib/pkg/deeper"]))
 
 
 # ---- QA Plan B, TA-13: the every-system halves of tests that carry a Linux mark ----
