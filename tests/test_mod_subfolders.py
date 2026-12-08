@@ -259,7 +259,10 @@ def test_find_mission_reads_a_vp_inside_a_subfolder(fs2):
     assert fred.find_mission("p.fs2", [PKG], fs2) == (b"packed", str(arc))
 
 
-@pytest.mark.parametrize("call", ["validate", "api_docs", "fred_open"])
+@pytest.mark.parametrize("call", ["validate", "api_docs",
+                                  # qtFRED is Linux-only: on Windows fred_open is refused by name
+                                  # (platform.needs_linux) before it reads anything (CI, #42).
+                                  pytest.param("fred_open", marks=pytest.mark.linux)])
 def test_read_before_launch_verbs_refuse_a_bad_name_first(call, fs2, tmp_path, monkeypatch):
     # QA SA-6 / XFG-3: these verbs read mod folders (or take a cache lock, or stage a mission
     # copy) before they launch; a refused name must stop them first, with the launch's hint.
