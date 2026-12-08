@@ -201,8 +201,11 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
     Only the TOP folder of a name may be a link (QA SA-1, 2026-12-08): a link below it, as a
     mod archive could plant (pkg/x -> /), would have the sandbox bind whatever it points at,
     where before subfolders only a top-level FS2PATH entry, which the user places, was followed.
-    Such a name is refused (EXIT_LAUNCH, raised in the runner, which records it), not skipped:
-    skipped, the engine would run without the mod and say nothing (cross-family XFA-1).
+    Such a name is refused (EXIT_LAUNCH), not skipped: skipped, the engine would run without the
+    mod and say nothing (cross-family XFA-1). The launch calls this before any scope starts
+    (launcher._check_sandbox), the runner again when it builds the bwrap command. A link below
+    the top folder that stays inside FS2PATH is allowed: FS2PATH is bound whole, so it reaches
+    nothing new (QA FR-2). Hints never suggest another network (QA CR-2).
     """
     root = Path(fs2path).resolve()
     out = set()
@@ -211,13 +214,20 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
             paths.check_mod_part(name)
         except HarnessError:
             continue                  # never a mod folder; the launcher refuses these anyway
-        target = (root / name).resolve()
         top, _, rest = name.partition("/")
-        if rest and target != (root / top).resolve() / rest:
+        try:
+            target = (root / name).resolve()
+            top_real = (root / top).resolve()
+        except (OSError, RuntimeError):
+            # RuntimeError: Python 3.12 raises it for a link loop (probed 2026-12-08, 3.12.13;
+            # 3.15 returns the path unresolved). Uncaught it ended the runner with a traceback.
+            raise HarnessError(EXIT_LAUNCH, f"mod {name!r} cannot be resolved (a link loop?)",
+                               "fix or remove the link") from None
+        if rest and target != top_real / rest and not target.is_relative_to(root):
             raise HarnessError(EXIT_LAUNCH, f"mod {name!r} goes through a link inside "
                                f"{top!r}, which the sandbox does not follow",
-                               "name the folder the link points to, or run without "
-                               "--network sandbox")
+                               "link the folder it points to into FS2PATH at the top level, "
+                               "and name that")
         if target.is_dir() and not target.is_relative_to(root):
             out.add(str(target))
     return sorted(out)

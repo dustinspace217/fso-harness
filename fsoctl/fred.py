@@ -140,6 +140,7 @@ def open(mission: str, mods: list[str] | None = None, binary: str | None = None,
     """
     platform.needs_linux("the fred_open verb", "Plan C")
     mods = mods or []
+    paths.check_mods(mods)            # before a mission copy is staged (QA XFG-3)
     exe = binary or os.environ.get("QTFRED_BIN")
     if not exe:
         raise HarnessError(EXIT_USAGE, "no qtFRED binary", "pass binary or export QTFRED_BIN")

@@ -110,19 +110,35 @@ def check_mod_part(part: str) -> None:
     written, turning "/" into the system's separator (cfilesystem.cpp, cf_add_mod_roots), so
     the subfolder works on both systems when written with "/".
     Each "/"-separated folder is refused when it is empty (so a leading "/" or "//" fails), is
-    made only of dots and spaces ("..", "." , "... "), or holds "\\", ":" or NUL. The reasons,
-    from the plain-name rule this extends: ".." would leave FS2PATH (QA SA2-2); on Windows
-    "\\" is a separator and "C:" a drive, so "..\\x" or "C:x" left FS2PATH while a "/"-only
-    check let them pass (QA Plan B SA-2); Windows is said to drop trailing dots and spaces
-    from a name, which could turn ".. " into "..".
+    made only of dots and spaces ("..", "." , "... "), or holds "\\", ":", "," or NUL. The
+    reasons, from the plain-name rule this extends: ".." would leave FS2PATH (QA SA2-2); on
+    Windows "\\" is a separator and "C:" a drive, so "..\\x" or "C:x" left FS2PATH while a
+    "/"-only check let them pass (QA Plan B SA-2); Windows is said to drop trailing dots and
+    spaces from a name, which could turn ".. " into "..". A comma: the engine splits -mod on
+    it, so "MVPS,.." given here unsplit would smuggle ".." past the check (cross-family XFG-4;
+    check_mods splits first, so this only guards a caller that forgets to).
     """
     for name in part.split("/"):
-        if not name.rstrip(". ") or any(c in name for c in "\\:\0"):
+        if not name.rstrip(". ") or any(c in name for c in "\\:,\0"):
             raise HarnessError(EXIT_USAGE, f"mod name {part!r} is not a folder path inside "
                                "FS2PATH",
                                "name a mod folder in FS2PATH (e.g. MVPS-4.7.3), or a folder "
                                "inside one with / (e.g. trollferno-1.0.0/trollferno); no "
-                               "'..', '\\', ':' or leading '/'")
+                               "'..', '\\', ':', '//', or leading or trailing '/'")
+
+
+def check_mods(mods: list[str]) -> None:
+    """Refuse (EXIT_USAGE) a --mods list with any part check_mod_part refuses.
+
+    Receives the list as the verb got it (entries may hold commas). For verbs that read mod
+    folders BEFORE they launch (validate, api_docs, fred_open): without it they probed the disk,
+    took a cache lock, made a shadow folder or staged a mission copy for a name the launch then
+    refused, and answered with the wrong hint (QA SA-6, cross-family XFG-3). Empty parts are
+    skipped here; the launch itself refuses them.
+    """
+    for part in ",".join(mods).split(","):
+        if part:
+            check_mod_part(part)
 
 
 def bridge_source() -> Path:

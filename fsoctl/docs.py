@@ -66,7 +66,9 @@ def _mod_fingerprint(fs2: Path, mods: list[str]) -> list[tuple[str, int, int]]:
     """
     out: list[tuple[str, int, int]] = []
     seen = 0
-    for mod in mods:
+    # Per comma-separated part, as the engine reads -mod (QA 2026-12-08 CR-7/AT-10): an entry
+    # "A,B" fingerprinted as one folder named "A,B" covered neither mod's tables.
+    for mod in [m for m in ",".join(mods).split(",") if m]:
         root = fs2 / mod
         top = root.iterdir() if root.is_dir() else iter(())
         walk = itertools.chain((root / "data" / "tables").rglob("*"),
@@ -243,6 +245,7 @@ def api_docs(binary: str | None = None, mods: list[str] | None = None,
     if not exe:
         raise HarnessError(EXIT_USAGE, "no engine binary", "pass --binary or export FSO_BIN")
     mods = mods or []
+    paths.check_mods(mods)            # before the cache lock and shadow folder (QA XFG-3)
     dest = cache_dir(exe, mods)
     cached = not refresh and _cache_valid(dest)
     if not cached:

@@ -906,6 +906,10 @@ def _check_sandbox(req: LaunchRequest) -> None:
         raise HarnessError(EXIT_REFUSED, f"the sandbox disk has {free} bytes free, under the "
                            f"{floor}-byte floor", "free disk space, or point "
                            "FSO_HARNESS_SANDBOX_ROOT at a disk with room")
+    if req.mods:
+        # A mod name the sandbox cannot bind (a link inside a package, a link loop) is refused
+        # here, with its hint, before any scope starts; the runner's call is the backstop (FR-3).
+        sandbox.mod_targets(str(paths.fs2path()), req.mods)
     _warn_shared_sandbox_disk()
 
 
