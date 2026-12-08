@@ -198,6 +198,11 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
     comma-separated names, since the engine splits -mod on commas. A name may be a subfolder
     ("trollferno-1.0.0/trollferno"), bound by its real folder like a plain name; a name the
     launcher refuses (paths.check_mod_part: "..", a leading "/", "\\", ":") is never bound.
+    Only the TOP folder of a name may be a link (QA SA-1, 2026-12-08): a link below it, as a
+    mod archive could plant (pkg/x -> /), would have the sandbox bind whatever it points at,
+    where before subfolders only a top-level FS2PATH entry, which the user places, was followed.
+    Such a name is refused (EXIT_LAUNCH, raised in the runner, which records it), not skipped:
+    skipped, the engine would run without the mod and say nothing (cross-family XFA-1).
     """
     root = Path(fs2path).resolve()
     out = set()
@@ -207,6 +212,12 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
         except HarnessError:
             continue                  # never a mod folder; the launcher refuses these anyway
         target = (root / name).resolve()
+        top, _, rest = name.partition("/")
+        if rest and target != (root / top).resolve() / rest:
+            raise HarnessError(EXIT_LAUNCH, f"mod {name!r} goes through a link inside "
+                               f"{top!r}, which the sandbox does not follow",
+                               "name the folder the link points to, or run without "
+                               "--network sandbox")
         if target.is_dir() and not target.is_relative_to(root):
             out.add(str(target))
     return sorted(out)

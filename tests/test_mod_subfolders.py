@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from fsoctl import docs, fred, launcher, paths, sandbox, session, validate
-from fsoctl.errors import EXIT_USAGE, HarnessError
+from fsoctl.errors import EXIT_LAUNCH, EXIT_USAGE, HarnessError
 
 PKG = "trollferno-1.0.0/trollferno"
 
@@ -101,6 +101,24 @@ def test_the_sandbox_binds_a_subfolder_whose_package_is_a_link_out_of_fs2path(fs
     os.symlink(lib, fs2 / "tvwp-1.0.1")
     got = sandbox.mod_targets(str(fs2), ["MVPS-4.7.3,tvwp-1.0.1/tvwp_core", PKG])
     assert got == [str((lib / "tvwp_core").resolve())]
+
+
+@pytest.mark.linux
+@pytest.mark.symlinks
+def test_the_sandbox_never_follows_a_link_below_a_packages_top_folder(fs2, tmp_path):
+    # QA SA-1: a link INSIDE a package (planted by a mod archive, say) must not make the sandbox
+    # bind what it points at; before subfolders only a top-level FS2PATH entry, which the user
+    # places, could be followed. Here pkg/rootlink -> / would have bound the whole disk.
+    # Refused, not skipped (cross-family XFA-1): skipped, the engine would run without the mod.
+    os.symlink("/", fs2 / "MVPS-4.7.3" / "rootlink")
+    (tmp_path / "elsewhere" / "data").mkdir(parents=True)
+    os.symlink(tmp_path / "elsewhere", fs2 / "MVPS-4.7.3" / "out")
+    for name in ("MVPS-4.7.3/rootlink", "MVPS-4.7.3/out"):
+        with pytest.raises(HarnessError) as e:
+            sandbox.mod_targets(str(fs2), [name])
+        assert e.value.code == EXIT_LAUNCH
+        assert e.value.message == (f"mod {name!r} goes through a link inside 'MVPS-4.7.3', "
+                                   "which the sandbox does not follow")
 
 
 @pytest.mark.linux
