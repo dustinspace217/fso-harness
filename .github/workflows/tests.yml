@@ -2,8 +2,9 @@
 # Linux and Windows gate: their jobs must pass. On Windows that is the part of the unit tier
 # that applies there (tests/conftest.py leaves the Linux-only files uncollected and says how
 # many) plus the tests that make real Win32 calls (tests/winlive). macOS takes a census
-# (probes/xplat/census.py) of which tests already pass; it never fails the run until macOS
-# is supported.
+# (probes/xplat/census.py) of which tests already pass, only when the workflow is run by hand
+# (Actions, "Run workflow"): on every push, its runner was cancelled partway (2026-12-08, twice
+# in a day), and continue-on-error does not cover a cancelled job, so the whole run went red.
 name: tests
 on:
   push:
@@ -69,6 +70,7 @@ jobs:
       matrix:
         os: [macos-latest]
     runs-on: ${{ matrix.os }}
+    if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 30
     continue-on-error: true
     steps:
