@@ -60,7 +60,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import session
+from . import modpaths, session
 from .errors import EXIT_LAUNCH, HarnessError
 from .platform import safefs
 
@@ -190,19 +190,23 @@ def x_socket(display: str) -> str:
     return f"/tmp/.X11-unix/X{num}"
 
 
-def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
+def mod_targets(fs2path: str, mods: list[str], roots: list[str] | None = None) -> list[str]:
     """Return the real folders of the named mods that lie OUTSIDE FS2PATH (sorted, no repeats).
 
-    A mod folder in FS2PATH may be a symlink into another library; binding FS2PATH alone would
-    leave that link dangling inside the sandbox. Each list entry may itself hold several
-    comma-separated names, since the engine splits -mod on commas.
+    A mod folder in FS2PATH may be a symlink into another library, and a mod may live in one of
+    the session's extra mod folders (`roots`, Session.mod_paths); binding FS2PATH alone would
+    leave either missing inside the sandbox. Each list entry may itself hold several
+    comma-separated names, since the engine splits -mod on commas. A part the launcher would
+    refuse (modpaths.check_part: "..", a leading "/", "\\", ":") is skipped, never bound.
     """
     root = Path(fs2path).resolve()
     out = set()
     for name in ",".join(mods).split(","):
-        if name in ("", ".", "..") or "/" in name:
+        try:
+            modpaths.check_part(name)
+        except HarnessError:
             continue                  # never a mod folder; the launcher refuses these anyway
-        target = (root / name).resolve()
+        target = modpaths.locate(fs2path, roots or [], name).resolve()
         if target.is_dir() and not target.is_relative_to(root):
             out.add(str(target))
     return sorted(out)
@@ -221,7 +225,7 @@ def _binds(sess: session.Session) -> list[str]:
     out += ["--ro-bind", sock, sock,
             "--ro-bind", str(Path(sess.binary).parent), str(Path(sess.binary).parent),
             "--ro-bind", sess.fs2path, sess.fs2path]
-    for target in mod_targets(sess.fs2path, sess.mods):
+    for target in mod_targets(sess.fs2path, sess.mods, sess.mod_paths):
         out += ["--ro-bind", target, target]
     if sess.cwd:
         # A shadow working folder (shadowdir.py) holds links into FS2PATH; read-only like it.

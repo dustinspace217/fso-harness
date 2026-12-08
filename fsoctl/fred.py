@@ -16,7 +16,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import launcher, paths, platform, session, vp, xinput, xwin
+from . import launcher, modpaths, paths, platform, session, vp, xinput, xwin
 from .cli import register
 from .errors import EXIT_LAUNCH, EXIT_NOT_FOUND, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
 
@@ -62,7 +62,8 @@ def find_mission(name: str, mods: list[str], fs2: Path,
             raise HarnessError(EXIT_NOT_FOUND, f"no mission file {name}", "check the path")
         return p.read_bytes(), str(p)
     bad: list[dict] = [] if skipped is None else skipped
-    roots = [fs2 / m for m in mods] + [fs2]
+    extra = modpaths.extra_roots()   # where the launch finds mods that FS2PATH lacks
+    roots = [modpaths.locate(str(fs2), extra, m) for m in modpaths.parts(mods)] + [fs2]
     for root in roots:
         loose = root / "data" / "missions" / name
         if loose.is_file():

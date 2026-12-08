@@ -102,6 +102,26 @@ bash mcp/register.sh             # registers it with Claude Code at user scope (
                                  # Claude Code does not pass your shell's environment to the server
 ```
 
+### Mod folders
+
+`--mods` (MCP: `mods`) names folders the engine loads, comma-separated. Each is looked up in
+FS2PATH first:
+
+- A plain folder name: `MVPS-4.7.3`.
+- A folder inside one, written with `/` on every system: `trollferno-1.0.0/trollferno`. A
+  Knossos/Nebula package keeps its `data` one level down like this.
+- Mods kept outside FS2PATH, such as an engine fork's package in a Knossos library's `bin`
+  folder: list their parent folders in `FSO_HARNESS_MOD_PATHS` (separated like PATH: `:` on
+  Linux, `;` on Windows; absolute paths to existing folders), then name the mod as usual. A
+  name FS2PATH does not have is looked up in those folders in order, and the harness gives the
+  engine the relative path to it. Set the variable before `register.sh`/`register.ps1`, which
+  store it in the registration. On Windows the folders must be on the drive that holds FS2PATH
+  and the harness's runtime folder (a relative path cannot cross drives).
+
+Refused everywhere: `..`, a leading `/`, `\`, `:`, and names made only of dots and spaces. Only
+the harness builds a path that leaves FS2PATH, after it has found the mod in a listed folder.
+With the variable unset, plain names reach the engine exactly as before.
+
 ### Guidance the agent sees
 
 - The MCP server sends **instructions** that Claude Code loads at session start, built around the

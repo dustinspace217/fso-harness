@@ -97,7 +97,15 @@ GROUPS_PER_LOGIN = NAME == "windows"
 # is ended by the next cleanup (launcher._end_unattended).
 GROUP_TIME_LIMIT = NAME != "windows"
 
-__all__ = ["BUSY_FILES_REFUSE", "GROUPS_PER_LOGIN", "GROUP_TIME_LIMIT", "NAME",
+# True where the OS removes ".." from a path's TEXT before it looks at the disk (Windows:
+# Win32 path normalization works on the string, so FS2\..\bin is the bin beside FS2 even
+# when FS2 is a junction). On Linux the kernel walks each ".." through the folder's real
+# parent. modpaths._relative builds the engine's "../" path to a mod in an extra mod folder
+# from the written paths here and from the resolved ones on Linux. From Windows' documented
+# behaviour; not yet measured in the VM.
+DOTDOT_LEXICAL = NAME == "windows"
+
+__all__ = ["BUSY_FILES_REFUSE", "DOTDOT_LEXICAL", "GROUPS_PER_LOGIN", "GROUP_TIME_LIMIT", "NAME",
            "PREFS_PATH_ASCII_ONLY",
            "RUNNER_MODULE", "capture", "crash",
            "dirs", "locks", "name_for", "needs_linux", "procs", "safefs", "scope", "unsupported"]

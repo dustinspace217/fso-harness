@@ -12,7 +12,7 @@ Release builds compile Warning() out and write no fs2_open.log, so validating wi
 import argparse
 import os
 
-from . import channel, game, launcher, logs, paths, session
+from . import channel, game, launcher, logs, modpaths, paths, session
 from .cli import register
 from .errors import EXIT_ENGINE, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
@@ -46,16 +46,21 @@ def _findings(sid: str) -> dict:
 
 
 def _check_mods(mods: list[str]) -> None:
-    """Refuse mod folders that do not exist under FS2PATH (EXIT_USAGE).
+    """Refuse mod folders that do not exist under FS2PATH or an extra mod folder (EXIT_USAGE).
 
     WHY: the engine skips a -mod folder it cannot find, so a misspelled mod "validated" clean
-    with 0 warnings and 0 errors while nothing of it was loaded (QA SF-7).
+    with 0 warnings and 0 errors while nothing of it was loaded (QA SF-7). Each comma-separated
+    part is looked up where the launch will look (modpaths.locate).
     """
     fs2 = paths.fs2path()
-    missing = [m for m in mods if not (fs2 / m).is_dir()]
+    roots = modpaths.extra_roots()
+    missing = [m for m in modpaths.parts(mods)
+               if not modpaths.locate(str(fs2), roots, m).is_dir()]
     if missing:
-        raise HarnessError(EXIT_USAGE, f"mod folder(s) not found in {fs2}: {missing}",
-                           "check the spelling; --mods takes folder names inside FS2PATH")
+        where = [str(fs2), *roots]
+        raise HarnessError(EXIT_USAGE, f"mod folder(s) not found in {where}: {missing}",
+                           "check the spelling; --mods takes folder names inside FS2PATH (or "
+                           f"in a {modpaths.MOD_PATHS_ENV} folder), subfolders written with /")
 
 
 def _abort_reason(sid: str, e: HarnessError) -> dict:

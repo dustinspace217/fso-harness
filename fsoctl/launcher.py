@@ -19,8 +19,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import (bridge_install, channel, display, features, match, paths, platform, renderer,
-               sandbox, session, sound, update, xwin)
+from . import (bridge_install, channel, display, features, match, modpaths, paths, platform,
+               renderer, sandbox, session, sound, update, xwin)
 from .cli import VERSION, register
 from .errors import (EXIT_ENGINE, EXIT_LAUNCH, EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_TIMEOUT,
                      EXIT_USAGE, HarnessError)
@@ -125,18 +125,27 @@ def _qtfred_mission_path(sess: session.Session) -> str:
     if not sess.mission or sess.mission.startswith("/"):
         return sess.mission or ""
     fs2 = Path(sess.fs2path)
-    for mod in sess.mods:
-        cand = fs2 / mod / "data" / "missions" / sess.mission
+    for mod in modpaths.parts(sess.mods):
+        folder = modpaths.locate(sess.fs2path, sess.mod_paths, mod)
+        cand = folder / "data" / "missions" / sess.mission
         if cand.exists():
             return str(cand)
     return str(fs2 / "data" / "missions" / sess.mission)
+
+
+def _engine_mods(sess: session.Session) -> list[str]:
+    """Return the -mod parts for this session's engine or qtFRED (modpaths.engine_parts): as
+    written for mods in FS2PATH, a "../" path from the working folder for mods found in the
+    session's extra mod folders."""
+    return modpaths.engine_parts(sess.fs2path, sess.mod_paths, sess.cwd or sess.fs2path,
+                                 sess.mods)
 
 
 def _qtfred_argv(sess: session.Session) -> list[str]:
     """Return qtFRED's command line. -noninteractive keeps warning boxes from blocking startup."""
     argv = [sess.binary]
     if sess.mods:
-        argv += ["-mod", ",".join(sess.mods)]
+        argv += ["-mod", ",".join(_engine_mods(sess))]
     if sess.mission:
         argv += ["-start_mission", _qtfred_mission_path(sess)]
     return [*argv, "-nosound", "-nomovies", "-noninteractive", *sess.extra_args]
@@ -147,7 +156,7 @@ def build_argv(sess: session.Session) -> list[str]:
     if sess.kind == "qtfred":
         return _qtfred_argv(sess)
     sw = sess.switches
-    argv = [sess.binary, "-mod", ",".join([paths.BRIDGE_MOD, *sess.mods])]
+    argv = [sess.binary, "-mod", ",".join([paths.BRIDGE_MOD, *_engine_mods(sess)])]
     if not sess.sound:
         argv.append("-nosound")
     if sess.role != "standalone":
@@ -703,8 +712,10 @@ def _check_extra_args(req: LaunchRequest) -> None:
 
 def _check_folders(req: LaunchRequest) -> None:
     """Refuse (EXIT_USAGE) a working folder outside the runtime root, and mod names that are not
-    plain folder names (QA SA2-2): -mod names resolve under FS2PATH, so "../x" or "/x" would point
-    the engine elsewhere, and a working folder elsewhere receives the engine's output files."""
+    folder paths inside a mod folder (QA SA2-2; modpaths.check_part): -mod names resolve under
+    FS2PATH, so "../x" or "/x" would point the engine elsewhere, and a working folder elsewhere
+    receives the engine's output files. Also reads $FSO_HARNESS_MOD_PATHS, so a bad entry there
+    stops the launch here rather than after a session record exists."""
     if req.cwd is not None and not _inside(req.cwd, paths.runtime_root()):
         raise HarnessError(EXIT_USAGE, f"working folder {req.cwd} is outside the harness's "
                            "runtime folder", "leave cwd unset; verbs that need a working "
@@ -720,10 +731,11 @@ def _check_folders(req: LaunchRequest) -> None:
         # leave "..". (One check in the VM, 2026-11-17: Python's listing of
         # "C:/Windows/.. " was "path not found", so that form did not reach the parent.
         # The engine builds its paths itself and was not tried; the refusal costs nothing.)
+        # Since 2026-12-08 the same rules hold per "/"-separated folder of a part, so a
+        # Nebula package's subfolder ("trollferno-1.0.0/trollferno") can be named.
         for part in mod.split(","):
-            if not part.rstrip(". ") or any(c in part for c in "/\\:\0"):
-                raise HarnessError(EXIT_USAGE, f"mod name {mod!r} is not a plain folder name",
-                                   "name mod folders inside FS2PATH, e.g. MVPS-4.7.3")
+            modpaths.check_part(part)
+    modpaths.extra_roots()
 
 
 def _check_role(req: LaunchRequest) -> None:
@@ -1155,7 +1167,8 @@ def _prepare(req: LaunchRequest,
     # session has no scope yet, so it never counts itself.
     refreshed = bridge_install.install(fs2)["updated"] if req.kind == "game" else False
     sess = session.new_session(kind=req.kind, binary=str(Path(req.binary).resolve()),
-                               fs2path=str(fs2), mods=req.mods, mission=req.mission,
+                               fs2path=str(fs2), mods=req.mods,
+                               mod_paths=modpaths.extra_roots(), mission=req.mission,
                                renderer=req.renderer, width=req.width, height=req.height,
                                display_server=server, display_note=note,
                                switches={**{k: getattr(req, k) for k in _SWITCH_NAMES},
