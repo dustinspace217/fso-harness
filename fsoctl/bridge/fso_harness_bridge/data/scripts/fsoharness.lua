@@ -433,8 +433,9 @@ local function frame_body(in_dialog)
 	end
 	-- A frame outside a mission: the goal and event lists are no longer the watched run's (a
 	-- debriefing has rewritten them, or another mission's are loaded), so no final look after
-	-- it. The real one is taken inside the engine's state change, before any frame (read from
-	-- source; a multiplayer exit straight to PXO flips twice first and may get no look). This is
+	-- it. The real one is taken inside the engine's state change, before any frame (even the two
+	-- flips of a multiplayer exit to PXO run no On Frame: gr_flip skips it in GAME_PLAY with the
+	-- mission off, 2d.cpp; read from source). This is
 	-- for a run left WITHOUT a level close (a debriefing posted from the pause screen), whose
 	-- mark would otherwise stand until some later mission's close.
 	if not mn.isInMission() then H.poll_mark.final = true end
@@ -723,8 +724,8 @@ H.handlers.sexp = function(args)
 	if H.runs_script(tostring(args.expr or "")) and not H.allow_eval then
 		H.raise("this sexp runs Lua, which is off for this session", "relaunch with --allow-eval")
 	end
-	-- Outside a mission the engine evaluates even ( true ) as false, so refuse rather than return
-	-- a silently wrong answer.
+	-- In the menus, before a mission is loaded, the engine evaluated even ( true ) as false
+	-- (probe-results section 16), so refuse rather than return a silently wrong answer.
 	if not mn.isInMission() then
 		H.raise("sexps need a running mission (state " .. H.state_name() .. ")",
 		        "launch with --mission, or wait until the state is GS_STATE_GAME_PLAY")
@@ -2071,15 +2072,16 @@ end
 -- events, the last few), and everything from the player's death on, since the death states
 -- are not gameplay frames. The usual victim was the event that ends the mission. WHY from On
 -- State End and not from On Mission About To End: there the engine is still in the mission,
--- where its event sexps answer "not yet" for an event that fired on the current frame, as an
+-- where the -delay event sexps this bridge asks (H.event_status) answer "not yet" for an event
+-- that fired on the current frame, as an
 -- end-mission event has (probed on FSO 26.3: such an event read pending at About To End and
 -- true at On State End). WHY not on the next frame: by then a debriefing has failed every
 -- incomplete goal and marked every event not yet done false, a fired repeating one included
--- (same probe; missiongoals.cpp), which are not changes of
+-- (the probe saw the never-fired case; missiongoals.cpp the rest), which are not changes of
 -- the run. So: only after a level was closed (run_mark.ended), only with the mission stopped
--- (the condition the probe found; an ordinary level close leaves the engine out of the
--- mission by On State End, but a failed load and a standalone's reset close a level without
--- that), only for a run whose first pass began (P.epoch is
+-- (the condition the probe measured; a level close does not always stop the mission, as a
+-- failed load and a standalone's reset call it bare, but no path was found that reaches On
+-- State End with the mission on, so this keeps the look to what was measured), only for a run whose first pass began (P.epoch is
 -- the run's from then on; a first pass that raised part-way makes this look the first), and
 -- once (P.final): a later state end in the same debriefing would log those rewrites.
 -- frame_body sets P.final on any frame outside a mission, for a run that was left without a

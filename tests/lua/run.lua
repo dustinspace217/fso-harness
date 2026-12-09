@@ -2021,8 +2021,9 @@ test("a_final_look_is_taken_only_for_a_run_that_ended_and_was_watched", function
 	W.in_mission = false
 	fire(W, "On State End", {})
 	eq(changes(H), "END", "nor one with the mission off and no end seen")
-	-- ended but not stopped: an ordinary end never does this, but a failed load and a
-	-- standalone's reset close a level without stopping the mission
+	-- ended but not stopped: no engine path to On State End was found that does this (a failed
+	-- load and a standalone's reset close a level bare, but neither gets here with the mission
+	-- on); this pins the check of the condition the look was measured under
 	W.in_mission = true
 	fire(W, "On Mission About To End", {})
 	fire(W, "On State End", {})
@@ -2113,6 +2114,8 @@ test("an_end_that_names_the_next_mission_first_gets_no_final_look", function(W)
 	W.mission_file = "sm1-02"
 	end_the_mission(W)
 	eq(#H.read_events(0, 1000, { "event", "goal" }).events, 0, "nothing logged as a change")
+	eq(changes(H), "END", "the end itself is logged")
+	eq(H.errors, 0, "and nothing raised on the way")
 end)
 
 test("a_second_level_close_after_a_final_look_compares_nothing", function(W)

@@ -623,27 +623,31 @@ references are to FSO master 83868f2 (2026-12-07).
   after the file is made, within the same launch, wins again. Not yet run on the contributor's
   machine.
 
-## 27. Event and goal status around a mission's end (2026-12-06, 26.3 debug build; the log names no build)
+## 27. Event and goal status around a mission's end (2026-12-06, a 26.3 build; the log names none)
 
-Measured with a scratch mission whose events turn true 0.2 s before the end ("HEnd Late"), in the
-evaluation that ends it ("HEnd Now"), and never ("HEnd Never"), read at four moments
-(`probe_end.log` in the QA folder):
+Measured with a scratch SM1-01 whose three added events (repeat count 1) are `( when ( >
+( mission-time-msecs ) 20300 ) ( do-nothing ) )` ("HEnd Late"), the same at 20500 with
+`( end-mission )` ("HEnd Now", true in the evaluation that ends the mission) and one that never
+fires ("HEnd Never"). Each was read with the bridge's own `is-event-true-delay` /
+`is-event-false-delay ... 0` at four moments:
 
 | Moment | In mission | HEnd Now | HEnd Never | Goal |
 |---|---|---|---|---|
 | On Mission About To End | yes | pending | pending | incomplete |
-| the mission-end hook | yes | pending | pending | incomplete |
+| On Mission End | yes | pending | pending | incomplete |
 | On State End, GAME_PLAY to DEBRIEF | no | true | pending | incomplete |
 | the debriefing's first frame | no | true | false | failed |
 
-- An event that fires on the current frame reads "not yet" while the mission is on
-  (`code/parse/sexp.cpp`, the is-event-true family: "at least one frame must elapse first"), so
-  at About To End the ending event reads pending. The same code skips that delay check when the
+- Asked with the `-delay` operators (`sexp_event_delay_status`, `code/parse/sexp.cpp`), an event
+  that fires on the current frame reads "not yet" while the mission is on ("at least one frame
+  must elapse first"), so at About To End the ending event reads pending; `is-event-incomplete`
+  already reads it as done there, and plain `is-event-true` (`sexp_event_status`) has no such
+  check. The same `-delay` code skips the check when the
   game is not in a mission ("allows debriefings to check events that have fired on the same
   timestamp that the mission ends"), so once the mission is stopped it reads true.
 - `game_leave_state` stops the mission (`freespace_stop_mission`, `freespace2/freespace.cpp`)
   before it runs On State End, and only then does the debriefing's entry fail every incomplete
   goal and mark every event not yet done false (`mission_goal_fail_incomplete`,
   `code/mission/missiongoals.cpp`).
-- So On State End is the one moment the run's own last statuses can be read. The bridge's final
-  look (`H.final_look`) is taken there.
+- So On State End is the one moment the bridge's `-delay` reads (`H.event_status`) give the
+  run's own last statuses. The bridge's final look (`H.final_look`) is taken there.
