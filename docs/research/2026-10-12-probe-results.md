@@ -587,7 +587,9 @@ Source references are to the 26.2.0 tree.
   (`cf.fileExists("undo-o.png", "data/interface", false)` true; a missing name false).
 - An engine build in a Knossos library (`bin/<id>-<version>/`, mod.json `"type": "engine"`)
   holds executables and no `data/`: it is a binary (FSO_BIN), not a mod.
-- Not measured on Windows; the separator conversion above is from source.
+- Measured on Windows 11 (the test VM, 26.2.0 debug build, 2026-12-09): `--mods
+  fsohpkg-1.0.0/fsohpkg` with a file at `FS2\fsohpkg-1.0.0\fsohpkg\data\interface\fsoh_probe.png`;
+  `cf.fileExists("fsoh_probe.png", "data/interface", false)` true, a missing name false.
 
 ## 26. Windows legacy config mode ignores FSO_PREFERENCES_PATH (2026-12-08, from source)
 
@@ -621,3 +623,14 @@ references are to FSO master 83868f2 (2026-12-07).
   (`guess_encoding`, `profile_read`). Remaining hole: a legacy-mode engine that writes the key
   after the file is made, within the same launch, wins again. Not yet run on the contributor's
   machine.
+- **Measured in the Windows test VM (2026-12-09, 26.2.0 debug build, SM1-01).** The only change
+  to the VM was the per-user key
+  `HKCU\Software\Classes\VirtualStore\MACHINE\SOFTWARE\WOW6432Node\Volition\FreeSpace2` (a
+  64-bit engine reads the WOW6432Node copy, `needsWOW64`). The harness before the fix (cb5d015)
+  got no heartbeat in 120 s; the engine wrote `ready.json` to
+  `C:\FS2\fso_harness_bridge\data\cache`, and the run folder's `engine.log` and `runner.log`
+  were empty, as on the contributor's machine. With the fix (7f76c81) the same VM launched,
+  reached gameplay, ran 10 mission seconds, answered Lua and a sexp, took a screenshot and
+  stopped, and the session's `fs2_open.log` read "Legacy config mode is DISABLED. Reason:
+  Legacy mode disabled since the new config location was used more recently than the old
+  location."

@@ -271,8 +271,9 @@ itself opens no port and adds no firewall rule.
   without that file runs in its legacy config mode. It then keeps its files in the game
   folder instead of the session's, so the bridge's heartbeat never reaches the harness and
   no launch becomes ready (from FSO's source; seen on a contributor's machine 2026-12-08;
+  reproduced with that key in a Windows VM, and gone with the file, 2026-12-09;
   probe-results section 26). The file is newer than the key, so the engine uses the
-  session's folder. Not yet measured on that machine.
+  session's folder. Not yet measured on the contributor's machine.
 - **Do not run the harness from an administrator prompt.** The engine and every mod would
   run with those rights.
 - **One Windows login per session.** A session's process group is known only inside the
