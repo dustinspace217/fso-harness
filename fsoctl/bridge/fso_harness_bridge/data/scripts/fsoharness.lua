@@ -433,7 +433,8 @@ local function frame_body(in_dialog)
 	end
 	-- A frame outside a mission: the goal and event lists are no longer the watched run's (a
 	-- debriefing has rewritten them, or another mission's are loaded), so no final look after
-	-- it. The real one is taken inside the engine's state change, before any frame. This is
+	-- it. The real one is taken inside the engine's state change, before any frame (read from
+	-- source; a multiplayer exit straight to PXO flips twice first and may get no look). This is
 	-- for a run left WITHOUT a level close (a debriefing posted from the pause screen), whose
 	-- mark would otherwise stand until some later mission's close.
 	if not mn.isInMission() then H.poll_mark.final = true end
@@ -2073,10 +2074,12 @@ end
 -- where its event sexps answer "not yet" for an event that fired on the current frame, as an
 -- end-mission event has (probed on FSO 26.3: such an event read pending at About To End and
 -- true at On State End). WHY not on the next frame: by then a debriefing has failed every
--- incomplete goal and marked every unfired event false (same probe), which are not changes of
+-- incomplete goal and marked every event not yet done false, a fired repeating one included
+-- (same probe; missiongoals.cpp), which are not changes of
 -- the run. So: only after a level was closed (run_mark.ended), only with the mission stopped
--- (the condition the probe found; by On State End a level close has left the engine out of
--- the mission, so this is a check of that), only for a run whose first pass began (P.epoch is
+-- (the condition the probe found; an ordinary level close leaves the engine out of the
+-- mission by On State End, but a failed load and a standalone's reset close a level without
+-- that), only for a run whose first pass began (P.epoch is
 -- the run's from then on; a first pass that raised part-way makes this look the first), and
 -- once (P.final): a later state end in the same debriefing would log those rewrites.
 -- frame_body sets P.final on any frame outside a mission, for a run that was left without a

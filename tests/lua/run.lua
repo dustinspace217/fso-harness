@@ -2021,8 +2021,8 @@ test("a_final_look_is_taken_only_for_a_run_that_ended_and_was_watched", function
 	W.in_mission = false
 	fire(W, "On State End", {})
 	eq(changes(H), "END", "nor one with the mission off and no end seen")
-	-- ended but not stopped: no engine path does this (a level close always stops the
-	-- mission), so this pins the check of the condition the look depends on
+	-- ended but not stopped: an ordinary end never does this, but a failed load and a
+	-- standalone's reset close a level without stopping the mission
 	W.in_mission = true
 	fire(W, "On Mission About To End", {})
 	fire(W, "On State End", {})
@@ -2100,6 +2100,19 @@ test("a_final_look_is_taken_after_pause_popup_and_death_frames_in_the_mission", 
 	on.E2 = true
 	end_the_mission(W)
 	eq(changes(H), "END E2:pending>true:final", "the look still runs at the end")
+end)
+
+test("an_end_that_names_the_next_mission_first_gets_no_final_look", function(W)
+	-- A campaign red alert or skip names the next mission before the level is closed: the
+	-- About To End hook then sees a new run, and the closeout is not looked at.
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11; frames(H, 1)
+	on.E1, on.E2, on.E3 = true, true, true     -- the closeout
+	W.mission_file = "sm1-02"
+	end_the_mission(W)
+	eq(#H.read_events(0, 1000, { "event", "goal" }).events, 0, "nothing logged as a change")
 end)
 
 test("a_second_level_close_after_a_final_look_compares_nothing", function(W)

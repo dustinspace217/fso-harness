@@ -155,7 +155,8 @@ during loading were lost".
 
 ## 16. Sexps outside a mission, and Lua-running sexps (Task 11 follow-up)
 - In pilot select, `mn.evaluateSEXP("( true )")` and `( + 2 3 )` both returned false. Sexps have no
-  meaning outside a mission, so the bridge refuses them there.
+  meaning before a mission has been loaded, so the bridge refuses them outside a mission. After
+  a mission ends its event sexps still answer for that mission (section 27).
 - This build's sexps include operators that run Lua: `script-eval`, `script-eval-block`,
   `script-eval-bool`, `script-eval-num`, `script-eval-string`, `multi-eval`. A background security
   review of the Task 11 commit pointed out that `sexp` could therefore bypass `--allow-eval`; both
@@ -621,3 +622,28 @@ references are to FSO master 83868f2 (2026-12-07).
   (`guess_encoding`, `profile_read`). Remaining hole: a legacy-mode engine that writes the key
   after the file is made, within the same launch, wins again. Not yet run on the contributor's
   machine.
+
+## 27. Event and goal status around a mission's end (2026-12-06, 26.3 debug build; the log names no build)
+
+Measured with a scratch mission whose events turn true 0.2 s before the end ("HEnd Late"), in the
+evaluation that ends it ("HEnd Now"), and never ("HEnd Never"), read at four moments
+(`probe_end.log` in the QA folder):
+
+| Moment | In mission | HEnd Now | HEnd Never | Goal |
+|---|---|---|---|---|
+| On Mission About To End | yes | pending | pending | incomplete |
+| the mission-end hook | yes | pending | pending | incomplete |
+| On State End, GAME_PLAY to DEBRIEF | no | true | pending | incomplete |
+| the debriefing's first frame | no | true | false | failed |
+
+- An event that fires on the current frame reads "not yet" while the mission is on
+  (`code/parse/sexp.cpp`, the is-event-true family: "at least one frame must elapse first"), so
+  at About To End the ending event reads pending. The same code skips that delay check when the
+  game is not in a mission ("allows debriefings to check events that have fired on the same
+  timestamp that the mission ends"), so once the mission is stopped it reads true.
+- `game_leave_state` stops the mission (`freespace_stop_mission`, `freespace2/freespace.cpp`)
+  before it runs On State End, and only then does the debriefing's entry fail every incomplete
+  goal and mark every event not yet done false (`mission_goal_fail_incomplete`,
+  `code/mission/missiongoals.cpp`).
+- So On State End is the one moment the run's own last statuses can be read. The bridge's final
+  look (`H.final_look`) is taken there.

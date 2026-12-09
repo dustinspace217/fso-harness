@@ -113,9 +113,9 @@ passes its arguments on unquoted, so a mod name (or an existing pilot's name) wi
 reaches the engine split, and the release folder's own path must not hold a space; `--sound` is
 refused; `crash_report` finds no core dump. A packed AppImage cannot be read: its
 hooks stay off (no deaths, arrivals, departures, messages or damage, no final look at a
-mission's end; the interrupts and waits fed by them are refused) and it gets a seed only when you give one. Engines older than 23.0 have no
--seed. Goal changes, event
-changes, contacts and state changes are polled and always there. Events are sampled: all of
+mission's end; the interrupts and waits fed by them are refused) and it gets a seed only when
+you give one. Engines older than 23.0 have no -seed. Goal changes, event changes, contacts and
+state changes are polled and always there. Events are sampled: all of
 them on a run's first look, then 100 per look, going round, one look per mission second that a
 frame lands in. So in a mission with N events a change is logged up to N/100 looks (rounded
 up) after it happened (more mission seconds than that under high time compression), with the
@@ -124,7 +124,8 @@ a change from `pending` marked `first_look: true` (retail SM1-01 has two), with 
 the look and not of the event; a goal already complete or failed by then is logged the same
 way, as a change from `incomplete`. When the engine closes a mission, a final look compares the
 goals and every event once more, so a change after the last look (the event that ends the
-mission; anything after the player's death, when the looks stop) is logged right after the
+mission; anything after the player's death, when the looks stop, read from the engine's source
+and not run) is logged right after the
 `mission_end` record, marked `final_look: true`, with the mission's last clock reading and not
 the time of the change. In a campaign, a red-alert handoff fails what is still open and "skip
 this mission" completes everything before the mission is closed: a final look taken then logs
@@ -133,18 +134,18 @@ player those two ends usually get no final look, because the campaign names the 
 mission first; a skip that offers a loop, or one with no next mission, does). An `advance` the
 end stopped says `mission_end` and shows such a record as its `interrupt` when it was waiting
 for one. The final look needs the build's On State End and On Mission About To End hooks
-(`bridge_info`) and a mission the engine closed: a session stopped while paused or on another
-screen, or a mission left from the pause screen without a close, gets none. Not logged: a
-status that flips back
-between two looks. Not watched: all but the first of events
+(`bridge_info`) and a mission the engine closed: a session stopped while paused (or from a
+screen over the paused mission), or a mission left from the pause screen without a close,
+gets none. Not logged: a status that flips back between two looks. Not watched: all but the
+first of events
 sharing a name (ignoring case), and an event whose name cannot go into a sexp (empty, or
 holding `!`, `"`, `(`, `)` or a control character, or the letters "eval" in a session without
 allow_eval). For the events with such names the event log carries one `events_unwatched`
 record per run (how many, the first such name, the reason); it is logged on a run's first
 look, so read `events` from 0 or with that kind to see it. To catch one event exactly,
 `advance` with `until_kind event_true` tests it every frame. The exception is an event that
-ends the mission (for `advance ... until` and `wait_for event_true` alike, which then answer
-"not in mission"): the engine answers "not yet" on the frame an event fires, and that frame is
+ends the mission (an `advance ... until` on it stops as `mission_end`, and a `wait_for
+event_true` on it runs to its timeout answering "not in mission"): the engine answers "not yet" on the frame an event fires, and that frame is
 the last, so wait for it with `interrupts: ["event"]` or read `events` after the end.
 
 **Repeating a run.** Every single-player game `launch` on a build that has `-seed` gets a seed
