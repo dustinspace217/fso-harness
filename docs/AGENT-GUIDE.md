@@ -66,7 +66,8 @@ change mission state while the AI plays.
    `pcall(f)`. A chunk loaded that way sees the engine's own `error()` (fatal), not the harness's
    harmless one, so it must not call `error()`.
 7. `wait_for` kind `event_true` / `goal` / `destroyed` to pin the moments that matter, with
-   `state` at each one; `screenshot` only where a picture adds something.
+   `state` at each one (not for the event that ends the mission: read `events` after it);
+   `screenshot` only where a picture adds something.
 8. `log` for warnings the mission raised; `stop`.
 
 Everything you send is journaled, so `replay` repeats the test on another build and `compare`
@@ -128,11 +129,13 @@ mission; anything after the player's death, when the looks stop) is logged right
 the time of the change. In a campaign, a red-alert handoff fails what is still open and "skip
 this mission" completes everything before the mission is closed: a final look taken then logs
 that closeout too, under the same mark (read from the engine's source, not run; in single
-player those two ends get no final look yet). An `advance` the
+player those two ends usually get no final look, because the campaign names the next
+mission first; a skip that offers a loop, or one with no next mission, does). An `advance` the
 end stopped says `mission_end` and shows such a record as its `interrupt` when it was waiting
 for one. The final look needs the build's On State End and On Mission About To End hooks
-(`bridge_info`) and a mission the engine closed: a session stopped in mid-mission, or a mission
-left from the pause screen without a close, gets none. Not logged: a status that flips back
+(`bridge_info`) and a mission the engine closed: a session stopped while paused or on another
+screen, or a mission left from the pause screen without a close, gets none. Not logged: a
+status that flips back
 between two looks. Not watched: all but the first of events
 sharing a name (ignoring case), and an event whose name cannot go into a sexp (empty, or
 holding `!`, `"`, `(`, `)` or a control character, or the letters "eval" in a session without
@@ -140,7 +143,8 @@ allow_eval). For the events with such names the event log carries one `events_un
 record per run (how many, the first such name, the reason); it is logged on a run's first
 look, so read `events` from 0 or with that kind to see it. To catch one event exactly,
 `advance` with `until_kind event_true` tests it every frame. The exception is an event that
-ends the mission: the engine answers "not yet" on the frame an event fires, and that frame is
+ends the mission (for `advance ... until` and `wait_for event_true` alike, which then answer
+"not in mission"): the engine answers "not yet" on the frame an event fires, and that frame is
 the last, so wait for it with `interrupts: ["event"]` or read `events` after the end.
 
 **Repeating a run.** Every single-player game `launch` on a build that has `-seed` gets a seed

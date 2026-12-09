@@ -2085,6 +2085,23 @@ test("a_final_look_is_never_taken_against_another_missions_lists", function(W)
 	eq(changes(H), "END", "and nothing of it is logged against the old run")
 end)
 
+test("a_final_look_is_taken_after_pause_popup_and_death_frames_in_the_mission", function(W)
+	-- Frames that are in the mission but not gameplay (an advance's pause, a popup, the death
+	-- states) must not call the final look off: only a frame OUTSIDE the mission does. Keyed on
+	-- the game state instead, it would drop the look from every advance and every death.
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11; frames(H, 1)
+	for _, st in ipairs({ "GS_STATE_GAME_PAUSED", "GS_STATE_DEATH_DIED", "GS_STATE_DEATH_BLEW_UP" }) do
+		W.state = st; frames(H, 1)
+	end
+	frames(H, 1, true)                               -- a popup's frame
+	on.E2 = true
+	end_the_mission(W)
+	eq(changes(H), "END E2:pending>true:final", "the look still runs at the end")
+end)
+
 test("a_second_level_close_after_a_final_look_compares_nothing", function(W)
 	local on = {}
 	long_mission(W, 3, on)

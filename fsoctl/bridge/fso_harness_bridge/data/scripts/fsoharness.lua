@@ -1959,7 +1959,8 @@ H.POLL_EVERY_SEC = 1.0         -- goals and events are compared once per mission
 H.EVENT_POLL_MAX = 100         -- events compared in one pass after a run's first
 -- event_at: the last event index compared; the next pass goes on from there and round again.
 -- baselined: false until a run's first pass has looked at every event once.
--- final: true once the run's last look (H.final_look) was taken.
+-- final: true once the run's last look (H.final_look) was taken, or called off by a frame
+-- outside the mission (frame_body).
 H.poll_mark = { epoch = nil, goals = {}, events = {}, event_at = 0, baselined = false,
                 final = false }
 
@@ -2083,8 +2084,9 @@ end
 -- What it cannot tell apart: a campaign's red-alert handoff fails what is open, and its "skip
 -- this mission" marks everything complete, BEFORE the mission is stopped (redalert.cpp,
 -- missioncampaign.cpp; read, not run). A look taken on such an end logs that closeout as
--- changes. (In single player both name the next mission first, which H.track_run takes for a
--- new run, so today no look is taken there at all.) Its records carry final_look = true for
+-- changes. (In single player both usually name the next mission first, which H.track_run
+-- takes for a new run, so no look is taken; a skip that offers a loop, or an end with no next
+-- mission, names none, and the look runs.) Its records carry final_look = true for
 -- that reason and because their time is the look's: they follow the run's mission_end record
 -- and carry the mission's last clock reading.
 function H.final_look()
