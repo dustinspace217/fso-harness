@@ -1397,7 +1397,7 @@ end
 
 local ALL_HOOKS = { "On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
                     "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
-                    "On Mission About To End", "On Load Complete" }
+                    "On Mission About To End", "On Load Complete", "On State End" }
 
 test("reply_says_when_the_bridge_took_the_command", function(W)
 	local H = boot(W)
@@ -1694,6 +1694,7 @@ test("goal_changes_are_logged_once_per_change", function(W)
 	eq(#g, 1, "one change"); eq(g[1].status, "complete", "status"); eq(g[1].was, "incomplete", "was")
 	eq(#W.sexps, 0, "event states are not polled without the switch")
 	eq(g[1].first_look, nil, "a change seen after a first look is not marked as one")
+	eq(g[1].final_look, nil, "nor, seen by a pass on a gameplay frame, as a final look")
 end)
 
 test("a_goal_already_decided_at_a_runs_first_look_is_logged_on_that_look", function(W)
@@ -1940,6 +1941,233 @@ test("an_event_that_cannot_be_read_is_reported_once_a_run", function(W)
 	eq(#e, 1, "the readable event is still watched"); eq(e[1].name, "Fine", "which")
 	W.mission_time = 1; frames(H, 1)                 -- a restart is a new run
 	eq(#H.read_events(0, 100, { "events_unwatched" }).events, 2, "a new run says it again")
+end)
+
+-- A mission's end as the engine runs it: the About To End hook with the mission still on, the
+-- mission stopped, then On State End for the state that was left.
+local function end_the_mission(W)
+	fire(W, "On Mission About To End", {})
+	W.in_mission = false
+	fire(W, "On State End", {})
+end
+
+local function changes(H)
+	local got = {}
+	for _, r in ipairs(H.read_events(0, 1000, { "event", "goal", "mission_end" }).events) do
+		got[#got + 1] = r.k == "mission_end" and "END"
+			or (r.name .. ":" .. r.was .. ">" .. r.status .. (r.first_look and ":first" or "")
+			    .. (r.final_look and ":final" or ""))
+	end
+	return table.concat(got, " ")
+end
+
+test("a_change_after_a_runs_last_pass_is_logged_by_a_final_look", function(W)
+	-- 250 events, so a later pass compares only 100 of them. After the run's last pass: E3 (in
+	-- the next pass's reach), E240 (out of it), and the goal.
+	local on = {}
+	long_mission(W, 250, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11; frames(H, 1)
+	on.E3, on.E240 = true, true
+	W.goals[1].isGoalSatisfied = 1
+	W.mission_time = 11.6
+	fire(W, "On Mission About To End", {})
+	eq(changes(H), "END", "nothing is compared with the mission still on")
+	W.in_mission = false
+	local before = #W.sexps
+	fire(W, "On State End", {})
+	eq(events_asked(W, before), 250, "the final look asks about every event")
+	eq(changes(H), "END " .. W.goals[1].Name .. ":incomplete>complete:final "
+		.. "E3:pending>true:final E240:pending>true:final",
+		"after the mission_end record, marked as the final look's")
+	local last = H.read_events(0, 1000, { "event" }).events
+	eq(last[#last].t, 11.6, "at the mission's last clock reading")
+	eq(H.evfile.dirty, false, "and on disk before the debriefing loads")
+	-- a debriefing then rewrites what was left open (here: one more event reads true, the goal
+	-- reads failed); later state ends must not log that
+	on.E5 = true
+	W.goals[1].isGoalSatisfied = 0
+	before = #W.sexps
+	fire(W, "On State End", {})
+	fire(W, "On State End", {})
+	eq(#W.sexps, before, "one final look a run")
+	eq(#H.read_events(0, 1000, { "event", "goal" }).events, 3, "and nothing more logged")
+	-- the next run gets its own: the first gameplay frame after the end is a new run
+	W.in_mission, W.mission_time = true, 1
+	on.E3, on.E240, on.E5 = nil, nil, nil
+	W.goals[1].isGoalSatisfied = 2
+	frames(H, 1)
+	on.E7 = true
+	end_the_mission(W)
+	local e = H.read_events(0, 1000, { "event" }).events
+	eq(e[#e].name .. ":" .. e[#e].was, "E7:pending", "a new run is looked at again at its end")
+end)
+
+test("a_final_look_is_taken_only_for_a_run_that_ended_and_was_watched", function(W)
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	-- no pass yet in this run: nothing to compare against
+	end_the_mission(W)
+	eq(changes(H), "END", "a run the bridge never compared gets no final look")
+	eq(#H.read_events(0, 100, { "mission" }).events, 0, "which would have been its first")
+	W.in_mission, W.mission_time = true, 11
+	frames(H, 1)
+	on.E1 = true
+	-- a state ends inside the mission (the pause screen closing, say)
+	fire(W, "On State End", {})
+	eq(changes(H), "END", "a state end inside a mission is not a final look")
+	-- the mission is off but never ended (no About To End): not this run's end
+	W.in_mission = false
+	fire(W, "On State End", {})
+	eq(changes(H), "END", "nor one with the mission off and no end seen")
+	-- ended but not stopped: no engine path to On State End was found that does this (a failed
+	-- load and a standalone's reset close a level bare, but neither gets here with the mission
+	-- on); this pins the check of the condition the look was measured under
+	W.in_mission = true
+	fire(W, "On Mission About To End", {})
+	fire(W, "On State End", {})
+	eq(changes(H), "END END", "nor one before the mission is stopped")
+	W.in_mission = false
+	fire(W, "On State End", {})
+	eq(changes(H), "END END E1:pending>true:final", "the end itself is")
+	eq(H.errors, 0, "no bridge error on the way")
+end)
+
+test("a_final_look_needs_the_state_end_hook", function(W)
+	-- a build without On State End: as before, nothing looks after the last pass
+	local H = boot(W, { hooks = { "On Mission About To End" } })
+	W.mission_time = 11; frames(H, 1)
+	W.goals[1].isGoalSatisfied = 1
+	fire(W, "On Mission About To End", {})
+	W.in_mission = false
+	eq(W.hooks_added["On State End"], nil, "not subscribed")
+	eq(H.hooks_status["On State End"], "not in this build", "and bridge_info says so")
+	W.state = "GS_STATE_DEBRIEF"
+	frames(H, 2)
+	eq(changes(H), "END", "no final look, and none made up for on a later frame")
+end)
+
+test("a_final_look_compares_goals_when_events_are_not_polled", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })                 -- no poll_events switch
+	W.mission_time = 11; frames(H, 1)
+	W.goals[1].isGoalSatisfied = 0
+	end_the_mission(W)
+	eq(changes(H), "END " .. W.goals[1].Name .. ":incomplete>failed:final", "the goal's last change")
+	eq(#W.sexps, 0, "and no event sexp")
+end)
+
+test("a_final_look_does_not_repeat_the_unwatched_notice", function(W)
+	W.events = { stubs.handle({ Name = "Fine" }), stubs.handle({ Name = "Lights Off (Small)" }) }
+	W.sexp_fn = function() return false end
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11; frames(H, 1)
+	end_the_mission(W)
+	eq(#H.read_events(0, 100, { "events_unwatched" }).events, 1, "said once a run, by the first pass")
+	eq(H.errors, 0, "the unreadable event is passed over at the end too")
+end)
+
+test("a_final_look_is_never_taken_against_another_missions_lists", function(W)
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11; frames(H, 1)
+	-- the run is left WITHOUT a level close (a debriefing posted from the pause screen): no
+	-- About To End, no look, and the debriefing draws frames
+	W.in_mission, W.state = false, "GS_STATE_DEBRIEF"
+	frames(H, 1)
+	-- then another mission is loaded and backed out of at its briefing, which does close a level
+	long_mission(W, 3, { E1 = true, E2 = true })
+	W.goals[1].isGoalSatisfied = 1
+	local before = #W.sexps
+	fire(W, "On Mission About To End", {})
+	fire(W, "On State End", {})
+	eq(#W.sexps, before, "the other mission's events are not asked about")
+	eq(changes(H), "END", "and nothing of it is logged against the old run")
+end)
+
+test("a_final_look_is_taken_after_pause_popup_and_death_frames_in_the_mission", function(W)
+	-- Frames that are in the mission but not gameplay (an advance's pause, a popup, the death
+	-- states) must not call the final look off: only a frame OUTSIDE the mission does. Keyed on
+	-- the game state instead, it would drop the look from every advance and every death.
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11; frames(H, 1)
+	for _, st in ipairs({ "GS_STATE_GAME_PAUSED", "GS_STATE_DEATH_DIED", "GS_STATE_DEATH_BLEW_UP" }) do
+		W.state = st; frames(H, 1)
+	end
+	frames(H, 1, true)                               -- a popup's frame
+	on.E2 = true
+	end_the_mission(W)
+	eq(changes(H), "END E2:pending>true:final", "the look still runs at the end")
+end)
+
+test("an_end_that_names_the_next_mission_first_gets_no_final_look", function(W)
+	-- A campaign red alert or skip names the next mission before the level is closed: the
+	-- About To End hook then sees a new run, and the closeout is not looked at.
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11; frames(H, 1)
+	on.E1, on.E2, on.E3 = true, true, true     -- the closeout
+	W.mission_file = "sm1-02"
+	end_the_mission(W)
+	eq(#H.read_events(0, 1000, { "event", "goal" }).events, 0, "nothing logged as a change")
+	eq(changes(H), "END", "the end itself is logged")
+	eq(H.errors, 0, "and nothing raised on the way")
+end)
+
+test("a_second_level_close_after_a_final_look_compares_nothing", function(W)
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11; frames(H, 1)
+	end_the_mission(W)
+	-- no frame at all, then a load that fails: the lists are another mission's
+	long_mission(W, 3, { E1 = true })
+	local before = #W.sexps
+	fire(W, "On Mission About To End", {})
+	fire(W, "On State End", {})
+	eq(#W.sexps, before, "one final look a run, whatever is loaded since")
+	eq(changes(H), "END END", "nothing logged")
+end)
+
+test("a_final_look_that_raises_is_counted_written_and_not_taken_again", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 11; frames(H, 1)
+	local open = W.goals[1]
+	W.goals = { stubs.handle({ Name = "Seen", isGoalSatisfied = 1 }),
+	            setmetatable({}, { __index = function() stubs.real_error("goal gone") end }) }
+	local errors = H.errors
+	end_the_mission(W)
+	eq(H.errors, errors + 1, "counted, not raised into the engine")
+	eq(H.evfile.dirty, false, "what it logged before raising is on disk")
+	W.goals = { open }
+	open.isGoalSatisfied = 0
+	fire(W, "On State End", {})
+	eq(H.errors, errors + 1, "and it is not taken again")
+	eq(#H.read_events(0, 100, { "goal" }).events, 1, "so a debriefing's rewrite is not logged")
+end)
+
+test("an_advance_that_runs_into_a_missions_end_carries_the_final_looks_record", function(W)
+	W.events = { stubs.handle({ Name = "Finish" }) }
+	local on = false
+	W.sexp_fn = function(text) return on and string.find(text, "is-event-true", 1, true) ~= nil end
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 5; frames(H, 1)
+	send(W, 1, "advance", { seconds = 60, interrupts = { "event" }, pause_after = false })
+	frames(H, 1)
+	on = true
+	W.mission_time = 5.4
+	end_the_mission(W)
+	W.state = "GS_STATE_DEBRIEF"
+	frames(H, 1)
+	local r = reply(W, 1).result
+	eq(r.stopped_because, "mission_end", "the end is why it stopped, not the record")
+	eq(r.interrupt.name, "Finish", "the final look's record is shown as what it was waiting for")
+	eq(r.interrupt.final_look, true, "marked as such")
+	eq(r.event_counts.event, 1, "and is in its digest")
 end)
 
 test("the_event_log_is_copied_to_disk_in_chunks", function(W)
