@@ -36,12 +36,14 @@ class FakePactl:
 
     def __init__(self, sinks=(), inputs=(), modules_text="", sources=(), outputs=()):
         self.sinks, self.inputs, self.modules_text = list(sinks), list(inputs), modules_text
+        self.clients = []                     # set by a test that needs `list clients`
         self.sources, self.outputs, self.calls = list(sources), list(outputs), []
 
     def __call__(self, *args):
         self.calls.append(args)
         replies = {("-f", "json", "list", "short", "sinks"): self.sinks,
                    ("-f", "json", "list", "sink-inputs"): self.inputs,
+                   ("-f", "json", "list", "clients"): self.clients,
                    ("-f", "json", "list", "short", "sources"): self.sources,
                    ("-f", "json", "list", "short", "source-outputs"): self.outputs}
         if args in replies:
@@ -106,11 +108,20 @@ def test_sink_names_carry_the_runtime_root_tag(tmp_path, monkeypatch):
 def test_engine_env_uses_the_real_runtime_socket_and_never_reconnects(tmp_runtime, monkeypatch):
     monkeypatch.setattr(sound, "_runtime_dir", lambda: "/run/user/4242")
     monkeypatch.setenv("PULSE_SERVER", "tcp:elsewhere:4713")        # an inherited remote server
+    monkeypatch.setenv("PIPEWIRE_REMOTE", "/elsewhere/pipewire-9")  # an inherited other server
     env = sound.engine_env("s1")
     assert env["PULSE_SERVER"] == "unix:/run/user/4242/pulse/native"
-    assert env["PULSE_SINK"] == sound.sink_name("s1") and env["ALSOFT_DRIVERS"] == "pulse"
-    assert set(env["PULSE_PROP"].split()) == {"node.dont-reconnect=true",
-                                              "node.dont-fallback=true"}
+    assert env["PIPEWIRE_REMOTE"] == "/run/user/4242/pipewire-0"
+    assert env["PULSE_SINK"] == sound.sink_name("s1")
+    # Only the two backends whose device names the harness writes; never ALSA/OSS, where a
+    # name miss could not be caught by check_device_names.
+    assert env["ALSOFT_DRIVERS"] == "pipewire,pulse"
+    want = {"node.dont-reconnect=true", "node.dont-fallback=true"}
+    assert set(env["PULSE_PROP"].split()) == want
+    # PIPEWIRE_PROPS is SPA-JSON: the same two pairs inside braces.
+    pw = env["PIPEWIRE_PROPS"].strip()
+    assert pw.startswith("{") and pw.endswith("}")
+    assert set(pw[1:-1].split()) == want
 
 
 def test_runtime_dir_prefers_xdg_and_falls_back_to_the_uid_folder(monkeypatch):
@@ -377,9 +388,11 @@ def test_orphans_are_this_roots_dead_sinks_minus_those_still_recorded(tmp_runtim
 
 # ---- routing check ---------------------------------------------------------------------------
 
-def _routing(monkeypatch, inputs):
+def _routing(monkeypatch, inputs, clients=()):
     sinks = [{"index": 72, "name": "speakers"}, {"index": 90, "name": sound.sink_name("s1")}]
-    monkeypatch.setattr(sound, "_pactl", FakePactl(sinks=sinks, inputs=inputs))
+    fake = FakePactl(sinks=sinks, inputs=inputs)
+    fake.clients = list(clients)
+    monkeypatch.setattr(sound, "_pactl", fake)
 
 
 def _input(index, sink, pid="4242", props=True):
@@ -403,6 +416,48 @@ def test_verify_routing_fails_closed(tmp_runtime, monkeypatch, inputs, words):
     with pytest.raises(HarnessError) as e:
         sound.verify_routing(4242, "s1")
     assert e.value.code == EXIT_LAUNCH and words in e.value.message
+
+
+def _native(index, sink, client):
+    """A native PipeWire stream: no pid of its own, only the index of the client that owns it."""
+    return {"index": index, "sink": sink, "client": str(client),
+            "properties": {"node.name": "fs2_open"}}
+
+
+def test_verify_routing_finds_a_native_stream_through_its_client(tmp_runtime, monkeypatch):
+    # OpenAL's PipeWire backend: the pid is on the client (pipewire.sec.pid), not the stream.
+    _routing(monkeypatch, [_native(5, 90, 33), _native(6, 72, 34)],
+             clients=[{"index": 33, "properties": {"pipewire.sec.pid": "4242"}},
+                      {"index": 34, "properties": {"pipewire.sec.pid": "999"}}])
+    assert sound.verify_routing(4242, "s1") == {"sink": sound.sink_name("s1"), "streams": 1}
+
+
+def test_verify_routing_fails_closed_for_a_native_stream_on_the_speakers(tmp_runtime, monkeypatch):
+    _routing(monkeypatch, [_native(5, 72, 33)],
+             clients=[{"index": 33, "properties": {"pipewire.sec.pid": "4242"}}])
+    with pytest.raises(HarnessError) as e:
+        sound.verify_routing(4242, "s1")
+    assert e.value.code == EXIT_LAUNCH and "speakers" in e.value.message
+
+
+def test_client_pid_prefers_the_kernel_pid_over_the_claimed_one(tmp_runtime, monkeypatch):
+    # A client that claims the engine's pid but is really process 999 does not own the stream.
+    _routing(monkeypatch, [_native(5, 72, 33)],
+             clients=[{"index": 33, "properties": {"pipewire.sec.pid": "999",
+                                                   "application.process.id": "4242"}}])
+    with pytest.raises(HarnessError) as e:
+        sound.verify_routing(4242, "s1")
+    assert "no audio stream" in e.value.message
+
+
+def test_a_client_with_only_a_claimed_pid_owns_nothing(tmp_runtime, monkeypatch):
+    # application.process.id is set by the client itself; without the protocol's sec.pid the
+    # stream matches no engine, so the check fails closed instead of trusting the claim.
+    _routing(monkeypatch, [_native(5, 90, 33)],
+             clients=[{"index": 33, "properties": {"application.process.id": "4242"}}])
+    with pytest.raises(HarnessError) as e:
+        sound.verify_routing(4242, "s1")
+    assert "no audio stream" in e.value.message
 
 
 # ---- launcher wiring -------------------------------------------------------------------------
@@ -605,3 +660,4 @@ def test_runner_gives_a_sound_session_the_engine_env_and_others_none(tmp_runtime
     quiet = _sess()
     assert runner.main(quiet.id) == 0
     assert "PULSE_SINK" not in got and "PULSE_PROP" not in got
+    assert "PIPEWIRE_PROPS" not in got and "PIPEWIRE_REMOTE" not in got
