@@ -189,6 +189,8 @@ Discussions. Phase 3 gets its own full QA.
   loudly; crash_report returns core None; the guide names the argument, path, sound and crash limits
   (the docs cache key and qtFRED's AppRun have no signal). Obsolete if release builds stop being run
   through AppRun.
+  UPDATE (issue #17): done, by starting the engine with the script's library folder instead of
+  teaching each part about the script. A changed script is run as before, with a launch warning.
 - **DEF-Q-06** · found by FB-3, FB-4, FB-6, FB-7, FB-8 (Fable seat on rounds 9-14) and FR12-4/-5/-6 ·
   decided at round 16 · defer target: one cleanup PR after PR #1 merges (issue #18; Dustin, 2026-12-06,
   to "after this PR merges, one cleanup PR for issue #18": "Agreed") · LOW · Code that later fix
@@ -217,7 +219,6 @@ Discussions. Phase 3 gets its own full QA.
 |---|---|---|---|---|
 | DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14) | open |
 | DEF-Q-02 | LOW | Trace runs in every session though only fixed-step runs compare | Phase 3 | open |
-| DEF-Q-05 | MEDIUM | AppRun sessions: crash_report core match, --sound, unquoted arguments, docs cache key, qtFRED AppRun | own PR, indefinite (#17) | open |
 
 ### Resolved
 | ID | Severity | Title | Resolved by |
@@ -225,5 +226,6 @@ Discussions. Phase 3 gets its own full QA.
 | DEF-Q-06 | LOW | Unscanned handling and events cap marker could be simpler | closed with issue #18 on 2026-12-06: both are kept on purpose (they work, and removing either changes behaviour on configurations that have not been run); the small leftovers are issue #31 |
 | DEF-Q-07 | LOW | Bridge `check` does not refuse a hook-less damage condition (unreachable fallback) | this change (issue #20): the hook test sits in H.damage_check, which `check`, `wait` and `advance` all evaluate through. A session started by an older fsoctl runs the older bridge and is not changed by it |
 | DEF-Q-08 | LOW | CI never runs the MCP self-test | 057910a (#30): the Linux and Windows jobs run the setup script and a missing venv fails there |
-| DEF-Q-03 | MEDIUM | AppImage engines cannot be scanned | 08c8e0f: the feature scan reads the engine a release's AppRun starts; release builds run unpacked through AppRun, the way they have been run here. The other AppRun gaps are DEF-Q-05 |
+| DEF-Q-03 | MEDIUM | AppImage engines cannot be scanned | 08c8e0f: the feature scan reads the engine a release's AppRun starts; release builds run unpacked through AppRun, the way they have been run here. The other AppRun gaps were DEF-Q-05 (resolved, issue #17) |
+| DEF-Q-05 | MEDIUM | AppRun sessions: crash_report core match, --sound, unquoted arguments, docs cache key, qtFRED AppRun | issue #17: the harness does what an unchanged AppRun does and starts the engine itself (fsoctl/release.py). Residual: the feature scan is still read from disk again after the launch (`launcher._repeatability`) |
 | DEF-Q-04 | MEDIUM | Default seed on unscanned builds | 08c8e0f: the harness's release path (an unpacked AppRun) is scanned, so it keeps its seed (Dustin, 2026-12-06: "I want you to be able to continue using the harness as you have been"). Accepted residual: a packed AppImage stays unscanned and gets a seed only when one is given (Dustin, same day: "I have never been asked or thought about appimage releases in the context of this harness") |

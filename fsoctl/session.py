@@ -10,7 +10,7 @@ import os
 import secrets
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from . import paths, platform
@@ -75,8 +75,8 @@ class Session:
     desktop: str | None = None
     visible: bool = False
     # An unpacked release started through its AppRun: the engine file that script runs and the
-    # library folder it sets (release.engine_of), recorded at launch. None for every other build:
-    # `binary` is the engine then.
+    # library folder it sets (release.engine_of), recorded at launch. None for everything else,
+    # which is run as `binary`.
     engine: str | None = None
     lib_dir: str | None = None
     # Working folder: a shadow folder for runs that write output files; None means fs2path.
@@ -272,7 +272,17 @@ def load(sid: str) -> Session:
     record = _read_record(paths.session_dir(sid) / "session.json")
     if record is None:
         raise HarnessError(EXIT_NOT_FOUND, f"no session {sid}", "use `fsoctl list`")
-    return Session(**record)
+    return _session_from(record)
+
+
+def _session_from(record: dict) -> Session:
+    """Build a Session from a record read from disk, leaving out fields this version does not know.
+
+    WHY: copies of the harness of different ages share one runtime root (a worktree beside the
+    installed one), and one record with a new field made `list`, and with it every launch, fail in
+    the older copy (seen 2026-12-14)."""
+    known = {f.name for f in fields(Session)}
+    return Session(**{k: v for k, v in record.items() if k in known})
 
 
 def list_sessions() -> list[Session]:
@@ -281,7 +291,7 @@ def list_sessions() -> list[Session]:
     for d in sorted(paths.runtime_root().iterdir()):
         record = _read_record(d / "session.json", look_again=paths.is_session_id(d.name))
         if record is not None:
-            out.append(Session(**record))
+            out.append(_session_from(record))
     return sorted(out, key=lambda s: s.created)
 
 

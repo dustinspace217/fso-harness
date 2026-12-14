@@ -116,6 +116,16 @@ def pytest_collection_modifyitems(config, items):
                                                     "links (Windows: turn on Developer Mode)"))
 
 
+@pytest.fixture(autouse=True)
+def no_real_runtime(monkeypatch, request, tmp_path):
+    """Keep every unit test out of the user's real runtime root, whether or not it asks for
+    tmp_runtime. Born 2026-12-14: a test that made a session record without it left 194 records
+    among the user's own. Not the real tiers, whose own fixtures choose the root."""
+    if any(request.node.get_closest_marker(m) for m in ("engine", "qtfred", "vulkan", "sound")):
+        return
+    monkeypatch.setenv("FSO_HARNESS_RUNTIME", str(tmp_path / "unasked-runtime"))
+
+
 @pytest.fixture
 def tmp_runtime(tmp_path, monkeypatch):
     """Point the harness runtime root at a private temp dir for one test; return that dir.
@@ -168,7 +178,7 @@ def no_real_pulse(monkeypatch, request, tmp_path):
     def refuse(*args):
         raise sound.PactlMissing(EXIT_LAUNCH, "pactl is not installed (test stub)", "")
     monkeypatch.setattr(sound, "_pactl", refuse)
-    monkeypatch.setattr(sound, "check_device_names", lambda binary, sid, lib_dir: None)
+    monkeypatch.setattr(sound, "check_device_names", lambda binary, sid, lib_dir, cwd: None)
     monkeypatch.setattr(sound, "_runtime_dir", lambda: str(tmp_path))
 
 

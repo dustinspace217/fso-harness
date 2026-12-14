@@ -197,7 +197,7 @@ def _names_reply(monkeypatch, playback, capture, code=0, ldd=LDD):
 def test_device_name_check_passes_when_both_names_are_listed(tmp_runtime, monkeypatch):
     seen = _names_reply(monkeypatch, ["Speakers", sound.sink_name("s1")],
                         ["Mic", sound.capture_name("s1")])
-    sound.check_device_names("/opt/fso/bin/fs2_open", "s1")
+    sound.check_device_names("/opt/fso/bin/fs2_open", "s1", None, "/g")
     assert seen["ldd"] == ["ldd", "/opt/fso/bin/fs2_open"]
     assert seen["argv"][-1] == "/opt/fso/bin/libopenal.so.1"      # what the loader picks
     assert seen["argv"][1] == "-I"                                   # isolated, never -i
@@ -207,7 +207,7 @@ def test_device_name_check_passes_when_both_names_are_listed(tmp_runtime, monkey
     assert seen["env"]["HOME"] != sound.os.environ.get("HOME")          # no user alsoft.conf
     assert seen["env"]["XDG_CONFIG_HOME"] == seen["env"]["HOME"]
     assert seen["kw"] == {"capture_output": True, "text": True, "check": False,
-                          "timeout": sound._PACTL_TIMEOUT}
+                          "timeout": sound._PACTL_TIMEOUT, "cwd": "/g"}
 
 
 @pytest.mark.parametrize("ldd", ["\tlibc.so.6 => /lib64/libc.so.6 (0x1)\n",       # not linked
@@ -217,7 +217,7 @@ def test_device_name_check_refuses_when_the_engines_openal_is_unknown(tmp_runtim
     seen = _names_reply(monkeypatch, [sound.sink_name("s1")], [sound.capture_name("s1")],
                         ldd=ldd)
     with pytest.raises(HarnessError) as e:
-        sound.check_device_names("/x/fs2_open", "s1")
+        sound.check_device_names("/x/fs2_open", "s1", None, "/g")
     assert "cannot tell which libopenal" in e.value.message and "argv" not in seen
 
 
@@ -227,14 +227,14 @@ def test_device_name_check_refuses_a_missing_name(tmp_runtime, monkeypatch, miss
     capture = ["Mic"] + ([] if missing == "capture" else [sound.capture_name("s1")])
     _names_reply(monkeypatch, playback, capture)
     with pytest.raises(HarnessError) as e:
-        sound.check_device_names("/x/fs2_open", "s1")
+        sound.check_device_names("/x/fs2_open", "s1", None, "/g")
     assert e.value.code == EXIT_LAUNCH and "does not list" in e.value.message
 
 
 def test_device_name_check_refuses_when_openal_cannot_be_listed(tmp_runtime, monkeypatch):
     _names_reply(monkeypatch, [], [], code=1)
     with pytest.raises(HarnessError) as e:
-        sound.check_device_names("/x/fs2_open", "s1")
+        sound.check_device_names("/x/fs2_open", "s1", None, "/g")
     assert "could not list" in e.value.message
 
 
@@ -463,7 +463,7 @@ def test_prepare_creates_the_sink_and_names_it_in_prefs(launchable, monkeypatch)
     checked = []
     monkeypatch.setattr(sound, "check_device_names", lambda *args: checked.append(args))
     sess = launcher._prepare(LaunchRequest(binary="/bin/true", sound=True))[0]
-    assert checked == [(sess.binary, sess.id, None)]
+    assert checked == [(sess.binary, sess.id, None, sess.fs2path)]
     assert sess.sound and sess.sound_module == 536870999
     ini = (session.prefs_dir(sess) / "fs2_open.ini").read_text()
     assert f"PlaybackDevice={sound.sink_name(sess.id)}" in ini

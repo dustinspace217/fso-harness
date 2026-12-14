@@ -8,8 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import crash, docs, features, launcher, release, session, sound
+from fsoctl import (crash, docs, features, game, launcher, record, release, runner, session,
+                    sound)
 from fsoctl.launcher import LaunchRequest
+
+# The real check, captured at import, before conftest's autouse fixture replaces it.
+_REAL_CHECK = sound.check_device_names
 
 pytestmark = pytest.mark.linux                 # AppRun is a Linux release's script
 
@@ -34,6 +38,7 @@ def make(root: Path, script: str = GAME, name: str = "fs2_open_26_2_0_x64_SSE2")
     (root / "AppRun").write_text(script, encoding="utf-8")
     for f in (engine, root / "AppRun"):
         f.chmod(0o755)
+    (root / "bin" / "fs2_open_25_0_0_x64_SSE2").write_text("another engine", encoding="utf-8")
     return str(root / "AppRun")
 
 
@@ -64,13 +69,42 @@ def test_both_shipped_scripts_are_read(tmp_path, script, name):
     GAME.replace("exec ", "exec gdb --args "),
     GAME.replace("$@", "-nosound $@"),
     GAME.replace("bin/fs2_open_26_2_0_x64_SSE2", "bin/../../evil/fs2_open_x"),
-    GAME + "#" * release._READ_MAX + "\necho more\n",          # the part not read counts too
-    "#!/bin/sh\n\xff\xfe payload\n",
+    GAME.replace("fs2_open_26_2_0_x64_SSE2", "fs2_open_26_2_0_x64_SSE2;reboot"),
+    GAME.replace("readlink -f", "readlink"),                 # another folder
+    GAME.replace('/lib:"$', '/lib64:"$'),
+    GAME.replace('"${HERE}"/lib:"$LD_LIBRARY_PATH"', '"$LD_LIBRARY_PATH":"${HERE}"/lib'),
+    GAME + "\n" * release._SIZE_MAX + "echo more\n",           # more text than is read
+    b"#!/bin/sh\n\xff\xfe\x00 payload\n",                    # not text at all
 ])
-def test_any_other_script_is_left_alone(tmp_path, script):
-    binary = make(tmp_path / "r", script)
+def test_any_other_script_is_left_alone(tmp_path, tmp_runtime, script):
+    binary = make(tmp_path / "r")
+    data = script if isinstance(script, bytes) else script.encode()
+    Path(binary).write_bytes(data)
     assert release.engine_of(binary) is None
     assert launcher.engine_command(_sess(binary)) == [binary]
+
+
+def test_a_changed_apprun_keeps_its_hooks_and_is_named_in_a_warning(tmp_path, tmp_runtime):
+    # QA AT-2/CR-1: run as it is, but never silently, and its engine can still be read.
+    binary = make(tmp_path / "r", GAME.replace("exec ", "export MESA_DEBUG=1\nexec "))
+    engine = tmp_path / "r" / "bin" / "fs2_open_26_2_0_x64_SSE2"
+    engine.write_bytes(b"\0-seed\0On Ship Damage\0")
+    assert release.engine_of(binary) is None and release.named_engine(binary) == str(engine)
+    assert features.of(binary)["hooks"] == ["On Ship Damage"]
+    (warning,) = launcher._unknown_script(_sess(binary))
+    assert binary in warning and "crash_report finds no core dump" in warning
+    assert launcher._unknown_script(_sess(make(tmp_path / "ok"))) == []
+    assert launcher._unknown_script(_sess("/bin/true")) == []
+
+
+def test_a_record_with_a_field_of_a_newer_version_is_still_read(tmp_path, tmp_runtime):
+    # 2026-12-14: this branch's records made `list`, and with it every launch, fail in the
+    # installed copy that shared the runtime root.
+    sess = _sess("/bin/true")
+    path = session.run_dir(sess) / "session.json"
+    record_ = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**record_, "from_the_future": 1}), encoding="utf-8")
+    assert session.load(sess.id) == sess and session.list_sessions() == [sess]
 
 
 def test_no_release_where_there_is_none(tmp_path):
@@ -80,8 +114,12 @@ def test_no_release_where_there_is_none(tmp_path):
     engine.unlink()
     assert release.engine_of(binary) is None                 # a script naming an engine not there
     assert release.engine_of(str(tmp_path / "nothing")) is None
-    # env would read "x=y/..." as one more variable, so such a path keeps its script
-    assert release.engine_of(make(tmp_path / "x=y")) is None
+    # env would read "x=y/..." as one more variable and the loader splits at the other two, so
+    # such a path keeps its script; the engine can still be read
+    for name in ("x=y", "x:y", "x;y"):
+        odd = make(tmp_path / name)
+        assert release.engine_of(odd) is None
+        assert Path(release.named_engine(odd)).parent == tmp_path / name / "bin"
 
 
 @pytest.mark.parametrize("kept", [None, "/my/libs"])
@@ -112,6 +150,49 @@ def test_a_sandboxed_engine_gets_no_library_folder_of_the_caller(tmp_path, tmp_r
     sess = _sess(make(tmp_path / "r"), network="sandbox")
     assert launcher.engine_command(sess)[:2] == ["/usr/bin/env",
                                                  f"LD_LIBRARY_PATH={tmp_path / 'r' / 'lib'}"]
+
+
+@pytest.mark.parametrize("network, in_match", [("real", False), ("private", False),
+                                               ("sandbox", False), (None, True)])
+def test_the_release_is_started_inside_every_wrapper(tmp_path, tmp_runtime, monkeypatch, network,
+                                                     in_match):
+    # env and its variable come after nsenter, unshare and bwrap: in front of them, or in their
+    # own environment, a stranger's libraries would be loaded into the wrapper, on the host.
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    monkeypatch.setattr(runner.match, "load", lambda mid: None)
+    monkeypatch.setattr(runner.match, "nsenter_prefix", lambda m: ["nsenter", "--"])
+    sess = _sess(make(tmp_path / "r"), network=network)
+    sess.display = ":7"
+    if in_match:
+        sess.match, sess.role, sess.port = "m0a1b2c3d", "client", 7808
+    argv = runner.engine_argv(sess, {}, 3, 4)
+    at = argv.index("/usr/bin/env")
+    assert argv[at:at + 3] == ["/usr/bin/env", f"LD_LIBRARY_PATH={sess.lib_dir}", sess.engine]
+    assert not any("LD_LIBRARY_PATH" in a for a in argv[:at])
+    if network == "sandbox":
+        assert argv[at - 1] == "--"
+        # the whole release folder is shown, so the engine finds its libraries
+        assert argv[argv.index(str(tmp_path / "r")) - 1] == "--ro-bind"
+
+
+def test_a_replay_and_the_lua_check_find_the_release_again(tmp_path, tmp_runtime, monkeypatch):
+    fs2 = tmp_path / "FS2"
+    fs2.mkdir()
+    monkeypatch.setenv("FS2PATH", str(fs2))
+    sess = _sess(make(tmp_path / "r"), mods=())
+    again = record.launch_request_for(sess)
+    assert release.engine_of(again.binary) == (sess.engine, sess.lib_dir)
+    # api_docs stores by the AppRun it is given; the lua verb asks by the recorded engine, and keeps
+    # doing so when another release is unpacked over the folder (QA AT-3)
+    stored = docs.cache_dir(sess.binary, [])
+    assert docs.cache_dir(sess.engine, []) == stored
+    asked = []
+    monkeypatch.setattr(game, "_gate", lambda *a: None)
+    monkeypatch.setattr(game, "_require_game", lambda sid: sess)
+    monkeypatch.setattr(game.docs, "cached_reference", lambda b, mods: asked.append(b))
+    monkeypatch.setattr(game, "call", lambda *a: {})
+    game.lua(sess.id, "return 1")
+    assert asked == [sess.engine]
 
 
 def test_qtfred_starts_the_same_way(tmp_path, tmp_runtime, monkeypatch):
@@ -167,19 +248,50 @@ def test_the_openal_check_reads_the_bundled_library(tmp_path, monkeypatch):
     seen = {}
 
     def run(argv, **kw):
-        seen.update(argv=argv, env=kw["env"])
-        out = "\tlibopenal.so.1 => /r/lib/libopenal.so.1 (0x1)\n"
+        seen.update(argv=argv, env=kw["env"], cwd=kw["cwd"])
+        out = "\tlibopenal.so.1 => /r (1)/lib/libopenal.so.1 (0x1)\n"
         return subprocess.CompletedProcess(argv, 0, out, "")
     monkeypatch.setattr(sound.subprocess, "run", run)
     monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
-    assert sound._openal_lib("/r/bin/fs2_open_x", "/r/lib") == "/r/lib/libopenal.so.1"
-    assert seen["argv"] == ["ldd", "/r/bin/fs2_open_x"]
+    assert sound._openal_lib("/r/bin/fs2_open_x", "/r/lib", "/g") == "/r (1)/lib/libopenal.so.1"
+    # in the engine's folder: an empty LD_LIBRARY_PATH entry means the current one (QA AT-1)
+    assert seen["argv"] == ["ldd", "/r/bin/fs2_open_x"] and seen["cwd"] == "/g"
     assert seen["env"]["LD_LIBRARY_PATH"] == "/r/lib"
     monkeypatch.setenv("LD_LIBRARY_PATH", "/my/libs")
-    sound._openal_lib("/r/bin/fs2_open_x", "/r/lib")
+    sound._openal_lib("/r/bin/fs2_open_x", "/r/lib", "/g")
     assert seen["env"]["LD_LIBRARY_PATH"] == "/r/lib:/my/libs"
-    sound._openal_lib("/x/fs2_open")
+    sound._openal_lib("/x/fs2_open", None, "/g")
     assert seen["env"]["LD_LIBRARY_PATH"] == "/my/libs"
+
+
+def test_the_launchs_sound_check_gets_the_engine_and_its_libraries(tmp_path, monkeypatch):
+    # From the launch's call down to both children: ldd and the one that lists the devices.
+    got = []
+
+    def run(argv, **kw):
+        got.append((kw["env"].get("LD_LIBRARY_PATH"), kw["cwd"]))
+        names = {"playback": [sound.sink_name("s1")], "capture": [sound.capture_name("s1")]}
+        out = ("\tlibopenal.so.1 => /r/lib/libopenal.so.1 (0x1)\n" if argv[0] == "ldd"
+               else json.dumps(names))
+        return subprocess.CompletedProcess(argv, 0, out, "")
+    monkeypatch.setattr(sound.subprocess, "run", run)
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    _REAL_CHECK("/r/bin/fs2_open_x", "s1", "/r/lib", "/g")
+    assert got == [("/r/lib", "/g")] * 2
+
+
+def test_a_release_launched_with_sound_is_checked_by_its_engine(tmp_path, tmp_runtime,
+                                                                monkeypatch):
+    fs2 = tmp_path / "FS2"
+    fs2.mkdir()
+    monkeypatch.setenv("FS2PATH", str(fs2))
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda path: {"updated": False})
+    monkeypatch.setattr(launcher, "check_capacity", lambda: [])
+    monkeypatch.setattr(sound, "create_sink", lambda sid: 1)
+    asked = []
+    monkeypatch.setattr(sound, "check_device_names", lambda *args: asked.append(args))
+    sess = launcher._prepare(LaunchRequest(binary=make(tmp_path / "r"), sound=True))[0]
+    assert asked == [(sess.engine, sess.id, sess.lib_dir, str(fs2))] and sess.lib_dir
 
 
 def test_a_release_is_scanned_through_its_engine(tmp_path, tmp_runtime):

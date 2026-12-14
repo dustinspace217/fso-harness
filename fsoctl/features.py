@@ -94,8 +94,7 @@ def of(binary: str) -> dict:
     An unreadable binary gives no flags and no hooks (the launch's own binary check reports
     that case); the bridge then subscribes to nothing optional.
     """
-    found_engine = release.engine_of(binary)       # AppRun holds none of the engine's strings
-    b = Path(found_engine[0] if found_engine else binary)
+    b = Path(release.named_engine(binary) or binary)     # AppRun holds none of these strings
     try:
         key = _key(b)
     except OSError:

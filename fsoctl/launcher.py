@@ -144,9 +144,9 @@ def engine_command(sess: session.Session) -> list[str]:
     """
     if sess.engine is None or sess.lib_dir is None:
         return [sess.binary]
-    kept = "" if sess.network == "sandbox" else os.environ.get("LD_LIBRARY_PATH", "")
-    folders = ":".join(p for p in (sess.lib_dir, kept) if p)
-    return ["/usr/bin/env", f"LD_LIBRARY_PATH={folders}", sess.engine]
+    kept = None if sess.network == "sandbox" else os.environ.get("LD_LIBRARY_PATH")
+    return ["/usr/bin/env", f"LD_LIBRARY_PATH={release.library_path(sess.lib_dir, kept)}",
+            sess.engine]
 
 
 def _qtfred_argv(sess: session.Session) -> list[str]:
@@ -1241,7 +1241,8 @@ def _prepare(req: LaunchRequest,
                 s.sound_module = module
             sess = session.update(sess.id, keep_module)      # first: the except below needs it
             sound.write_device_prefs(session.prefs_dir(sess), sess.id)
-            sound.check_device_names(sess.engine or sess.binary, sess.id, sess.lib_dir)
+            sound.check_device_names(sess.engine or sess.binary, sess.id, sess.lib_dir,
+                                     sess.cwd or sess.fs2path)
     except BaseException as e:      # incl. SystemExit/KeyboardInterrupt (fix-wave-2 R3)
         # No scope exists yet, so nothing calls stop for this session: unload its sink here.
         sink_error = (sound.remove_sink(sess.sound_module, sess.id)
@@ -1581,6 +1582,17 @@ def _warnings(req: LaunchRequest, found: dict) -> list[str]:
     return []
 
 
+def _unknown_script(sess: session.Session) -> list[str]:
+    """Return a warning when the binary is a script that starts an FSO engine but is not exactly a
+    release's AppRun (release.py): it is run as it is, and what goes by the engine's path then
+    misses (issue #17). Without it crash_report's empty answer reads like a slow core dump."""
+    if sess.engine is not None or not release.named_engine(sess.binary):
+        return []
+    return [f"{sess.binary} starts an engine but is not a release's unchanged AppRun, so it is run "
+            "as it is: crash_report finds no core dump, --sound is refused, and an argument with a "
+            "space may arrive in pieces; give the engine itself as the binary to avoid that"]
+
+
 def _dropped_seed(req: LaunchRequest, switches: dict) -> str | None:
     """Return a warning when the request carries a seed and the launch did not pass it (the
     build's scan found no -seed flag, see _repeat_switches), else None. Without it the reply only
@@ -1624,7 +1636,7 @@ def launch(req: LaunchRequest) -> dict:
         routing = None
         if sess.sound:
             routing = sound.verify_routing(sess.engine_pid or 0, sess.id)
-        warnings = _warnings(req, found)
+        warnings = _warnings(req, found) + _unknown_script(sess)
         dropped = _dropped_seed(req, sess.switches)
         if dropped:
             warnings.append(dropped)
@@ -1666,7 +1678,8 @@ def _repeatability(sess: session.Session) -> dict | None:
     if sess.kind != "game":
         return None
     return features.repeatability(sess.switches.get("seed"), sess.extra_args,
-                                  features.of(sess.binary), multiplayer=sess.role is not None)
+                                  features.of(sess.engine or sess.binary),
+                                  multiplayer=sess.role is not None)
 
 
 def run_to_exit(req: LaunchRequest, timeout: float) -> session.Session:

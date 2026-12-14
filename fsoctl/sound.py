@@ -37,7 +37,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import paths, session
+from . import paths, release, session
 from .errors import EXIT_LAUNCH, HarnessError
 
 PREFIX = "fsoh_"
@@ -161,18 +161,20 @@ def write_device_prefs(prefs: Path, sid: str) -> None:
 
 
 def _loader_env(lib_dir: str | None) -> dict:
-    """Return this process's environment with `lib_dir` in front of LD_LIBRARY_PATH, as an
-    unpacked release's engine gets it (launcher.engine_command); unchanged when it is None."""
+    """Return this process's environment with the LD_LIBRARY_PATH the engine will have: changed
+    only for an unpacked release (lib_dir; release.library_path)."""
     env = dict(os.environ)
     if lib_dir:
-        env["LD_LIBRARY_PATH"] = ":".join(p for p in (lib_dir, env.get("LD_LIBRARY_PATH")) if p)
+        env["LD_LIBRARY_PATH"] = release.library_path(lib_dir, env.get("LD_LIBRARY_PATH"))
     return env
 
 
-def _openal_lib(binary: str, lib_dir: str | None = None) -> str:
+def _openal_lib(binary: str, lib_dir: str | None, cwd: str) -> str:
     """Return the path of the libopenal the engine at `binary` loads, as the dynamic loader
     resolves it (`ldd`: RPATH, LD_LIBRARY_PATH, RUNPATH, then the system paths). Receives lib_dir
-    (an unpacked release's library folder, or None). Raises EXIT_LAUNCH when it cannot be resolved.
+    (an unpacked release's library folder, or None) and cwd (the engine's working folder: an empty
+    or relative entry in LD_LIBRARY_PATH means that folder, so ldd asked from elsewhere could name
+    another library; QA AT-1). Raises EXIT_LAUNCH when it cannot be resolved.
 
     WHY ldd and not a guess: the build may link a prebuilt OpenAL Soft through its RPATH or the
     system one (lib/OpenAL.cmake), and the check is only worth anything if it lists the same
@@ -180,19 +182,19 @@ def _openal_lib(binary: str, lib_dir: str | None = None) -> str:
     """
     try:
         out = subprocess.run(["ldd", binary], capture_output=True, text=True, check=False,
-                             timeout=_PACTL_TIMEOUT, env=_loader_env(lib_dir)).stdout
+                             timeout=_PACTL_TIMEOUT, env=_loader_env(lib_dir), cwd=cwd).stdout
     except (OSError, subprocess.TimeoutExpired) as e:
         raise HarnessError(EXIT_LAUNCH, f"ldd {binary} failed: {e}",
                            "launch without --sound") from e
     for line in out.splitlines():
         name, _, rest = line.strip().partition(" => ")
         if name.startswith("libopenal.so") and rest.startswith("/"):
-            return rest.split(" (", 1)[0]
+            return rest.rsplit(" (", 1)[0]       # the address; the path may hold " (" itself
     raise HarnessError(EXIT_LAUNCH, f"cannot tell which libopenal {binary} loads (ldd)",
                        "launch without --sound")
 
 
-def check_device_names(binary: str, sid: str, lib_dir: str | None = None) -> None:
+def check_device_names(binary: str, sid: str, lib_dir: str | None, cwd: str) -> None:
     """Fail unless the engine's OpenAL lists the session sink and its monitor under the names
     write_device_prefs gives the engine.
 
@@ -204,12 +206,12 @@ def check_device_names(binary: str, sid: str, lib_dir: str | None = None) -> Non
     empty HOME (the engine has a private one, so neither reads the user's alsoft.conf); opens
     no device.
     """
-    lib = _openal_lib(binary, lib_dir)
+    lib = _openal_lib(binary, lib_dir, cwd)
     script = Path(__file__).with_name("openal_names.py")
     with tempfile.TemporaryDirectory(prefix="fsoh-openal-") as home:
         env = dict(_loader_env(lib_dir), **engine_env(sid), HOME=home, XDG_CONFIG_HOME=home)
         try:
-            out = subprocess.run([sys.executable, "-I", str(script), lib], env=env,
+            out = subprocess.run([sys.executable, "-I", str(script), lib], env=env, cwd=cwd,
                                  capture_output=True, text=True, check=False,
                                  timeout=_PACTL_TIMEOUT)
             lists = json.loads(out.stdout) if out.returncode == 0 else None
