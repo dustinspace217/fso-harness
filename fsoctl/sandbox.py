@@ -199,28 +199,28 @@ def _private_places() -> list[tuple[Path, str]]:
     """Return (real path, what it is) for what no folder shown to the sandbox may hold.
 
     The home folder is $HOME's and the account's own, which differ in a job given a scratch HOME
-    (QA WP-4). The socket folders: bound over the sandbox's own /tmp or beside its /run, the
-    host's would be back inside (QA WP-1, probed 2026-12-14: with /tmp bound, every X socket of
-    the machine was there).
+    (QA WP-4); either may be missing (a service, a container) and is then left out. The socket
+    folders: the sandbox has its own /tmp and no /run, and a bind of the host's would put them
+    back (QA WP-1, probed 2026-12-14: with /tmp bound, every X socket of the machine was there).
     """
     import pwd  # noqa: PLC0415 - Linux only, and Windows imports this module (never runs it)
-    places = [(str(Path.home()), "your home folder"),
+    places = [(os.environ.get("HOME", ""), "your home folder"),
               ("/tmp/.X11-unix", "the desktop's X sockets"),
               (f"/run/user/{os.getuid()}", "your session's sockets")]
     with contextlib.suppress(KeyError):         # an account with no passwd entry (a container)
         places.append((pwd.getpwuid(os.getuid()).pw_dir, "your home folder"))
     # realpath, not Path.resolve(): it never raises, a link loop included (QA XK-1).
-    return [(Path(os.path.realpath(p)), name) for p, name in places]
+    return [(Path(os.path.realpath(p)), name) for p, name in places if p]
 
 
 def _check_may_show(folder: Path, what: str) -> None:
     """Refuse (EXIT_LAUNCH) a folder the sandbox may be asked to show that holds a private place.
 
-    Receives a real path and what it is, for the message. So /, /tmp, the home folder and what
-    holds it are refused. WHY only these: a folder below home may be the one the user means, the
-    whole home folder never is, and one careless path gets there (a build unpacked straight into
-    ~ or /tmp, or a list entry "$LIBRARY/" with LIBRARY unset, which is "/"). QA SA-2, SA-4,
-    AT-1, AT-2.
+    Receives a real path and what it is, for the message. So /, /tmp, /run/user, the home folder
+    and what holds it are refused. WHY only these: a folder below home may be the one the user
+    means, the whole home folder never is, and one careless path gets there (a build unpacked
+    straight into ~ or /tmp, or a list entry "$LIBRARY/" with LIBRARY unset, which is "/"). QA
+    SA-2, SA-4, AT-1, AT-2.
     """
     for place, name in _private_places():
         if place.is_relative_to(folder):
@@ -248,12 +248,12 @@ def mod_folders() -> list[Path]:
             raise HarnessError(EXIT_LAUNCH, f"{what} is not an absolute path",
                                "write each folder in full (no ~), with ':' and no space "
                                "between them")
-        if os.path.islink(entry.rstrip("/")):
+        if os.path.islink(os.path.normpath(entry)):     # "Cool/" and "Cool/." are Cool
             # A mod listed by its own folder, deleted and unpacked again, could come back as a link
             # the archive chose, and the list would follow it (QA AT-4, XK-2).
             raise HarnessError(EXIT_LAUNCH, f"{what} is itself a link",
-                               "list the real folder; if you did not make that link, a mod may "
-                               "have brought it")
+                               "ask the user whether they made that link: a mod archive may have "
+                               "brought it")
         try:
             folder = Path(entry).resolve()
         except (OSError, RuntimeError) as e:    # a link loop: see mod_targets
@@ -279,7 +279,8 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
     home folder and the like (~/.ssh still passes), and "looks like a mod" (so does any folder
     holding a `data` folder).
     A name that breaks either rule is refused (EXIT_LAUNCH), not skipped: skipped, the engine
-    would run without the mod and say nothing (cross-family XFA-1). The launch calls this before
+    would run without the mod and say nothing (cross-family XFA-1). (A link that leads nowhere
+    is still skipped.) The launch calls this before
     any scope starts (launcher._check_sandbox), the runner again when it builds the bwrap
     command. A link below
     the top folder that stays inside FS2PATH is allowed: FS2PATH is bound whole, so it reaches
@@ -328,7 +329,7 @@ def check_bound_folders(binary: str, fs2path: str) -> None:
     the binary's folder and FS2PATH are bound whole (_binds). Called like mod_targets, by the
     launch before any scope starts and by the runner when it builds the command. The third
     caller-chosen bind, a shadow working folder, must lie in the runtime root
-    (launcher._check_folders) and holds links only."""
+    (launcher._check_folders); the harness makes it, of links only (shadowdir)."""
     _check_may_show(Path(binary).resolve().parent, "the engine's folder")
     _check_may_show(Path(fs2path).resolve(), "FS2PATH")
 

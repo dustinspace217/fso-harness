@@ -117,7 +117,7 @@ elsewhere and link them in yourself, list the folders that hold them in `FSO_HAR
 Code, run `mcp/register.sh` again with it set, and with your other variables, since it replaces the
 registration. Everything under a listed folder can be shown to the engine, so list folders that
 hold only mods, or one mod's own folder, by their real names: an entry that is itself a link, or
-that holds your home folder or `/tmp`, is refused. Only
+that holds your home folder, `/tmp` or `/run/user`, is refused. Only
 the top folder of a name may be such a link; one further down that leads out of FS2PATH is always refused.
 
 An engine build is not a mod. A Knossos library keeps builds in its `bin` folder (a package

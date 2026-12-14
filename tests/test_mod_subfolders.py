@@ -335,6 +335,21 @@ def test_a_linked_home_build_or_game_folder_is_seen_through(fs2, tmp_path, monke
         raise KeyError(uid)
     monkeypatch.setattr("pwd.getpwuid", nobody)
     sandbox.check_bound_folders(str(real / "fs2_open"), str(fs2))
+    monkeypatch.delenv("HOME")                      # a container: no home at all, nothing raised
+    monkeypatch.chdir(real)                         # and none taken to mean the current folder
+    sandbox.check_bound_folders(str(real / "fs2_open"), str(fs2))
+
+
+@pytest.mark.linux
+def test_a_home_that_cannot_be_resolved_raises_nothing(fs2, tmp_path, monkeypatch):
+    # QA XK-1: Path.resolve() raises on a link loop (Python 3.12) or a folder it may not search.
+    def refuses(self, *a, **k):
+        raise RuntimeError("Symlink loop")
+    monkeypatch.setenv("HOME", str(tmp_path / "loop"))
+    with monkeypatch.context() as m:
+        m.setattr(Path, "resolve", refuses)
+        places = [p for p, name in sandbox._private_places() if name == "your home folder"]
+    assert places[0] == tmp_path / "loop"
 
 
 @pytest.mark.linux
@@ -350,12 +365,14 @@ def test_a_listed_folder_that_became_a_link_is_refused(fs2, tmp_path, monkeypatc
     assert sandbox.mod_targets(str(fs2), ["Cool"]) == [str(cool)]
     cool.rmdir()
     os.symlink(secret, cool)
-    with pytest.raises(HarnessError) as e:
-        sandbox.mod_targets(str(fs2), ["Cool"])
-    assert e.value.code == EXIT_LAUNCH
-    assert e.value.message == f"FSO_HARNESS_MOD_FOLDERS entry {f'{cool}/'!r} is itself a link"
-    assert e.value.hint == ("list the real folder; if you did not make that link, a mod may have "
-                            "brought it")
+    for entry in (str(cool), f"{cool}/", f"{cool}/.", f"{cool}/./"):       # one folder, four ways
+        monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", entry)
+        with pytest.raises(HarnessError) as e:
+            sandbox.mod_targets(str(fs2), ["Cool"])
+        assert e.value.code == EXIT_LAUNCH
+        assert e.value.message == f"FSO_HARNESS_MOD_FOLDERS entry {entry!r} is itself a link"
+        assert e.value.hint == ("ask the user whether they made that link: a mod archive may have "
+                                "brought it")
 
 
 @pytest.mark.linux

@@ -6,6 +6,7 @@ real audit log.
 no_update_check (autouse): fsoctl's update check is off (the switch, inherited by child
 processes) and urlopen is replaced by a stand-in that fails the test at teardown if it is reached.
 fresh_scope_cache (autouse): launcher's per-process scope cache starts empty in every test.
+no_listed_mod_folders (autouse): FSO_HARNESS_MOD_FOLDERS is unset except in the engine tier.
 no_real_pulse (autouse): sound._pactl raises PactlMissing and sound.check_device_names passes
 unless a test replaces them, and the sound lock lives in the test's temp folder, so no test
 loads, unloads or lists anything on the user's real sound server. Engine-tier tests included:
