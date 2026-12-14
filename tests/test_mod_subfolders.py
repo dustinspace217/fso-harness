@@ -109,11 +109,12 @@ def test_a_mod_the_engine_would_load_nothing_of_is_refused(fs2, monkeypatch):
     # named by itself it loaded nothing, and the launch said nothing.
     monkeypatch.setenv("FS2PATH", str(fs2))
     for d in ("pack/b_core/DATA", "pack/a_vp", "pack/notes", "vpcs", "Upper/Data", "empty",
-              "odd/x.vp", "deep/a/b/data"):
+              "odd/x.vp", "deep/a/b/data", "movies"):
         (fs2 / d).mkdir(parents=True)
-    for f in ("pack/mod.json", "pack/a_vp/x.VP", "vpcs/a.vpc", "odd/data", "root_fs2.vp"):
+    for f in ("pack/mod.json", "pack/a_vp/x.VP", "vpcs/a.vpc", "odd/data", "movies/intro.OGG",
+              "root_fs2.vp"):
         (fs2 / f).touch()
-    fine = ["pack/a_vp", "pack/b_core", "vpcs", "Upper"]
+    fine = ["pack/a_vp", "pack/b_core", "vpcs", "Upper", "movies"]
     assert paths.find_mods(fine) == fine
     for mod, hint in (("pack", "2 of its subfolders are mods; name the ones you need, as "
                                "'pack/a_vp', 'pack/b_core'"),
@@ -124,7 +125,7 @@ def test_a_mod_the_engine_would_load_nothing_of_is_refused(fs2, monkeypatch):
             paths.find_mods(["MVPS-4.7.3", mod])
         assert e.value.code == EXIT_USAGE and e.value.hint == hint
         assert e.value.message == (f"mod {mod!r} holds nothing the engine loads: no data folder "
-                                   "and no .vp file that is really there")
+                                   "and no .vp or .vpc archive that is really there")
     with pytest.raises(HarnessError) as e:
         paths.find_mods(["root_fs2.vp"])
     assert e.value.message == "mod 'root_fs2.vp' is not a folder in FS2PATH"
@@ -436,11 +437,12 @@ def test_a_mod_whose_own_links_lead_nowhere_inside_is_refused(fs2, tmp_path, mon
 def test_a_mod_name_is_looked_up_as_the_engine_does(fs2, tmp_path, monkeypatch):
     # cmdline.cpp handle_unix_modlist: exactly, then per folder by strcasecmp. QA FR-2, FR-3.
     monkeypatch.setenv("FS2PATH", str(fs2))
-    for d in ("Two/Sub/data", "Two/data", "TWO/data", "\u00c9t\u00e9/data", "Only/Sub/data"):
+    for d in ("Two/Sub/data", "Two/data", "TWO/data", "\u00c9t\u00e9/data", "Only/Sub/data",
+              "Only/data"):
         (fs2 / d).mkdir(parents=True)
     (fs2 / "only").touch()                                         # a file is no mod folder
     assert paths.find_mods(["Two", "TWO", "two/sub"]) == ["Two", "TWO", "Two/Sub"]    # exact wins
-    assert paths.find_mods(["ONLY/sub"]) == ["Only/Sub"]
+    assert paths.find_mods(["ONLY/sub", "ONLY"]) == ["Only/Sub", "Only"]
     with pytest.raises(HarnessError, match="is not a folder in FS2PATH"):
         paths.find_mods(["\u00e9t\u00e9"])                           # only A to Z are folded
     with pytest.raises(HarnessError) as e:

@@ -109,9 +109,9 @@ bash mcp/register.sh             # registers it with Claude Code at user scope (
 (`trollferno-1.0.0/trollferno`), which is where a Knossos/Nebula package keeps its `data`.
 Refused everywhere: `..`, a leading or trailing `/`, `//`, `\`, `:`, a comma inside a name, and
 names made only of dots and spaces. Refused too, because the engine would start without the mod and
-say nothing: a name with no folder in FS2PATH, and a folder with neither a `data` folder nor a `.vp`
-file in it (a package may keep its mods one level down: name those). Upper and lower case of A to Z
-do not matter, as in the engine, unless two folders differ in nothing else.
+say nothing: a name with no folder in FS2PATH, and a folder with neither a `data` folder nor an
+archive (`.vp`, `.vpc`) in it (a package may keep its mods one level down: name those). Upper and
+lower case of A to Z do not matter, as in the engine, unless two folders differ in nothing else.
 
 In `--network sandbox` a mod folder that is a link out of FS2PATH is refused, because a downloaded
 mod archive can carry links and the engine would be shown whatever they point at. If you keep mods

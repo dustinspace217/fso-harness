@@ -11,6 +11,7 @@ def _fake_fs2(tmp_path):
     (fs2 / "data").mkdir(parents=True)
     (fs2 / "MVPS").mkdir()
     (fs2 / "root_fs2.vp").write_bytes(b"VPVP")
+    (fs2 / "a.vpc").write_bytes(b"VPVP")
     (fs2 / "sexps.html").write_text("user's old file")
     return fs2
 
@@ -19,8 +20,8 @@ def _fake_fs2(tmp_path):
 def test_make_links_folders_and_vp_files_only(tmp_path):
     fs2 = _fake_fs2(tmp_path)
     sh = shadowdir.make(fs2, tmp_path / "shadow")
-    assert sorted(p.name for p in sh.iterdir()) == ["MVPS", "data", "fso_harness_bridge",
-                                                     "root_fs2.vp"]
+    assert sorted(p.name for p in sh.iterdir()) == ["MVPS", "a.vpc", "data",
+                                                     "fso_harness_bridge", "root_fs2.vp"]
     assert all((sh / n).is_symlink() for n in ("MVPS", "data", "root_fs2.vp"))
     # The bridge link exists before the bridge is installed (launch installs it later).
     assert (sh / "fso_harness_bridge").is_symlink() and not (sh / "fso_harness_bridge").exists()
@@ -82,5 +83,5 @@ def test_links_to_folders_say_so_even_when_the_folder_is_not_there_yet(tmp_path,
         made[self.name] = target_is_directory
     monkeypatch.setattr(shadowdir.Path, "symlink_to", record)
     shadowdir.make(_fake_fs2(tmp_path), tmp_path / "shadow")
-    assert made == {"MVPS": True, "data": True, "root_fs2.vp": False,
+    assert made == {"MVPS": True, "data": True, "a.vpc": False, "root_fs2.vp": False,
                     "fso_harness_bridge": True}

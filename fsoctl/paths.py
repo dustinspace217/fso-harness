@@ -163,11 +163,12 @@ def is_archive(name: str) -> bool:
 
 
 def _loads(folder: str) -> bool:
-    """Whether the engine loads anything of a mod folder: from a `data` folder or an archive at
-    its top. A link that leads nowhere is neither."""
+    """Whether the engine loads anything of a mod folder: a `data` folder, or an archive or a movie
+    or sound file at its top (cfile.cpp, CF_TYPE_ROOT). A link that leads nowhere is none."""
     try:
         return any(os.path.isdir(os.path.join(folder, d)) if fold(d) == b"data" else
-                   is_archive(d) and os.path.isfile(os.path.join(folder, d))
+                   (is_archive(d) or fold(d).endswith((b".mve", b".ogg")))
+                   and os.path.isfile(os.path.join(folder, d))
                    for d in os.listdir(folder))
     except OSError:
         return False
@@ -209,7 +210,7 @@ def _find_mod(given: str, game: str) -> str:
         raise HarnessError(EXIT_USAGE, f"mod {given!r} cannot be read: {e.strerror}",
                            "check the folder's permissions") from None
     raise HarnessError(EXIT_USAGE, f"mod {given!r} holds nothing the engine loads: no data folder "
-                       "and no .vp file that is really there",
+                       "and no .vp or .vpc archive that is really there",
                        f"{len(inner)} of its subfolders are mods; name the ones you need, as "
                        f"{', '.join(shown(d) for d in inner[:20])}" if inner else
                        "if one is a link, its disk may not be mounted; the mod may also be "
