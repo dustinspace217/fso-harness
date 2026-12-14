@@ -41,6 +41,7 @@ import argparse
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from . import platform, update
@@ -110,13 +111,24 @@ def _git(git: str, *args: str, timeout: float = _LOCAL_TIMEOUT_SEC) -> subproces
     password prompt nobody can answer (a program the user's own git configuration names, such
     as ssh, can still ask in its own way). Raises EXIT_TIMEOUT when git does not finish in
     `timeout` seconds and EXIT_FAILED when it cannot be started.
+
+    WHY files and not pipes: after a timeout on Windows, subprocess.run waits for every process
+    that holds the pipes, and Git for Windows' git.exe is a wrapper around the real git. Measured
+    in the VM (2026-12-14): a 1 s limit returned after 15 s with pipes, when the helper ended,
+    and after 1 s with files. The helpers themselves are not ended, on either system.
     """
     env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECTS}
     env["GIT_TERMINAL_PROMPT"] = "0"
     try:
-        return subprocess.run([git, "-C", str(REPO), *_GIT_OPTIONS, *args], env=env,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout, check=False)
+        with (tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out,
+              tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err):
+            done = subprocess.run([git, "-C", str(REPO), *_GIT_OPTIONS, *args], env=env,
+                                  stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                  timeout=timeout, check=False)
+            for f in (out, err):
+                f.seek(0)
+            done.stdout, done.stderr = out.read(), err.read()
+            return done
     except subprocess.TimeoutExpired as e:
         raise HarnessError(EXIT_TIMEOUT, f"git {args[0]} did not finish in {timeout:.0f}s",
                            f"run `git status` in {REPO}. If it was the merge: no changes "
@@ -139,12 +151,16 @@ def _at_terminal() -> bool:
     """True when stdin AND stdout are both terminals.
 
     WHY both: what an agent's shell hands a command as stdin differs by system (a pipe, the null
-    device), and whether a null device counts as a terminal is the C runtime's call, not ours.
-    A shell that captures the command's output reads it through a pipe, which is a terminal
-    nowhere. The price: `fsoctl update | tee log` at a real terminal needs --yes.
+    device). A shell that captures the command's output reads it through a pipe, which is a
+    terminal nowhere. The price: `fsoctl update | tee log` at a real terminal needs --yes.
+    WHY the size too: on Windows the null device says it is a terminal (measured in the VM,
+    2026-12-14), so a job with both streams sent to NUL passed. Only a real one has a size.
     """
     try:
-        return all(s is not None and s.isatty() for s in (sys.stdin, sys.stdout))
+        if not all(s is not None and s.isatty() for s in (sys.stdin, sys.stdout)):
+            return False
+        os.get_terminal_size(sys.stdout.fileno())
+        return True
     except (AttributeError, ValueError, OSError):   # a stand-in with no isatty; a closed stream
         return False
 

@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -524,6 +525,9 @@ class _Stream:
     def isatty(self) -> bool:
         return self.terminal
 
+    def fileno(self) -> int:
+        return 1
+
     def write(self, text: str) -> int:
         return len(text)
 
@@ -532,7 +536,9 @@ class _Stream:
 
 
 def _streams(monkeypatch, stdin: object, stdout: object) -> None:
-    """Put stand-ins in place of the two streams; True/False make a _Stream."""
+    """Put stand-ins in place of the two streams; True/False make a _Stream (a terminal has a
+    size)."""
+    monkeypatch.setattr(selfupdate.os, "get_terminal_size", lambda fd: (80, 24))
     for name, value in (("stdin", stdin), ("stdout", stdout)):
         monkeypatch.setattr(selfupdate.sys, name,
                             _Stream(value) if isinstance(value, bool) else value)
@@ -556,6 +562,37 @@ def test_at_a_terminal_it_runs_without_the_flag(world, monkeypatch):
     world.release("0.3.0")
     _streams(monkeypatch, True, True)
     assert world.run()["updated"] is True
+
+
+def test_a_null_device_that_says_it_is_a_terminal_is_none(world, monkeypatch):
+    # Issue #26: NUL does on Windows, so a scheduled job with both streams on it updated unasked.
+    _streams(monkeypatch, True, True)
+
+    def no_size(fd):
+        raise OSError(6, "The handle is invalid")
+    monkeypatch.setattr(selfupdate.os, "get_terminal_size", no_size)
+    _refused(world, flags=())
+
+
+def test_both_streams_on_the_real_null_device_are_no_terminal():
+    child = "import sys; from fsoctl import selfupdate; sys.exit(int(selfupdate._at_terminal()))"
+    done = subprocess.run([sys.executable, "-c", child], cwd=REPO, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, timeout=60, check=False)
+    assert done.returncode == 0
+
+
+def test_the_time_limit_holds_while_a_helper_of_git_keeps_its_output_open(world, monkeypatch):
+    # Issue #26: on Windows the wait went on until the helper ended. The stand-in for git starts
+    # a helper, as Git for Windows' wrapper does, and neither ends in time.
+    real = subprocess.run
+    helper = [sys.executable, "-c", "import time; time.sleep(20)"]
+    wrapper = f"import subprocess; subprocess.run({helper!r})"
+    monkeypatch.setattr(selfupdate.subprocess, "run",
+                        lambda argv, **kw: real([sys.executable, "-c", wrapper], **kw))
+    start = time.monotonic()
+    with pytest.raises(HarnessError) as e:
+        selfupdate._git("git", "fetch", timeout=1)
+    assert e.value.code == EXIT_TIMEOUT and time.monotonic() - start < 10
 
 
 @pytest.mark.parametrize("kind", ["missing", "closed", "not-a-stream"])
@@ -676,7 +713,8 @@ def test_git_gets_no_stdin_no_prompts_and_a_timeout(world, monkeypatch):
 
     def fake_run(argv, **kw):
         seen.update(argv=argv, **kw)
-        return subprocess.CompletedProcess(argv, 0, "abc\n", "")
+        kw["stdout"].write("abc\n")
+        return subprocess.CompletedProcess(argv, 0)
     monkeypatch.setattr(selfupdate.subprocess, "run", fake_run)
     monkeypatch.setenv("GIT_DIR", "/elsewhere")
     assert selfupdate._head("/usr/bin/git") == "abc"

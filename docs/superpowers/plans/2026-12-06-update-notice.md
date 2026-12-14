@@ -225,3 +225,7 @@ overlapping local edit makes git refuse and leaves the file.
   whether a null device counts as a terminal there. Why: neither could be run during this
   review. Signal: issue #26 holds both probes. Fix direction: `win_scope.run`'s kill-on-close
   job; `GetConsoleMode` if the probe says so. Obsolete if: the probes show neither happens.
+  RESOLVED 2026-12-14 (issue #26): both happen, measured in the Windows VM. With pipes a 1 s limit
+  returned after 15.1 s, when the helper ended; with files as git's output, after 1.0 s, so files
+  it is, and no job object (a helper that outlives a fetch does no harm). `NUL` says it is a
+  terminal but has no size, which `_at_terminal` now asks for.
