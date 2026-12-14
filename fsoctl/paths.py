@@ -49,11 +49,11 @@ def sandbox_root() -> Path:
     """Return the folder (mode 0700, created) holding sandbox sessions' prefs folders on disk.
 
     $FSO_HARNESS_SANDBOX_ROOT (a disk with more room; tests) else
-    $XDG_CACHE_HOME/fso-harness/sandbox-runs else ~/.cache/fso-harness/sandbox-runs. WHY on disk and not in the runtime root (QA 2026-11-13
-    AT2-1/SA2-1): the runtime root is the user's /run/user tmpfs (a few GB free); an untrusted
-    engine filling its prefs there fills the folder the desktop's sockets live in, and the
-    scope's memory limit is larger than that tmpfs. On disk the per-file limit and the runner's
-    size watchdog (runner._Watchdog) stop it first.
+    $XDG_CACHE_HOME/fso-harness/sandbox-runs else ~/.cache/fso-harness/sandbox-runs. WHY on disk
+    and not in the runtime root (QA 2026-11-13 AT2-1/SA2-1): the runtime root is the user's
+    /run/user tmpfs (a few GB free); an untrusted engine filling its prefs there fills the folder
+    the desktop's sockets live in, and the scope's memory limit is larger than that tmpfs. On disk
+    the per-file limit and the runner's size watchdog (runner._Watchdog) stop it first.
     """
     override = os.environ.get("FSO_HARNESS_SANDBOX_ROOT")
     root = Path(override) if override else platform.dirs.sandbox_root()
