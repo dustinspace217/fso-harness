@@ -70,6 +70,14 @@ def test_open_passes_on_what_the_launch_warned_about(tmp_path, tmp_runtime, monk
     monkeypatch.setattr(fred, "_LAYOUT_SETTLE", 0)
     assert fred.open("m.fs2", binary="/bin/true")["warnings"] == ["software"]
 
+    def no_window(sess):
+        raise HarnessError(EXIT_TIMEOUT, "no window")
+    monkeypatch.setattr(fred, "_window", no_window)
+    monkeypatch.setattr(launcher, "stop", lambda sid: None)
+    with pytest.raises(HarnessError) as e:
+        fred.open("m.fs2", binary="/bin/true")
+    assert e.value.details == {"id": s.id, "launch_warnings": ["software"]}
+
 
 # ---- SF-17: save waits for a stable size ------------------------------------------------------
 

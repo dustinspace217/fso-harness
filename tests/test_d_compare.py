@@ -2,7 +2,7 @@
 import pytest
 
 from fsoctl import compare, features, scenario, session
-from fsoctl.errors import EXIT_LAUNCH, HarnessError
+from fsoctl.errors import EXIT_LAUNCH, EXIT_TIMEOUT, HarnessError
 
 
 def _state(goals=("G",), events=("E",), truncated=False):
@@ -252,6 +252,22 @@ def test_compare_runs_default_to_xvfb(monkeypatch):
     monkeypatch.setattr(compare.platform, "NAME", "windows")     # QA XFA-1/XFK-1
     compare._run_once("/a", {}, [], "opengl")
     assert seen == ["xvfb", "auto", "auto"]
+
+
+def test_a_failed_run_still_says_what_its_launch_warned_about(monkeypatch):
+    # issue #31: the warnings went down with the reply, though they help most then.
+    def fails(sid, steps):
+        raise HarnessError(EXIT_TIMEOUT, "goal not met", "wait longer", {"last": 3})
+    stopped, told = [], iter([["seed 7 was not passed"], []])
+    monkeypatch.setattr(compare.launcher, "launch", lambda req: {"id": "s1", "renderer": "opengl",
+                                                                 "warnings": next(told)})
+    monkeypatch.setattr(compare.scenario, "run", fails)
+    monkeypatch.setattr(compare.launcher, "stop", stopped.append)
+    for want in ({"launch_warnings": ["seed 7 was not passed"]}, {}):
+        with pytest.raises(HarnessError, match="goal not met") as e:
+            compare._run_once("/a", {}, [], "opengl")
+        assert e.value.details == {"last": 3, "id": "s1", **want}
+    assert stopped == ["s1", "s1"]
 
 
 def test_renderer_compare_reports_different_displays(fake_runs):

@@ -148,6 +148,9 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
     r = launcher.launch(req)
     try:
         snaps = scenario.run(r["id"], steps)
+    except HarnessError as e:
+        e.with_launch(r)
+        raise
     finally:
         launcher.stop(r["id"])
     return {"id": r["id"], "renderer": r["renderer"], "display_server": r.get("display_server"),

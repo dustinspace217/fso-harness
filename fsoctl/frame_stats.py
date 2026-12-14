@@ -105,14 +105,23 @@ def frame_stats(mods: list[str], mission: str, seconds: float = 30.0, binary: st
                         skip_command_briefing=True, skip_briefing=True, cwd=str(shadow),
                         extra_args=["-profile_write_file"])
     launched = launcher.launch(req)
-    sid = launched["id"]
+    try:
+        return {"renderer": renderer, **_measure(launched["id"], seconds, shadow),
+                "warnings": launched.get("warnings") or []}
+    except HarnessError as e:
+        e.with_launch(launched)
+        raise
+
+
+def _measure(sid: str, seconds: float, shadow: Path) -> dict:
+    """Let session `sid` play `seconds` of mission time, stop it, and return frame_stats' reply
+    without the launch's part. shadow: its working folder, where the engine writes the CSV."""
     try:
         game.wait_for(sid, "state", "GS_STATE_GAME_PLAY", timeout=240)
         c0 = game.call(sid, "clock")
         if c0.get("mission_time") is None:
             raise HarnessError(EXIT_ENGINE, "the bridge clock gave no mission_time",
-                               "the mission must be running while frame_stats measures",
-                               {"id": sid})
+                               "the mission must be running while frame_stats measures")
         game.wait_for(sid, "mission_time", c0["mission_time"] + seconds,
                       timeout=seconds * 10 + 60)
         c1 = game.call(sid, "clock")
@@ -121,15 +130,13 @@ def frame_stats(mods: list[str], mission: str, seconds: float = 30.0, binary: st
         launcher.stop(sid)
     csv = Path(shadow) / "profiling.csv"
     if not csv.exists():
-        raise HarnessError(EXIT_ENGINE, "profiling.csv was not written", "see `fsoctl log`",
-                           {"id": sid})
+        raise HarnessError(EXIT_ENGINE, "profiling.csv was not written", "see `fsoctl log`")
     frames_ns = durations(csv.read_text(encoding="utf-8"))
     info = session.load(sid).exit_info
-    return {"id": sid, "renderer": renderer, **_windowed(sid, frames_ns, c0, c1),
+    return {"id": sid, **_windowed(sid, frames_ns, c0, c1),
             "window_method": WINDOW_METHOD, "window": {"start": c0, "end": c1},
             "whole_run": summarise(frames_ns), "exit_info": info,
-            "clean_exit": bool(info) and info.get("returncode") == 0, "csv": str(csv),
-            "warnings": launched.get("warnings") or []}
+            "clean_exit": bool(info) and info.get("returncode") == 0, "csv": str(csv)}
 
 
 def _cfg(p: argparse.ArgumentParser) -> None:

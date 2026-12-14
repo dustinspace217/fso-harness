@@ -131,7 +131,8 @@ def test_no_mission_time_fails_loudly(run):
 def test_window_past_the_recorded_frames_fails_loudly(run):
     # The profile holds 80 frames; a window claimed to end at frame 120 cannot be cut from it.
     run["clocks"] = [_clock(7.5, 37.5, 90), _clock(9.0, 39.0, 120)]
+    run["launch"] = {"warnings": ["software"]}
     with pytest.raises(HarnessError) as e:
         frame_stats.frame_stats([], "m.fs2", seconds=1.5, binary="/bin/true")
     assert e.value.code == EXIT_ENGINE and "window" in e.value.message
-    assert e.value.details.get("id")
+    assert e.value.details.get("id") and e.value.details["launch_warnings"] == ["software"]

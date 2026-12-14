@@ -159,7 +159,7 @@ def open(mission: str, mods: list[str] | None = None, binary: str | None = None,
     except BaseException as e:   # also SystemExit from fsoctl's SIGTERM handler (C8)
         launcher.stop(r["id"])
         if isinstance(e, HarnessError):
-            e.details.setdefault("id", r["id"])
+            e.with_launch(r)
         raise
     return {"id": r["id"], "mission_copy": copy, "source": source, "skipped_archives": skipped,
             "warnings": r.get("warnings") or []}
