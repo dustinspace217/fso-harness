@@ -118,7 +118,9 @@ def test_the_fingerprint_splits_a_comma_entry_like_the_engine(fs2):
 
 @pytest.mark.linux
 @pytest.mark.symlinks
-def test_the_sandbox_binds_a_subfolder_whose_package_is_a_link_out_of_fs2path(fs2, tmp_path):
+def test_the_sandbox_binds_a_subfolder_whose_package_is_a_link_out_of_fs2path(
+        fs2, tmp_path, monkeypatch):
+    monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", str(tmp_path / "library"))
     # A package folder in FS2PATH may be a link into another library; the sandbox must bind
     # the real subfolder, or the engine inside finds nothing there.
     lib = tmp_path / "library" / "tvwp-1.0.1"
@@ -126,6 +128,59 @@ def test_the_sandbox_binds_a_subfolder_whose_package_is_a_link_out_of_fs2path(fs
     os.symlink(lib, fs2 / "tvwp-1.0.1")
     got = sandbox.mod_targets(str(fs2), ["MVPS-4.7.3,tvwp-1.0.1/tvwp_core", PKG])
     assert got == [str((lib / "tvwp_core").resolve())]
+
+
+@pytest.mark.linux
+@pytest.mark.symlinks
+@pytest.mark.parametrize("where", ["root", "parent", "home", "ssh", "looks_like_a_mod"])
+def test_a_top_level_link_out_of_fs2path_is_refused_unless_its_folder_is_listed(
+        fs2, tmp_path, monkeypatch, where):
+    # Issue #43: an archive extracted into FS2PATH picks its own top-level names and can carry
+    # links, so a top-level link is no proof that the user made it. `ln -s / Evil` had the
+    # sandbox bind the whole disk. The last case is why a "does it look like a mod" test would
+    # not do: any folder with a `data` folder in it would pass.
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / "taxes" / "data").mkdir(parents=True)
+    target = {"root": Path("/"), "parent": fs2.parent, "home": home, "ssh": home / ".ssh",
+              "looks_like_a_mod": home / "taxes"}[where]
+    os.symlink(target, fs2 / "Evil")
+    # A listed library does not open anything beside it.
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", str(tmp_path / "library"))
+    with pytest.raises(HarnessError) as e:
+        sandbox.mod_targets(str(fs2), ["MVPS-4.7.3,Evil"])
+    assert e.value.code == EXIT_LAUNCH
+    assert e.value.message == (f"mod 'Evil' is a link to {target.resolve()}, outside FS2PATH and "
+                               "the folders listed in FSO_HARNESS_MOD_FOLDERS")
+    assert "network" not in e.value.hint     # QA CR-2: never point the way out of the sandbox
+
+
+@pytest.mark.linux
+@pytest.mark.symlinks
+def test_the_listed_mod_folders_are_compared_by_their_real_paths(fs2, tmp_path, monkeypatch):
+    # A sibling whose name starts the same is not inside; a link to the library, a library
+    # listed second, and empty or relative entries (which would mean the caller's own folder)
+    # are all read as a user would expect.
+    lib = tmp_path / "lib"
+    (lib / "Mod" / "data").mkdir(parents=True)
+    (tmp_path / "lib-private").mkdir()
+    os.symlink(lib, tmp_path / "alias")
+    os.symlink(lib / "Mod", fs2 / "Good")
+    os.symlink(tmp_path / "lib-private", fs2 / "Beside")
+    monkeypatch.chdir(tmp_path)
+    for listed in (f"{tmp_path / 'other'}:{lib}", str(tmp_path / "alias"), f":{lib}:"):
+        monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", listed)
+        assert sandbox.mod_targets(str(fs2), ["Good"]) == [str((lib / "Mod").resolve())]
+        with pytest.raises(HarnessError):
+            sandbox.mod_targets(str(fs2), ["Beside"])
+    for listed in ("", ":", ".", "lib", "./lib"):
+        monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", listed)
+        with pytest.raises(HarnessError):
+            sandbox.mod_targets(str(fs2), ["Good"])
+    monkeypatch.delenv("FSO_HARNESS_MOD_FOLDERS")
+    with pytest.raises(HarnessError):
+        sandbox.mod_targets(str(fs2), ["Good"])
 
 
 @pytest.mark.linux
@@ -233,8 +288,8 @@ def test_the_launch_refuses_a_sandbox_link_before_any_scope_starts(fs2, tmp_runt
     with pytest.raises(HarnessError) as e:
         launcher._check_sandbox(req)
     assert e.value.code == EXIT_LAUNCH
-    assert e.value.hint == ("link the folder it points to into FS2PATH at the top level, and "
-                            "name that")
+    assert e.value.hint == ("link the folder it points to into FS2PATH at the top level, name "
+                            "that, and list its folder in FSO_HARNESS_MOD_FOLDERS")
     assert "network" not in e.value.hint     # QA CR-2: never point the way out of the sandbox
 
 

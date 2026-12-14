@@ -108,8 +108,13 @@ bash mcp/register.sh             # registers it with Claude Code at user scope (
 (`MVPS-4.7.3`), or a folder inside one written with `/` on every system
 (`trollferno-1.0.0/trollferno`), which is where a Knossos/Nebula package keeps its `data`.
 Refused everywhere: `..`, a leading or trailing `/`, `//`, `\`, `:`, a comma inside a name, and
-names made only of dots and spaces. In `--network sandbox` only the top folder of a name may be
-a link out of FS2PATH; a link further down that leads out of FS2PATH is refused.
+names made only of dots and spaces.
+
+In `--network sandbox` a mod folder that is a link out of FS2PATH is refused, because a downloaded
+mod archive can carry links and the engine would be shown whatever they point at. If you keep mods
+elsewhere and link them in yourself, list the folders that hold them in `FSO_HARNESS_MOD_FOLDERS`
+(absolute paths, `:` between them), and run `mcp/register.sh` again with it set. Only the top
+folder of a name may be such a link; one further down that leads out of FS2PATH is always refused.
 
 An engine build is not a mod. A Knossos library keeps builds in its `bin` folder (a package
 with executables and no `data` folder); point `FSO_BIN` (or `--binary`) at the build's

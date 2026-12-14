@@ -137,6 +137,13 @@ def test_x_socket_refuses_anything_but_a_display_number(display):
     assert e.value.code == EXIT_LAUNCH
 
 
+@pytest.fixture(autouse=True)
+def _listed_library(tmp_path, monkeypatch):
+    """List tmp_path/library, where this file's tests keep the mods they link into FS2PATH: the
+    sandbox follows such a link only into a listed folder (issue #43, test_mod_subfolders.py)."""
+    monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", str(tmp_path / "library"))
+
+
 def test_mod_targets_binds_symlinked_mods_outside_fs2path(tmp_path):
     fs2, lib = tmp_path / "fs2", tmp_path / "library"
     (fs2 / "Inside").mkdir(parents=True)

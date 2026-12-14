@@ -65,6 +65,7 @@ from .errors import EXIT_LAUNCH, HarnessError
 from .platform import safefs
 
 BWRAP = "bwrap"
+MOD_FOLDERS_VAR = "FSO_HARNESS_MOD_FOLDERS"     # see mod_folders
 PRLIMIT = "prlimit"             # util-linux; wraps bwrap with the per-file size limit
 # keyutils; `keyctl session - CMD` runs CMD in a new anonymous session keyring. WHY: bwrap's new
 # user namespace does not cut the kernel keyrings; probed 2026-11-13, a process inside plain bwrap
@@ -190,6 +191,17 @@ def x_socket(display: str) -> str:
     return f"/tmp/.X11-unix/X{num}"
 
 
+def mod_folders() -> list[Path]:
+    """Return the folders outside FS2PATH that a mod may be linked from, as real paths.
+
+    Read from FSO_HARNESS_MOD_FOLDERS: absolute paths separated like PATH (":"). Unset means
+    none. An entry that is empty or not absolute is left out: it would mean the folder the caller
+    happens to stand in.
+    """
+    raw = os.environ.get(MOD_FOLDERS_VAR, "")
+    return [Path(p).resolve() for p in raw.split(os.pathsep) if Path(p).is_absolute()]
+
+
 def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
     """Return the real folders of the named mods that lie OUTSIDE FS2PATH (sorted, no repeats).
 
@@ -198,9 +210,12 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
     comma-separated names, since the engine splits -mod on commas. A name may be a subfolder
     ("trollferno-1.0.0/trollferno"), bound by its real folder like a plain name; a name the
     launcher refuses (paths.check_mod_part: "..", a leading "/", "\\", ":") is never bound.
-    Only the TOP folder of a name may be a link (QA SA-1, 2026-12-08): a link below it, as a
-    mod archive could plant (pkg/x -> /), would have the sandbox bind whatever it points at,
-    where before subfolders only a top-level FS2PATH entry, which the user places, was followed.
+    Only the TOP folder of a name may be a link out of FS2PATH (QA SA-1, 2026-12-08), and only
+    into a folder the user listed (mod_folders, issue #43). WHY a list: a mod archive can carry
+    links at any level, the top one included (Evil -> /), and the sandbox would bind whatever
+    they point at, so a link is no proof that the user made it. Rejected: refusing only /, the
+    home folder and the like (~/.ssh still passes), and "looks like a mod" (so does any folder
+    holding a `data` folder).
     Such a name is refused (EXIT_LAUNCH), not skipped: skipped, the engine would run without the
     mod and say nothing (cross-family XFA-1). The launch calls this before any scope starts
     (launcher._check_sandbox), the runner again when it builds the bwrap command. A link below
@@ -233,8 +248,14 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
             raise HarnessError(EXIT_LAUNCH, f"mod {name!r} goes through a link inside "
                                f"{top!r}, which the sandbox does not follow",
                                "link the folder it points to into FS2PATH at the top level, "
-                               "and name that")
+                               f"name that, and list its folder in {MOD_FOLDERS_VAR}")
         if is_dir and not target.is_relative_to(root):
+            if not any(target.is_relative_to(folder) for folder in mod_folders()):
+                raise HarnessError(EXIT_LAUNCH, f"mod {name!r} is a link to {target}, outside "
+                                   f"FS2PATH and the folders listed in {MOD_FOLDERS_VAR}",
+                                   "if you made this link, set that variable to the folder that "
+                                   "holds your linked mods (absolute paths, ':' between them); "
+                                   "for the MCP server, run mcp/register.sh again with it set")
             out.add(str(target))
     return sorted(out)
 
