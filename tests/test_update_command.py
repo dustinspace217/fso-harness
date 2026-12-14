@@ -3,7 +3,7 @@
 "upstream" stands for the harness's GitHub repository: the verb's REPO_URL points at it, so the
 fetch is a real `git fetch` of one tag, only local. GitHub's answer about the latest release is
 replaced. No test here touches the network. CI runs this file on Linux and Windows as gates and
-on macOS in the census job.
+on macOS in the census job when that is run by hand (tests.yml).
 """
 import argparse
 import builtins

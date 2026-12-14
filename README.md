@@ -134,6 +134,37 @@ powershell -ExecutionPolicy Bypass -File mcp\register.ps1       # -WhatIf shows 
 On both systems, start a new Claude Code session afterwards: a session loads its MCP servers when
 it starts. Then try the [Quick start](#quick-start).
 
+### Claude Desktop
+
+The register scripts set up Claude Code only. In Claude Desktop, run the steps above except
+`register`, then open **Settings > Developer > Edit Config** and add the server by hand. On Windows:
+
+```json
+{
+  "mcpServers": {
+    "fso-harness": {
+      "command": "C:\\fso-harness\\mcp\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\fso-harness\\mcp\\server.py"],
+      "env": {
+        "FS2PATH": "C:\\Games\\FS2",
+        "FSO_BIN": "C:\\Games\\FS2\\fs2_open_26_2_0_x64_SSE2.exe"
+      }
+    }
+  }
+}
+```
+
+- Change every path to yours, and keep each backslash doubled: a single one either makes the file
+  invalid or silently turns into another character.
+- If the file already lists servers, add the `fso-harness` block beside them.
+- On Linux the command is `/path/to/fso-harness/mcp/.venv/bin/python` and the argument
+  `/path/to/fso-harness/mcp/server.py`.
+- Quit Claude Desktop completely and start it again; it reads the file only when it starts.
+
+If the server does not connect, Claude Desktop's log for it (`%APPDATA%\Claude\logs`, or
+`~/.config/Claude/logs` on Linux; the file is `mcp-server-fso-harness.log`) says why. "can't open
+file ... No such file or directory" means the path in `args` is wrong.
+
 ### Installing with an AI agent
 
 You can hand the setup to a coding agent: give it this repository's address and ask it to install
@@ -150,6 +181,19 @@ them out on its own:
 On Windows, expect one Windows Firewall question the first time an engine starts (see
 [Windows](#windows)), and note that `register.ps1` has so far only been run in its show-only mode
 (`-WhatIf`) on the test machine: if it fails for you, the command it prints can be run by hand.
+
+### Mod folders and engine builds
+
+`--mods` (MCP: `mods`) names folders in FS2PATH, comma-separated: a plain folder name
+(`MVPS-4.7.3`), or a folder inside one written with `/` on every system
+(`trollferno-1.0.0/trollferno`), which is where a Knossos/Nebula package keeps its `data`.
+Refused everywhere: `..`, a leading or trailing `/`, `//`, `\`, `:`, a comma inside a name, and
+names made only of dots and spaces. In `--network sandbox` only the top folder of a name may be
+a link out of FS2PATH; a link further down that leads out of FS2PATH is refused.
+
+An engine build is not a mod. A Knossos library keeps builds in its `bin` folder (a package
+with executables and no `data` folder); point `FSO_BIN` (or `--binary`) at the build's
+executable instead, an engine fork such as Open FreeSpace included.
 
 ### Guidance the agent sees
 
@@ -292,6 +336,13 @@ itself opens no port and adds no firewall rule.
   accounts (see the last limit in this list), and the run folder holds each session's
   command channel. A space and an apostrophe in the path are fine (measured: launch,
   state, screenshot, stop, cleanup).
+- **A session starts with an empty `fs2_open.ini` in its preferences folder.** On a PC
+  with a `Volition\FreeSpace2` registry key (a retail or GOG install, an old launcher), FSO
+  without that file runs in its legacy config mode. It then keeps its files in the game
+  folder instead of the session's, so the bridge's heartbeat never reaches the harness and
+  no launch becomes ready (from FSO's source; seen on a contributor's machine 2026-12-08;
+  probe-results section 26). The file is newer than the key, so the engine uses the
+  session's folder. Not yet measured on that machine.
 - **Do not run the harness from an administrator prompt.** The engine and every mod would
   run with those rights.
 - **One Windows login per session.** A session's process group is known only inside the

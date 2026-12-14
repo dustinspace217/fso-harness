@@ -885,7 +885,7 @@ def test_sandbox_refusals_never_suggest_another_network(tmp_runtime, tmp_path, m
 
 
 def test_mod_targets_never_binds_a_parent_or_a_path(tmp_path):
-    # mod_targets mutants 8/12/13: ".." or a name with "/" would bind a folder beside FS2PATH.
+    # mod_targets mutants 8/12/13: ".." or "../x" would bind a folder beside FS2PATH.
     fs2 = tmp_path / "fs2"
     fs2.mkdir()
     (tmp_path / "beside").mkdir()
