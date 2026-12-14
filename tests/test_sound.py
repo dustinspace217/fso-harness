@@ -439,7 +439,8 @@ def launchable(tmp_runtime, tmp_path, monkeypatch):
 
 def test_a_launch_through_a_changed_release_script_says_so(launchable, tmp_path):
     # Issue #17 (test_release.py has the rest); here for this file's stand-in of a whole launch.
-    changed = test_release.make(tmp_path / "r", test_release.GAME.replace("exec ", "umask 0\nexec "))
+    script = test_release.GAME.replace("exec ", "umask 0\nexec ")
+    changed = test_release.make(tmp_path / "r", script)
     (warning,) = [w for w in launcher.launch(LaunchRequest(binary=changed))["warnings"]
                   if "is run as it is" in w]
     assert warning.startswith(changed)
