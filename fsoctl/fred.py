@@ -56,7 +56,7 @@ def find_mission(name: str, mods: list[str], fs2: Path,
     A damaged archive does not end the search: it is skipped, and when `skipped` is given each
     one is appended as {"archive", "error"}. The not-found error names the skipped archives.
     """
-    if name.startswith("/"):
+    if name.startswith("/") or Path(name).is_absolute():       # C:\... on Windows
         p = Path(name)
         if not p.is_file():
             raise HarnessError(EXIT_NOT_FOUND, f"no mission file {name}", "check the path")
