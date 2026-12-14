@@ -9,7 +9,8 @@ root) lets `cleanup` tell this root's sinks from another root's on the one share
 WHY a null sink on the user's server and not a private sound server: the engine needs a Pulse
 server to talk to, and a second server per session is far more machinery than one module load
 that the server removes again on unload. The session keeps its private runtime folder (envsetup:
-no desktop D-Bus); the Pulse socket's path is given to it in PULSE_SERVER.
+no desktop D-Bus); the Pulse and PipeWire sockets' paths are given to it in PULSE_SERVER and
+PIPEWIRE_REMOTE.
 
 WHY write_device_prefs: FSO does not open OpenAL's default device; it opens playback and capture
 devices BY NAME, sorting the configured device first, then the server's default (sound/openal.cpp
@@ -39,6 +40,25 @@ linked to the default at once (probed: a client naming a missing sink played on 
 dont-fallback makes it fail to open instead. dont-reconnect also makes moving a stream
 impossible, so verify_routing cannot repair a stream on the wrong sink: it fails the launch, and
 the launch is abandoned.
+
+WHY the pin (target.object, stream.capture.sink and node.dont-move in PIPEWIRE_PROPS): the PipeWire
+socket reaches every process the engine starts, not only OpenAL, and a stream that names no
+target goes to the default sink. Probed 2026-12-11 (QA AT-1): `aplay -D default` run with the
+engine's variables played on the user's default sink. PIPEWIRE_PROPS is applied to every native
+stream in the session (OpenAL's, pipewire-alsa's, a native speech daemon's), so pinning the
+target there sends playback to the session sink and capture to its monitor (stream.capture.sink)
+whatever device the program asked for. Probed: aplay and arecord on "default", OpenAL's default
+and named devices (bundled 1.23.1 and system 1.24.2), and pw-play given its own --target all
+landed on the session sink or its monitor; with the sink unloaded they failed or went silent.
+node.dont-move keeps WirePlumber from replacing the target from its metadata (QA XA-4).
+Pulse-protocol clients never read PIPEWIRE_PROPS: PULSE_SINK and PULSE_SOURCE steer their
+defaults instead.
+
+WHY ENGINE_ENV_DROP: variables inherited from the user's shell that would send the session's
+audio elsewhere: PIPEWIRE_NODE (beat the device OpenAL asked for, probed; with the pin it loses on
+PipeWire 1.6 but not on 0.3, QA XA-2), PIPEWIRE_CONFIG_NAME/DIR (a client config can carry stream
+rules), PIPEWIRE_AUTOCONNECT, ALSA_CONFIG_PATH (can repoint ALSA's default), and SPEECHD_ADDRESS
+(FSO's speech would go to the desktop's own speech daemon, outside every guard; QA XA-1/XK-1).
 """
 import hashlib
 import json
@@ -54,16 +74,17 @@ from .errors import EXIT_LAUNCH, HarnessError
 PREFIX = "fsoh_"
 _PACTL_TIMEOUT = 10
 _LOCK_WAIT = 10.0
-# Worst cases the MCP server's time budgets include (tests/mcp_check.py checks the sums):
-# Every harness audio client gets these (engine via engine_env, the recorder via its script).
+# Every harness audio client gets these (engine via engine_env; a recorder sets them itself, see
+# README "Sound").
 STREAM_PROPS = "node.dont-reconnect=true node.dont-fallback=true"
-# The same two properties for native PipeWire clients (OpenAL's PipeWire backend), which read
-# PIPEWIRE_PROPS instead of PULSE_PROP. Probed 2026-12-11 with pw-play: both land on the stream,
-# and a stream naming a missing sink fails ("defined target not found") instead of playing on
-# the default output.
-PW_STREAM_PROPS = "{ " + STREAM_PROPS + " }"
+# Inherited variables removed from a --sound session's environment (module docstring).
+ENGINE_ENV_DROP = ("PIPEWIRE_NODE", "PIPEWIRE_CONFIG_NAME", "PIPEWIRE_CONFIG_DIR",
+                   "PIPEWIRE_AUTOCONNECT", "ALSA_CONFIG_PATH", "SPEECHD_ADDRESS")
+# Worst cases the MCP server's time budgets include (tests/mcp_check.py checks the sums).
 REMOVE_WORST_SEC = _LOCK_WAIT + 2 * _PACTL_TIMEOUT          # remove_sink: lock, list, unload
-LAUNCH_WORST_SEC = _LOCK_WAIT + 4 * _PACTL_TIMEOUT    # create_sink, device-name check, verify (2)
+# create_sink (1), device-name check (ldd + the names child: 2), verify (sinks, sink-inputs,
+# clients: 3)
+LAUNCH_WORST_SEC = _LOCK_WAIT + 6 * _PACTL_TIMEOUT
 
 
 class PactlMissing(HarnessError):
@@ -224,7 +245,10 @@ def check_device_names(binary: str, sid: str) -> None:
     lib = _openal_lib(binary)
     script = Path(__file__).with_name("openal_names.py")
     with tempfile.TemporaryDirectory(prefix="fsoh-openal-") as home:
-        env = dict(os.environ, **engine_env(sid), HOME=home, XDG_CONFIG_HOME=home)
+        # The runtime folder is a private one here too, so the check also shows that the two
+        # socket paths in engine_env work without it (QA CR-8).
+        env = session_env(dict(os.environ), sid)
+        env.update(HOME=home, XDG_CONFIG_HOME=home, XDG_RUNTIME_DIR=home)
         try:
             out = subprocess.run([sys.executable, "-I", str(script), lib], env=env,
                                  capture_output=True, text=True, check=False,
@@ -284,15 +308,29 @@ def engine_env(sid: str) -> dict:
     """Return the variables that route the engine's audio to the session's sink.
 
     PULSE_SERVER and PIPEWIRE_REMOTE name the sockets because the engine's XDG_RUNTIME_DIR is
-    private and no longer leads to them; PULSE_PROP and PIPEWIRE_PROPS keep the engine's streams
-    off the default sink, whichever backend OpenAL uses (module docstring).
+    private and no longer leads to them. PULSE_* steer clients that speak the Pulse protocol,
+    PIPEWIRE_PROPS the native ones (module docstring). PIPEWIRE_PROPS is SPA-JSON, PipeWire's
+    relaxed JSON; the target is quoted so no character of the name can end it early.
     """
+    sink = sink_name(sid)
     return {"PULSE_SERVER": server_address(),
-            "PULSE_SINK": sink_name(sid),
+            "PULSE_SINK": sink,
+            "PULSE_SOURCE": f"{sink}.monitor",
             "PIPEWIRE_REMOTE": pipewire_address(),
             "ALSOFT_DRIVERS": "pipewire,pulse",
             "PULSE_PROP": STREAM_PROPS,
-            "PIPEWIRE_PROPS": PW_STREAM_PROPS}
+            "PIPEWIRE_PROPS": (f'{{ {STREAM_PROPS} node.dont-move=true '
+                               f'stream.capture.sink=true target.object="{sink}" }}')}
+
+
+def session_env(env: dict, sid: str) -> dict:
+    """Return a copy of `env` for a --sound session: without ENGINE_ENV_DROP, with engine_env.
+
+    Used for the engine (runner) and for the device-name check, so both see the same devices.
+    """
+    out = {k: v for k, v in env.items() if k not in ENGINE_ENV_DROP}
+    out.update(engine_env(sid))
+    return out
 
 
 def _sinks() -> dict[int, str]:
@@ -305,9 +343,9 @@ def _client_pids() -> dict[str, str]:
     """Return {client index as a string: its pid as a string} for every client of the server.
 
     The pid is pipewire.sec.pid only: PipeWire's docs (pw_keys, PW_KEY_SEC_PID) say the protocol
-    sets it from trusted sources as a read-only property, while application.process.id is
-    whatever the client says. A client without sec.pid is left out, so its streams match no
-    engine and the routing check fails closed.
+    sets it from trusted sources as a read-only property, while a client's application.process.id
+    is whatever the client says. A client without sec.pid is left out, so its streams match no
+    engine; when the engine has no other stream, the routing check then fails closed.
     """
     out = {}
     for c in _pactl_json("list", "clients"):
@@ -325,6 +363,9 @@ def streams_of(pid: int) -> list[dict]:
     itself, but a native PipeWire stream (OpenAL's PipeWire backend) carries no pid; its pid is
     on the client that owns it (seen 2026-12-11: the engine's stream had none, so every --sound
     launch failed "opened no audio stream" while the stream sat on the right sink).
+    WHY the stream's own pid first and not sec.pid for all: a Pulse-protocol client's sec.pid is
+    pipewire-pulse's, the server it talks through (probed 2026-12-11 with paplay), so sec.pid
+    first would attribute every Pulse-backend engine stream to that server and refuse the launch.
     """
     names = _sinks()
     clients = None                          # fetched once, only if some stream needs it

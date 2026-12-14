@@ -113,15 +113,28 @@ def test_engine_env_uses_the_real_runtime_socket_and_never_reconnects(tmp_runtim
     assert env["PULSE_SERVER"] == "unix:/run/user/4242/pulse/native"
     assert env["PIPEWIRE_REMOTE"] == "/run/user/4242/pipewire-0"
     assert env["PULSE_SINK"] == sound.sink_name("s1")
-    # Only the two backends whose device names the harness writes; never ALSA/OSS, where a
-    # name miss could not be caught by check_device_names.
+    # Only the two backends whose device names the harness writes; with ALSA or OSS in the list, a
+    # backend that fails in the engine after the check passed could fall back to their default.
     assert env["ALSOFT_DRIVERS"] == "pipewire,pulse"
     want = {"node.dont-reconnect=true", "node.dont-fallback=true"}
     assert set(env["PULSE_PROP"].split()) == want
-    # PIPEWIRE_PROPS is SPA-JSON: the same two pairs inside braces.
-    pw = env["PIPEWIRE_PROPS"].strip()
-    assert pw.startswith("{") and pw.endswith("}")
-    assert set(pw[1:-1].split()) == want
+    assert env["PULSE_SOURCE"] == sound.sink_name("s1") + ".monitor"     # else: the microphone
+    # PIPEWIRE_PROPS is SPA-JSON, and the pin is this session's own sink: an ALSA child of the
+    # engine played on the user's speakers without it (QA AT-1, probed 2026-12-11).
+    for sid in ("s1", "s2"):
+        pw = sound.engine_env(sid)["PIPEWIRE_PROPS"].strip()
+        assert pw.startswith("{") and pw.endswith("}")
+        assert set(pw[1:-1].split()) == want | {"node.dont-move=true", "stream.capture.sink=true",
+                                                f'target.object="{sound.sink_name(sid)}"'}
+
+
+def test_session_env_drops_what_would_redirect_the_audio_and_changes_no_input(tmp_runtime):
+    base = {"PATH": "/usr/bin", "PULSE_SINK": "speakers", "PIPEWIRE_NODE": "speakers",
+            "PIPEWIRE_CONFIG_NAME": "x", "PIPEWIRE_CONFIG_DIR": "/x", "PIPEWIRE_AUTOCONNECT": "1",
+            "ALSA_CONFIG_PATH": "/x/asound.conf", "SPEECHD_ADDRESS": "unix_socket:/x"}
+    before = dict(base)
+    assert sound.session_env(base, "s1") == {"PATH": "/usr/bin", **sound.engine_env("s1")}
+    assert base == before
 
 
 def test_runtime_dir_prefers_xdg_and_falls_back_to_the_uid_folder(monkeypatch):
@@ -206,6 +219,7 @@ def _names_reply(monkeypatch, playback, capture, code=0, ldd=LDD):
 
 
 def test_device_name_check_passes_when_both_names_are_listed(tmp_runtime, monkeypatch):
+    monkeypatch.setenv("PIPEWIRE_NODE", "speakers")
     seen = _names_reply(monkeypatch, ["Speakers", sound.sink_name("s1")],
                         ["Mic", sound.capture_name("s1")])
     sound.check_device_names("/opt/fso/bin/fs2_open", "s1")
@@ -217,6 +231,8 @@ def test_device_name_check_passes_when_both_names_are_listed(tmp_runtime, monkey
     assert seen["env"]["PATH"] == sound.os.environ["PATH"]
     assert seen["env"]["HOME"] != sound.os.environ.get("HOME")          # no user alsoft.conf
     assert seen["env"]["XDG_CONFIG_HOME"] == seen["env"]["HOME"]
+    assert seen["env"]["XDG_RUNTIME_DIR"] == seen["env"]["HOME"]        # private, as for the engine
+    assert "PIPEWIRE_NODE" not in seen["env"]
     assert seen["kw"] == {"capture_output": True, "text": True, "check": False,
                           "timeout": sound._PACTL_TIMEOUT}
 
@@ -440,14 +456,23 @@ def test_verify_routing_fails_closed_for_a_native_stream_on_the_speakers(tmp_run
     assert e.value.code == EXIT_LAUNCH and "speakers" in e.value.message
 
 
-def test_client_pid_prefers_the_kernel_pid_over_the_claimed_one(tmp_runtime, monkeypatch):
+def test_a_pulse_streams_own_pid_beats_its_clients_sec_pid(tmp_runtime, monkeypatch):
+    # A Pulse-protocol client's sec.pid is pipewire-pulse's (probed 2026-12-11 with paplay): read
+    # first, it would refuse every launch on OpenAL's Pulse backend.
+    stream = {**_input(5, 90), "client": "33"}
+    _routing(monkeypatch, [stream],
+             clients=[{"index": 33, "properties": {"pipewire.sec.pid": "575887"}}])
+    assert sound.verify_routing(4242, "s1") == {"sink": sound.sink_name("s1"), "streams": 1}
+
+
+def test_a_clients_claimed_pid_is_ignored(tmp_runtime, monkeypatch):
     # A client that claims the engine's pid but is really process 999 does not own the stream.
     _routing(monkeypatch, [_native(5, 72, 33)],
              clients=[{"index": 33, "properties": {"pipewire.sec.pid": "999",
                                                    "application.process.id": "4242"}}])
     with pytest.raises(HarnessError) as e:
         sound.verify_routing(4242, "s1")
-    assert "no audio stream" in e.value.message
+    assert e.value.code == EXIT_LAUNCH and "no audio stream" in e.value.message
 
 
 def test_a_client_with_only_a_claimed_pid_owns_nothing(tmp_runtime, monkeypatch):
@@ -457,7 +482,7 @@ def test_a_client_with_only_a_claimed_pid_owns_nothing(tmp_runtime, monkeypatch)
              clients=[{"index": 33, "properties": {"application.process.id": "4242"}}])
     with pytest.raises(HarnessError) as e:
         sound.verify_routing(4242, "s1")
-    assert "no audio stream" in e.value.message
+    assert e.value.code == EXIT_LAUNCH and "no audio stream" in e.value.message
 
 
 # ---- launcher wiring -------------------------------------------------------------------------
@@ -651,11 +676,15 @@ def runner_signals():
 def test_runner_gives_a_sound_session_the_engine_env_and_others_none(tmp_runtime, runner_signals,
                                                                      monkeypatch):
     got = {}
+    for var in sound.engine_env("s1"):          # a developer's own shell may set some
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("SPEECHD_ADDRESS", "unix_socket:/desktop")
     monkeypatch.setattr(runner, "_start_xvfb", lambda w, h: (":99", None))
     monkeypatch.setattr(runner, "_run_engine", lambda sid, env, started: got.update(env) or 0)
     loud = _sess(sound=True)
     assert runner.main(loud.id) == 0
     assert {k: got.get(k) for k in sound.engine_env(loud.id)} == sound.engine_env(loud.id)
+    assert "SPEECHD_ADDRESS" not in got          # else: the desktop's own speech daemon speaks
     got.clear()
     quiet = _sess()
     assert runner.main(quiet.id) == 0
