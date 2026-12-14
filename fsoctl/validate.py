@@ -110,9 +110,12 @@ def validate(mods: list[str], mission: str | None = None, binary: str | None = N
     if sid is None:   # unreachable: every path above sets sid or re-raises
         raise HarnessError(EXIT_ENGINE, "validate lost its session id", "report this as a bug")
     sess = session.load(sid)
+    # A launch that failed gave no reply; the one warning it had by then is on the record, and slow
+    # software drawing is a likely cause of a timeout.
+    warned = launched.get("warnings") or [w for w in (sess.display_note,) if w]
     result = {"id": sid, "aborted": reason is not None, "abort_reason": reason,
               "reached": None if reason else want, **counts, **_findings(sid),
-              "exit_info": sess.exit_info, "launch_warnings": launched.get("warnings") or []}
+              "exit_info": sess.exit_info, "launch_warnings": warned}
     if result["build"] == "release":
         result.update(warnings=None, errors=None, note=RELEASE_NOTE)
     return result

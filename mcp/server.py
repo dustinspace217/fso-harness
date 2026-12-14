@@ -666,7 +666,8 @@ def scratch_mod(action: str, name: str | None = None, label: str | None = None) 
 def validate(mods: str = "", mission: str | None = None, binary: str | None = None,
              timeout: float = 240) -> str:
     """Load mods (and a mission) and report warnings, errors, problems and popups. aborted:true
-    comes with abort_reason (engine_died or timeout). Missing mod folders are refused."""
+    comes with abort_reason (engine_died or timeout). launch_warnings are the harness's own about
+    the launch. Missing mod folders are refused."""
     # Two bounded waits of `timeout` each (launch readiness, then the target state), plus stop.
     return _ctl("validate", *_opt("mods", mods or None), *_opt("mission", mission),
                 *_opt("binary", binary), f"--timeout={timeout}", timeout=2 * timeout + 180)

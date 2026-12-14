@@ -9,6 +9,7 @@ every tool would fail unless registration captured them with `-e` (review findin
 `claude` is replaced on PATH by a script that records its arguments, so nothing is registered.
 """
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -67,7 +68,8 @@ def test_register_carries_the_update_checks_off_switch(fake_claude):
 
 
 OPTIONAL = ("FSO_BIN_DEBUG", "QTFRED_BIN", "FSO_HARNESS_MAX_SESSIONS", "FSO_HARNESS_RUNTIME",
-            "FSO_HARNESS_NO_UPDATE_CHECK", "FSO_HARNESS_MAX_MATCHES", "FSO_HARNESS_SANDBOX_ROOT")
+            "FSO_HARNESS_NO_UPDATE_CHECK", "FSO_HARNESS_MAX_MATCHES", "FSO_HARNESS_SANDBOX_ROOT",
+            "VK_ICD_FILENAMES")
 
 
 @pytest.mark.parametrize("name", OPTIONAL)
@@ -83,10 +85,12 @@ def test_register_stores_each_optional_variable_when_it_is_set(fake_claude, name
 
 
 def test_both_register_scripts_store_what_the_other_does():
-    # All but the two that only Linux has a use for.
     ps1 = (REPO / "mcp" / "register.ps1").read_text(encoding="utf-8")
-    for name in set(OPTIONAL) - {"FSO_HARNESS_MAX_MATCHES", "FSO_HARNESS_SANDBOX_ROOT"}:
-        assert f"'{name}'" in ps1, name
+    listed = re.search(r"foreach \(\$name in (.*?)\) \{", ps1, re.S)
+    assert listed
+    only_linux = {"FSO_HARNESS_MAX_MATCHES", "FSO_HARNESS_SANDBOX_ROOT", "VK_ICD_FILENAMES"}
+    assert set(re.findall(r"'(\w+)'", listed.group(1))) == \
+        {"FS2PATH", "FSO_BIN", *OPTIONAL} - only_linux
 
 
 def test_register_refuses_without_the_two_required_variables(fake_claude):

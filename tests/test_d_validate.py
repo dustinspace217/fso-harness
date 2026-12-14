@@ -62,6 +62,17 @@ def test_engine_death_during_launch_is_an_aborted_finding(env, monkeypatch):
     assert env["stopped"] == [s.id]
 
 
+def test_a_failed_launch_still_says_that_it_drew_in_software(env, monkeypatch):
+    sid = env["sess"].id
+    session.update(sid, lambda s: setattr(s, "display_note", "Xvfb (software OpenGL): no GPU"))
+
+    def launch(req):
+        raise HarnessError(EXIT_TIMEOUT, "not ready", "", {"id": sid})
+    monkeypatch.setattr(launcher, "launch", launch)
+    r = validate.validate(["ModA"], binary="/bin/true")
+    assert r["aborted"] and r["launch_warnings"] == ["Xvfb (software OpenGL): no GPU"]
+
+
 def test_timeout_is_told_apart_from_engine_death(env, monkeypatch):
     s = env["sess"]
     _heartbeat(s, "GS_STATE_MAIN_MENU")

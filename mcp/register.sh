@@ -21,11 +21,12 @@ fi
 
 envargs=(-e "FS2PATH=${FS2PATH}" -e "FSO_BIN=${FSO_BIN}")
 stored="FS2PATH=${FS2PATH} FSO_BIN=${FSO_BIN}"
-# The optional ones, each stored when it is set (the same list as register.ps1, plus two that only
-# Linux has a use for: matches and the sandbox). Set in a shell only, none of them would reach a
+# The optional ones, each stored when it is set (the same list as register.ps1, plus three that only
+# Linux has a use for: matches, the sandbox, and the Vulkan driver file, which Windows looks up in its
+# registry). Set in a shell only, none of them would reach a
 # server Claude Code starts, and the messages that say to set one would be no help there.
 for name in FSO_BIN_DEBUG QTFRED_BIN FSO_HARNESS_MAX_SESSIONS FSO_HARNESS_RUNTIME \
-	FSO_HARNESS_NO_UPDATE_CHECK FSO_HARNESS_MAX_MATCHES FSO_HARNESS_SANDBOX_ROOT; do
+	FSO_HARNESS_NO_UPDATE_CHECK FSO_HARNESS_MAX_MATCHES FSO_HARNESS_SANDBOX_ROOT VK_ICD_FILENAMES; do
 	# ${!name} is the value of the variable whose name is in $name.
 	if [ -n "${!name:-}" ]; then
 		envargs+=(-e "${name}=${!name}")

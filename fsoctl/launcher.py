@@ -2385,7 +2385,7 @@ def _cli_launch(args: argparse.Namespace) -> dict:
     # the check can wait on the network, and a cancel during that wait must have nothing to leak
     # (inside launch() it would come after the engine is up, outside launch's own cleanup); and
     # the verbs that launch for their own purposes (validate, compare, replay ...) must neither ask
-    # GitHub nor use up the day's one notice: most of them show nobody the launch's warnings.
+    # GitHub nor use up the day's one notice, which belongs to a launch someone asked for.
     notice = update.launch_notice(VERSION)
     reply = launch(req)
     if notice and update.mark_shown():      # file work only; unrecorded = not shown, never repeated
