@@ -74,6 +74,11 @@ class Session:
     # --visible session, which runs on the user's desktop, and on Linux (see `display`).
     desktop: str | None = None
     visible: bool = False
+    # An unpacked release started through its AppRun: the engine file that script runs and the
+    # library folder it sets (release.engine_of), recorded at launch. None for every other build:
+    # `binary` is the engine then.
+    engine: str | None = None
+    lib_dir: str | None = None
     # Working folder: a shadow folder for runs that write output files; None means fs2path.
     cwd: str | None = None
     # How the run ended: "stop" | "runtime_limit" | "disk_limit" | "oom" | "signal" | "exit",

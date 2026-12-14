@@ -168,7 +168,7 @@ def no_real_pulse(monkeypatch, request, tmp_path):
     def refuse(*args):
         raise sound.PactlMissing(EXIT_LAUNCH, "pactl is not installed (test stub)", "")
     monkeypatch.setattr(sound, "_pactl", refuse)
-    monkeypatch.setattr(sound, "check_device_names", lambda binary, sid: None)
+    monkeypatch.setattr(sound, "check_device_names", lambda binary, sid, lib_dir: None)
     monkeypatch.setattr(sound, "_runtime_dir", lambda: str(tmp_path))
 
 

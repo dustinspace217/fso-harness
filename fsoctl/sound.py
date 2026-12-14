@@ -160,10 +160,19 @@ def write_device_prefs(prefs: Path, sid: str) -> None:
                 f"\n[Audio]\nPlaybackDevice=\"{name}\"\n")
 
 
-def _openal_lib(binary: str) -> str:
+def _loader_env(lib_dir: str | None) -> dict:
+    """Return this process's environment with `lib_dir` in front of LD_LIBRARY_PATH, as an
+    unpacked release's engine gets it (launcher.engine_command); unchanged when it is None."""
+    env = dict(os.environ)
+    if lib_dir:
+        env["LD_LIBRARY_PATH"] = ":".join(p for p in (lib_dir, env.get("LD_LIBRARY_PATH")) if p)
+    return env
+
+
+def _openal_lib(binary: str, lib_dir: str | None = None) -> str:
     """Return the path of the libopenal the engine at `binary` loads, as the dynamic loader
-    resolves it (`ldd`: RPATH/RUNPATH, then the system paths). Raises EXIT_LAUNCH when it cannot
-    be resolved.
+    resolves it (`ldd`: RPATH, LD_LIBRARY_PATH, RUNPATH, then the system paths). Receives lib_dir
+    (an unpacked release's library folder, or None). Raises EXIT_LAUNCH when it cannot be resolved.
 
     WHY ldd and not a guess: the build may link a prebuilt OpenAL Soft through its RPATH or the
     system one (lib/OpenAL.cmake), and the check is only worth anything if it lists the same
@@ -171,7 +180,7 @@ def _openal_lib(binary: str) -> str:
     """
     try:
         out = subprocess.run(["ldd", binary], capture_output=True, text=True, check=False,
-                             timeout=_PACTL_TIMEOUT).stdout
+                             timeout=_PACTL_TIMEOUT, env=_loader_env(lib_dir)).stdout
     except (OSError, subprocess.TimeoutExpired) as e:
         raise HarnessError(EXIT_LAUNCH, f"ldd {binary} failed: {e}",
                            "launch without --sound") from e
@@ -183,7 +192,7 @@ def _openal_lib(binary: str) -> str:
                        "launch without --sound")
 
 
-def check_device_names(binary: str, sid: str) -> None:
+def check_device_names(binary: str, sid: str, lib_dir: str | None = None) -> None:
     """Fail unless the engine's OpenAL lists the session sink and its monitor under the names
     write_device_prefs gives the engine.
 
@@ -195,10 +204,10 @@ def check_device_names(binary: str, sid: str) -> None:
     empty HOME (the engine has a private one, so neither reads the user's alsoft.conf); opens
     no device.
     """
-    lib = _openal_lib(binary)
+    lib = _openal_lib(binary, lib_dir)
     script = Path(__file__).with_name("openal_names.py")
     with tempfile.TemporaryDirectory(prefix="fsoh-openal-") as home:
-        env = dict(os.environ, **engine_env(sid), HOME=home, XDG_CONFIG_HOME=home)
+        env = dict(_loader_env(lib_dir), **engine_env(sid), HOME=home, XDG_CONFIG_HOME=home)
         try:
             out = subprocess.run([sys.executable, "-I", str(script), lib], env=env,
                                  capture_output=True, text=True, check=False,

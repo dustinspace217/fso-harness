@@ -461,9 +461,9 @@ def test_a_failed_routing_check_stops_the_session_and_names_it(launchable, monke
 
 def test_prepare_creates_the_sink_and_names_it_in_prefs(launchable, monkeypatch):
     checked = []
-    monkeypatch.setattr(sound, "check_device_names", lambda b, sid: checked.append((b, sid)))
+    monkeypatch.setattr(sound, "check_device_names", lambda *args: checked.append(args))
     sess = launcher._prepare(LaunchRequest(binary="/bin/true", sound=True))[0]
-    assert checked == [(sess.binary, sess.id)]
+    assert checked == [(sess.binary, sess.id, None)]
     assert sess.sound and sess.sound_module == 536870999
     ini = (session.prefs_dir(sess) / "fs2_open.ini").read_text()
     assert f"PlaybackDevice={sound.sink_name(sess.id)}" in ini

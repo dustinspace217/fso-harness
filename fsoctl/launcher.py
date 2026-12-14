@@ -19,8 +19,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import (bridge_install, channel, display, features, match, paths, platform, renderer,
-               sandbox, session, sound, update, xwin)
+from . import (bridge_install, channel, display, features, match, paths, platform, release,
+               renderer, sandbox, session, sound, update, xwin)
 from .cli import VERSION, register
 from .errors import (EXIT_ENGINE, EXIT_LAUNCH, EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_TIMEOUT,
                      EXIT_USAGE, HarnessError)
@@ -132,9 +132,26 @@ def _qtfred_mission_path(sess: session.Session) -> str:
     return str(fs2 / "data" / "missions" / sess.mission)
 
 
+def engine_command(sess: session.Session) -> list[str]:
+    """Return the start of the engine's command line: the binary, or for an unpacked release what
+    its AppRun would run (release.py).
+
+    env sets the library folder and execs the engine, so the process keeps its pid, as with the
+    script. WHY env and not the runner's environment: for a sandbox session that environment also
+    reaches prlimit, keyctl and bwrap on the host, and a build nobody vouched for could have its own
+    libraries loaded there (scope audit of issue #17). The script also keeps what the caller had in
+    LD_LIBRARY_PATH; in a sandbox there is nothing to keep (its environment starts empty).
+    """
+    if sess.engine is None or sess.lib_dir is None:
+        return [sess.binary]
+    kept = "" if sess.network == "sandbox" else os.environ.get("LD_LIBRARY_PATH", "")
+    folders = ":".join(p for p in (sess.lib_dir, kept) if p)
+    return ["/usr/bin/env", f"LD_LIBRARY_PATH={folders}", sess.engine]
+
+
 def _qtfred_argv(sess: session.Session) -> list[str]:
     """Return qtFRED's command line. -noninteractive keeps warning boxes from blocking startup."""
-    argv = [sess.binary]
+    argv = engine_command(sess)
     if sess.mods:
         argv += ["-mod", ",".join(sess.mods)]
     if sess.mission:
@@ -147,7 +164,7 @@ def build_argv(sess: session.Session) -> list[str]:
     if sess.kind == "qtfred":
         return _qtfred_argv(sess)
     sw = sess.switches
-    argv = [sess.binary, "-mod", ",".join([paths.BRIDGE_MOD, *sess.mods])]
+    argv = [*engine_command(sess), "-mod", ",".join([paths.BRIDGE_MOD, *sess.mods])]
     if not sess.sound:
         argv.append("-nosound")
     if sess.role != "standalone":
@@ -1161,7 +1178,9 @@ def _prepare(req: LaunchRequest,
     # Before new_session: bridge_install refuses a refresh while any harness scope runs, and this
     # session has no scope yet, so it never counts itself.
     refreshed = bridge_install.install(fs2)["updated"] if req.kind == "game" else False
+    engine, lib_dir = release.engine_of(req.binary) or (None, None)
     sess = session.new_session(kind=req.kind, binary=str(Path(req.binary).resolve()),
+                               engine=engine, lib_dir=lib_dir,
                                fs2path=str(fs2), mods=req.mods, mission=req.mission,
                                renderer=req.renderer, width=req.width, height=req.height,
                                display_server=server, display_note=note,
@@ -1222,7 +1241,7 @@ def _prepare(req: LaunchRequest,
                 s.sound_module = module
             sess = session.update(sess.id, keep_module)      # first: the except below needs it
             sound.write_device_prefs(session.prefs_dir(sess), sess.id)
-            sound.check_device_names(sess.binary, sess.id)
+            sound.check_device_names(sess.engine or sess.binary, sess.id, sess.lib_dir)
     except BaseException as e:      # incl. SystemExit/KeyboardInterrupt (fix-wave-2 R3)
         # No scope exists yet, so nothing calls stop for this session: unload its sink here.
         sink_error = (sound.remove_sink(sess.sound_module, sess.id)
