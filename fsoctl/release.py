@@ -17,63 +17,51 @@ import re
 from pathlib import Path
 
 _SIZE_MAX = 4096               # bytes; a longer script is not an AppRun (the real ones: under 250)
-_EXEC = r'exec "?\$\{HERE\}"?/bin/((?:fs2_open|qtfred)_[\w.+-]+)"? (?:\$@|"\$@")\n'
-# The whole script, blank lines removed. The two forms are the game's (unquoted $@) and qtFRED's,
-# in all twelve unpacked releases and nightlies looked at (25.0.1 to 26.2.0, 2026-12-14). WHY the
-# whole text and not its exec line: the harness stands in for the script, so a script that does
-# anything else must still be run.
-_APPRUN = re.compile(
-    r'#!/bin/(?:ba)?sh\n'
-    r'HERE=\$\(dirname \$\(readlink -f "\$\{0\}"\)\)\n'
-    r'export LD_LIBRARY_PATH="?\$\{HERE\}"?/lib:"?\$LD_LIBRARY_PATH"?\n' + _EXEC)
+# The line that names the engine, however the rest of the line and the script read.
+_NAMES = re.compile(r'(?m)^\s*exec\s+"?\$\{?HERE\}?"?/bin/((?:fs2_open|qtfred)_[\w.+-]+)')
+# The two scripts releases ship, the game's and qtFRED's (FSO's AppRun.in files; all twelve unpacked
+# releases and nightlies looked at, 25.0.1 to 26.2.0, 2026-12-14). WHY the whole text: the harness
+# stands in for the script, so a script that does anything else must still be run.
+_SHIPPED = ('''#!/bin/sh
+HERE=$(dirname $(readlink -f "${0}"))
+export LD_LIBRARY_PATH="${HERE}"/lib:"$LD_LIBRARY_PATH"
+exec "${HERE}"/bin/ENGINE $@''', '''#!/bin/bash
+HERE=$(dirname $(readlink -f "${0}"))
+export LD_LIBRARY_PATH=${HERE}/lib:$LD_LIBRARY_PATH
+
+exec "${HERE}/bin/ENGINE" "$@"''')
 
 
-def _read(binary: str) -> tuple[str, Path] | None:
-    """Return (the script's text without blank lines, its real folder) when `binary` is a script
-    of _SIZE_MAX bytes at most, else None (an engine, an unreadable file)."""
+def engine_of(binary: str) -> tuple[str | None, str | None]:
+    """Return (engine file, library folder) for the path a build is launched by.
+
+    (None, None): no script that names an FSO engine beside it: run `binary`, it is the engine as
+    far as anyone can tell. (Also an unreadable file; the launch's own check reports that one.)
+    (engine, folder): a release's AppRun as shipped: start the engine with that folder.
+    (engine, None): a script that names the engine but is not as shipped, or whose path holds "=",
+    ":" or ";" (env, which would start the engine, reads "a=b/..." as one more variable, and the
+    loader splits its list at the other two). It has to be run itself; which engine it ends up as is
+    known all the same.
+    """
     script = Path(binary)
     try:
         with open(script, "rb") as f:
             head = f.read(_SIZE_MAX + 1)
-        if not head.startswith(b"#!") or len(head) > _SIZE_MAX:
-            return None
+        if not head.startswith(b"#!"):
+            return None, None
+        text = head.decode("utf-8", errors="replace")
+        m = _NAMES.search(text)
         here = script.resolve().parent          # what readlink -f and dirname give the script
+        if not m or not (here / "bin" / m.group(1)).is_file():
+            return None, None
     except OSError:
-        return None
-    text = re.sub(r"\n\s*\n", "\n", head.decode("utf-8", errors="replace").rstrip()) + "\n"
-    return text, here
-
-
-def named_engine(binary: str) -> str | None:
-    """Return the engine file an AppRun names in its exec line, whatever else the script does;
-    None when there is no such line or no such file. Enough to read the engine (features.of), not
-    to start it: that takes engine_of."""
-    found = _read(binary)
-    m = re.search("(?m)^" + _EXEC, found[0]) if found else None
-    if not found or not m:
-        return None
-    engine = found[1] / "bin" / m.group(1)
-    try:
-        return str(engine) if engine.is_file() else None
-    except OSError:                              # a folder this account may not search
-        return None
-
-
-def engine_of(binary: str) -> tuple[str, str] | None:
-    """Return (engine file, library folder) when `binary` is a release's AppRun, else None.
-
-    None means: run `binary` itself. That is an ordinary engine, a script that is not exactly
-    AppRun's, an AppRun whose engine is not there, or an unreadable file (the launch's own check
-    reports that one). Also a release under a path with "=", ":" or ";" in it: env, which starts the
-    engine, would read "a=b/..." as one more variable, and the loader splits its list at the other
-    two.
-    """
-    found, engine = _read(binary), named_engine(binary)
-    if not found or not engine or not _APPRUN.fullmatch(found[0]):
-        return None
-    if any(c in engine for c in "=:;"):
-        return None
-    return engine, str(found[1] / "lib")
+        return None, None
+    engine = str(here / "bin" / m.group(1))
+    shipped = (len(head) <= _SIZE_MAX
+               and text.rstrip() in [form.replace("ENGINE", m.group(1)) for form in _SHIPPED])
+    if not shipped or any(c in engine for c in "=:;"):
+        return engine, None
+    return engine, str(here / "lib")
 
 
 def library_path(lib_dir: str, kept: str | None) -> str:

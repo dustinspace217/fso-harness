@@ -137,7 +137,7 @@ def _find_core(sess: session.Session, sig: str | None) -> dict | None:
     deadline = time.monotonic() + (_CORE_WAIT if sig in _CORE_SIGNALS else 0)
     while True:   # bounded by the deadline
         core = parse_coredumpctl(_coredumps_json(sess.created), sess.engine_pid,
-                                 exe=os.path.realpath(sess.engine or sess.binary),
+                                 exe=os.path.realpath(sess.engine),
                                  exited_at=(sess.exit_info or {}).get("at"))
         if core or time.monotonic() >= deadline:
             return core

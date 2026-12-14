@@ -10,7 +10,7 @@ import os
 import secrets
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import paths, platform
@@ -74,11 +74,6 @@ class Session:
     # --visible session, which runs on the user's desktop, and on Linux (see `display`).
     desktop: str | None = None
     visible: bool = False
-    # An unpacked release started through its AppRun: the engine file that script runs and the
-    # library folder it sets (release.engine_of), recorded at launch. None for everything else,
-    # which is run as `binary`.
-    engine: str | None = None
-    lib_dir: str | None = None
     # Working folder: a shadow folder for runs that write output files; None means fs2path.
     cwd: str | None = None
     # How the run ended: "stop" | "runtime_limit" | "disk_limit" | "oom" | "signal" | "exit",
@@ -119,6 +114,21 @@ class Session:
     # A sandbox session's prefs folder (FSO_PREFERENCES_PATH) on disk under paths.sandbox_root(),
     # set by new_session; None means run_dir/prefs (every other session). See prefs_dir.
     prefs_root: str | None = None
+
+    # A launch through a script (release.engine_of), read from the record's switches.
+    # WHY there and not fields of their own: copies of the harness of different ages share one
+    # runtime root (a worktree beside the installed one), and a field an older copy does not know
+    # makes its `list`, and with it every launch, fail (seen 2026-12-14). switches is a plain table.
+    @property
+    def engine(self) -> str:
+        """The engine file: the one the script names, or `binary`."""
+        return self.switches.get("engine") or self.binary
+
+    @property
+    def lib_dir(self) -> str | None:
+        """The library folder to start the engine with, when the harness stands in for a release's
+        AppRun; None when `binary` itself is run."""
+        return self.switches.get("lib_dir")
 
 
 def window_owner(sess: Session) -> int:
@@ -272,17 +282,7 @@ def load(sid: str) -> Session:
     record = _read_record(paths.session_dir(sid) / "session.json")
     if record is None:
         raise HarnessError(EXIT_NOT_FOUND, f"no session {sid}", "use `fsoctl list`")
-    return _session_from(record)
-
-
-def _session_from(record: dict) -> Session:
-    """Build a Session from a record read from disk, leaving out fields this version does not know.
-
-    WHY: copies of the harness of different ages share one runtime root (a worktree beside the
-    installed one), and one record with a new field made `list`, and with it every launch, fail in
-    the older copy (seen 2026-12-14)."""
-    known = {f.name for f in fields(Session)}
-    return Session(**{k: v for k, v in record.items() if k in known})
+    return Session(**record)
 
 
 def list_sessions() -> list[Session]:
@@ -291,7 +291,7 @@ def list_sessions() -> list[Session]:
     for d in sorted(paths.runtime_root().iterdir()):
         record = _read_record(d / "session.json", look_again=paths.is_session_id(d.name))
         if record is not None:
-            out.append(_session_from(record))
+            out.append(Session(**record))
     return sorted(out, key=lambda s: s.created)
 
 

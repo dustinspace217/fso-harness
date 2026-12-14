@@ -137,7 +137,7 @@ def lua(sid: str, code: str) -> dict:
     # damaged cache), send the code as before and say why the check did not run (QA CR-3).
     ref = None
     try:
-        ref = docs.cached_reference(sess.engine or sess.binary, sess.mods)
+        ref = docs.cached_reference(sess.engine, sess.mods)
         found, unchecked = lua_check.check(code, ref / "scripting.json") if ref else ([], [])
         status = "passed" if ref else "skipped: no api_docs cache for this build"
     except Exception as e:   # deliberate fail-open (see above); the reply carries the reason

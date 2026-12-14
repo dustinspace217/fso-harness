@@ -190,7 +190,7 @@ Discussions. Phase 3 gets its own full QA.
   (the docs cache key and qtFRED's AppRun have no signal). Obsolete if release builds stop being run
   through AppRun.
   UPDATE (issue #17): done, by starting the engine with the script's library folder instead of
-  teaching each part about the script. A changed script is run as before, with a launch warning.
+  teaching each part about the script. A changed script is still run, with a launch warning.
 - **DEF-Q-06** · found by FB-3, FB-4, FB-6, FB-7, FB-8 (Fable seat on rounds 9-14) and FR12-4/-5/-6 ·
   decided at round 16 · defer target: one cleanup PR after PR #1 merges (issue #18; Dustin, 2026-12-06,
   to "after this PR merges, one cleanup PR for issue #18": "Agreed") · LOW · Code that later fix

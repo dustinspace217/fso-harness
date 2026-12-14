@@ -74,7 +74,7 @@ def test_an_unsearchable_bin_reads_as_the_script_not_a_traceback(tmp_runtime, tm
                       'exec "${HERE}"/bin/fs2_open_25_0_1_x64_SSE2 $@\n')
     (root / "bin").chmod(0)
     try:
-        assert release.engine_of(str(apprun)) is None
+        assert release.engine_of(str(apprun)) == (None, None)
         assert features.of(str(apprun))["scanned"] is False
     finally:
         (root / "bin").chmod(0o755)

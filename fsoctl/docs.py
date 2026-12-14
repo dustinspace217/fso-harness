@@ -93,12 +93,11 @@ def cache_dir(binary: str, mods: list[str]) -> Path:
     be served the old reference. For an unpacked release the engine is hashed, not its AppRun
     script, which can be the same text in two releases (issue #17).
     """
-    release_engine = release.engine_of(binary)
     fs2 = paths.fs2path()
     key = json.dumps([str(fs2), mods, _mod_fingerprint(fs2, mods)])
     mods_hash = hashlib.sha256(key.encode()).hexdigest()[:8]
     base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    engine = Path(release_engine[0] if release_engine else binary)
+    engine = Path(release.engine_of(binary)[0] or binary)
     return base / "fso-harness" / "docs" / f"{_file_hash(engine)}-{mods_hash}"
 
 

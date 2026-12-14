@@ -142,7 +142,7 @@ def engine_command(sess: session.Session) -> list[str]:
     libraries loaded there (scope audit of issue #17). The script also keeps what the caller had in
     LD_LIBRARY_PATH; in a sandbox there is nothing to keep (its environment starts empty).
     """
-    if sess.engine is None or sess.lib_dir is None:
+    if sess.lib_dir is None:
         return [sess.binary]
     kept = None if sess.network == "sandbox" else os.environ.get("LD_LIBRARY_PATH")
     return ["/usr/bin/env", f"LD_LIBRARY_PATH={release.library_path(sess.lib_dir, kept)}",
@@ -1178,14 +1178,14 @@ def _prepare(req: LaunchRequest,
     # Before new_session: bridge_install refuses a refresh while any harness scope runs, and this
     # session has no scope yet, so it never counts itself.
     refreshed = bridge_install.install(fs2)["updated"] if req.kind == "game" else False
-    engine, lib_dir = release.engine_of(req.binary) or (None, None)
+    engine, lib_dir = release.engine_of(req.binary)
     sess = session.new_session(kind=req.kind, binary=str(Path(req.binary).resolve()),
-                               engine=engine, lib_dir=lib_dir,
                                fs2path=str(fs2), mods=req.mods, mission=req.mission,
                                renderer=req.renderer, width=req.width, height=req.height,
                                display_server=server, display_note=note,
                                switches={**{k: getattr(req, k) for k in _SWITCH_NAMES},
-                                         **_repeat_switches(req)},
+                                         **_repeat_switches(req),
+                                         "engine": engine, "lib_dir": lib_dir},
                                allow_eval=req.allow_eval, extra_args=req.extra_args,
                                cwd=req.cwd, runtime_sec=req.runtime_sec, memory_max=memory_max,
                                match=req.match, role=req.role,
@@ -1241,8 +1241,10 @@ def _prepare(req: LaunchRequest,
                 s.sound_module = module
             sess = session.update(sess.id, keep_module)      # first: the except below needs it
             sound.write_device_prefs(session.prefs_dir(sess), sess.id)
-            sound.check_device_names(sess.engine or sess.binary, sess.id, sess.lib_dir,
-                                     sess.cwd or sess.fs2path)
+            # A script that has to be run itself goes in as it is, and is refused: what its engine
+            # will load cannot be told from here.
+            sound.check_device_names(sess.engine if sess.lib_dir else sess.binary, sess.id,
+                                     sess.lib_dir, sess.cwd or sess.fs2path)
     except BaseException as e:      # incl. SystemExit/KeyboardInterrupt (fix-wave-2 R3)
         # No scope exists yet, so nothing calls stop for this session: unload its sink here.
         sink_error = (sound.remove_sink(sess.sound_module, sess.id)
@@ -1582,15 +1584,14 @@ def _warnings(req: LaunchRequest, found: dict) -> list[str]:
     return []
 
 
-def _unknown_script(sess: session.Session) -> list[str]:
-    """Return a warning when the binary is a script that starts an FSO engine but is not exactly a
-    release's AppRun (release.py): it is run as it is, and what goes by the engine's path then
-    misses (issue #17). Without it crash_report's empty answer reads like a slow core dump."""
-    if sess.engine is not None or not release.named_engine(sess.binary):
+def _run_by_its_script(sess: session.Session) -> list[str]:
+    """Return a warning when the engine is started by its script after all (release.engine_of): the
+    two things that then do not work say nothing, or nothing useful, when they fail."""
+    if sess.lib_dir or sess.engine == sess.binary:
         return []
-    return [f"{sess.binary} starts an engine but is not a release's unchanged AppRun, so it is run "
-            "as it is: crash_report finds no core dump, --sound is refused, and an argument with a "
-            "space may arrive in pieces; give the engine itself as the binary to avoid that"]
+    return [f"{sess.binary} is run as it is, because it is not a release's AppRun as shipped or "
+            "its path holds one of = : ; (then move the release): --sound is refused, and an "
+            "argument with a space may reach the engine in pieces"]
 
 
 def _dropped_seed(req: LaunchRequest, switches: dict) -> str | None:
@@ -1636,7 +1637,7 @@ def launch(req: LaunchRequest) -> dict:
         routing = None
         if sess.sound:
             routing = sound.verify_routing(sess.engine_pid or 0, sess.id)
-        warnings = _warnings(req, found) + _unknown_script(sess)
+        warnings = _warnings(req, found) + _run_by_its_script(sess)
         dropped = _dropped_seed(req, sess.switches)
         if dropped:
             warnings.append(dropped)
@@ -1678,7 +1679,7 @@ def _repeatability(sess: session.Session) -> dict | None:
     if sess.kind != "game":
         return None
     return features.repeatability(sess.switches.get("seed"), sess.extra_args,
-                                  features.of(sess.engine or sess.binary),
+                                  features.of(sess.engine),
                                   multiplayer=sess.role is not None)
 
 

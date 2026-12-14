@@ -44,10 +44,10 @@ def make(root: Path, script: str = GAME, name: str = "fs2_open_26_2_0_x64_SSE2")
 
 def _sess(binary, kind="game", mods=("My Mod",), **kw):
     """A session record for `binary` as _prepare fills it in."""
-    engine, lib_dir = release.engine_of(binary) or (None, None)
-    return session.new_session(kind=kind, binary=binary, engine=engine, lib_dir=lib_dir,
-                               fs2path="/g", mods=list(mods), mission=None, renderer="opengl",
-                               width=640, height=480, switches={}, allow_eval=False,
+    engine, lib_dir = release.engine_of(binary)
+    return session.new_session(kind=kind, binary=binary, fs2path="/g", mods=list(mods),
+                               mission=None, renderer="opengl", width=640, height=480,
+                               switches={"engine": engine, "lib_dir": lib_dir}, allow_eval=False,
                                extra_args=[], **kw)
 
 
@@ -66,60 +66,75 @@ def test_both_shipped_scripts_are_read(tmp_path, script, name):
 @pytest.mark.parametrize("script", [
     GAME.replace("exec ", "export FOO=1\nexec "),            # does one thing more
     GAME.replace('export LD_LIBRARY_PATH="${HERE}"/lib:"$LD_LIBRARY_PATH"\n', ""),   # one less
-    GAME.replace("exec ", "exec gdb --args "),
     GAME.replace("$@", "-nosound $@"),
-    GAME.replace("bin/fs2_open_26_2_0_x64_SSE2", "bin/../../evil/fs2_open_x"),
-    GAME.replace("fs2_open_26_2_0_x64_SSE2", "fs2_open_26_2_0_x64_SSE2;reboot"),
+    GAME.replace("$@", ";reboot $@"),
+    GAME.replace('exec "${HERE}"', 'exec "$HERE"'),
     GAME.replace("readlink -f", "readlink"),                 # another folder
+    GAME.replace('"${HERE}"/bin', '"${HERE}/bin'),            # a quote left open
+    QTFRED.replace("qtfred_26_1_0_20261013_b37cfda56_x64_SSE2-FASTDBG",      # a mix of the two
+                   "fs2_open_26_2_0_x64_SSE2").replace('"$@"', "$@"),
     GAME.replace('/lib:"$', '/lib64:"$'),
     GAME.replace('"${HERE}"/lib:"$LD_LIBRARY_PATH"', '"$LD_LIBRARY_PATH":"${HERE}"/lib'),
     GAME + "\n" * release._SIZE_MAX + "echo more\n",           # more text than is read
-    b"#!/bin/sh\n\xff\xfe\x00 payload\n",                    # not text at all
+    GAME.encode() + b"\xff\xfe\x00 payload\n",                # not all of it text
 ])
 def test_any_other_script_is_left_alone(tmp_path, tmp_runtime, script):
     binary = make(tmp_path / "r")
     data = script if isinstance(script, bytes) else script.encode()
     Path(binary).write_bytes(data)
-    assert release.engine_of(binary) is None
-    assert launcher.engine_command(_sess(binary)) == [binary]
-
-
-def test_a_changed_apprun_keeps_its_hooks_and_is_named_in_a_warning(tmp_path, tmp_runtime):
-    # QA AT-2/CR-1: run as it is, but never silently, and its engine can still be read.
-    binary = make(tmp_path / "r", GAME.replace("exec ", "export MESA_DEBUG=1\nexec "))
+    # Run as it is, but never silently, and which engine it starts is known all the same: for the
+    # hooks and the seed flag, for crash_report and for the api_docs cache (QA WP-1, WP-6, XA-3).
     engine = tmp_path / "r" / "bin" / "fs2_open_26_2_0_x64_SSE2"
+    assert release.engine_of(binary) == (str(engine), None)
+    sess = _sess(binary)
+    assert launcher.engine_command(sess) == [binary] and sess.engine == str(engine)
+    (warning,) = launcher._run_by_its_script(sess)
+    assert warning.startswith(binary) and "--sound is refused" in warning
     engine.write_bytes(b"\0-seed\0On Ship Damage\0")
-    assert release.engine_of(binary) is None and release.named_engine(binary) == str(engine)
     assert features.of(binary)["hooks"] == ["On Ship Damage"]
-    (warning,) = launcher._unknown_script(_sess(binary))
-    assert binary in warning and "crash_report finds no core dump" in warning
-    assert launcher._unknown_script(_sess(make(tmp_path / "ok"))) == []
-    assert launcher._unknown_script(_sess("/bin/true")) == []
 
 
-def test_a_record_with_a_field_of_a_newer_version_is_still_read(tmp_path, tmp_runtime):
-    # 2026-12-14: this branch's records made `list`, and with it every launch, fail in the
-    # installed copy that shared the runtime root.
-    sess = _sess("/bin/true")
-    path = session.run_dir(sess) / "session.json"
-    record_ = json.loads(path.read_text(encoding="utf-8"))
-    path.write_text(json.dumps({**record_, "from_the_future": 1}), encoding="utf-8")
-    assert session.load(sess.id) == sess and session.list_sessions() == [sess]
+@pytest.mark.parametrize("script", ["#!/bin/sh\nexec gdb --args $@\n",
+                                    GAME.replace("exec ", "exec gdb --args "),
+                                    GAME.replace("bin/fs2_open_26_2_0_x64_SSE2",
+                                                 "bin/../../evil/fs2_open_x"),
+                                    GAME.replace("fs2_open_26_2_0_x64_SSE2", "fs2_open_gone")])
+def test_a_script_that_names_no_engine_beside_it_says_nothing(tmp_path, tmp_runtime, script):
+    binary = make(tmp_path / "r", script)
+    assert release.engine_of(binary) == (None, None)
+    sess = _sess(binary)
+    assert sess.engine == binary and launcher.engine_command(sess) == [binary]
+    assert launcher._run_by_its_script(sess) == []
 
 
-def test_no_release_where_there_is_none(tmp_path):
-    binary = make(tmp_path / "r")
-    engine = tmp_path / "r" / "bin" / "fs2_open_26_2_0_x64_SSE2"
-    assert release.engine_of(str(engine)) is None            # the engine itself: nothing to add
-    engine.unlink()
-    assert release.engine_of(binary) is None                 # a script naming an engine not there
-    assert release.engine_of(str(tmp_path / "nothing")) is None
-    # env would read "x=y/..." as one more variable and the loader splits at the other two, so
-    # such a path keeps its script; the engine can still be read
-    for name in ("x=y", "x:y", "x;y"):
-        odd = make(tmp_path / name)
-        assert release.engine_of(odd) is None
-        assert Path(release.named_engine(odd)).parent == tmp_path / name / "bin"
+def test_an_ordinary_engine_is_its_own(tmp_path, tmp_runtime):
+    make(tmp_path / "r")
+    engine = str(tmp_path / "r" / "bin" / "fs2_open_26_2_0_x64_SSE2")
+    for binary in (engine, "/bin/true", str(tmp_path / "nothing")):
+        assert release.engine_of(binary) == (None, None)
+        assert launcher._run_by_its_script(_sess(binary)) == []
+    assert launcher._run_by_its_script(_sess(str(tmp_path / "r" / "AppRun"))) == []
+
+
+@pytest.mark.parametrize("name", ["x=y", "x:y", "x;y"])
+def test_a_release_under_a_path_env_or_the_loader_misreads_is_run_by_its_script(
+        tmp_path, tmp_runtime, name):
+    # env would take "x=y/..." for one more variable; the loader splits its list at the other two.
+    binary = make(tmp_path / name)
+    engine, lib_dir = release.engine_of(binary)
+    assert Path(engine).parent == tmp_path / name / "bin" and lib_dir is None
+    (warning,) = launcher._run_by_its_script(_sess(binary))
+    assert "its path holds one of = : ;" in warning
+
+
+def test_a_release_session_is_read_by_the_harness_installed_beside_it(tmp_path, tmp_runtime):
+    # 2026-12-14: two new record fields made `list`, and with it every launch, fail in the copy of
+    # the harness that shared the runtime root. So these two are kept in `switches`.
+    sess = _sess(make(tmp_path / "r"))
+    rec = json.loads((session.run_dir(sess) / "session.json").read_text(encoding="utf-8"))
+    assert not {"engine", "lib_dir"} & set(rec)
+    again = session.load(sess.id)
+    assert (again.engine, again.lib_dir) == (sess.engine, sess.lib_dir) != (sess.binary, None)
 
 
 @pytest.mark.parametrize("kept", [None, "/my/libs"])
@@ -133,8 +148,12 @@ def test_the_engine_gets_what_the_script_would_give_it(tmp_path, tmp_runtime, mo
     binary = make(tmp_path / "r")
 
     def told(argv):
-        p = subprocess.Popen(argv, stdout=subprocess.PIPE, text=True)
-        args, libs, pid = json.loads(p.communicate(timeout=20)[0])
+        with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as p:
+            try:
+                args, libs, pid = json.loads(p.communicate(timeout=20)[0])
+            finally:
+                p.kill()                                     # ended already, unless it hangs
+        assert p.returncode == 0
         assert pid == p.pid                                  # crash_report and stop go by this pid
         return args, libs
     args, libs = told(launcher.build_argv(_sess(binary)))
@@ -214,9 +233,10 @@ def test_the_launch_records_the_engine_and_still_the_path_it_was_given(tmp_path,
     sess = launcher._prepare(LaunchRequest(binary=binary))[0]
     sess = session.load(sess.id)
     assert (sess.binary, sess.engine, sess.lib_dir) == (binary, *release.engine_of(binary))
+    assert launcher._repeatability(sess)["level"] == "unseeded"
     # replay and compare launch `binary` again, so they find the release the same way
     plain = session.load(launcher._prepare(LaunchRequest(binary="/bin/true"))[0].id)
-    assert plain.engine is None and plain.lib_dir is None
+    assert plain.engine == plain.binary and plain.lib_dir is None
 
 
 def test_crash_report_looks_for_the_engines_dump_not_the_scripts(tmp_path, tmp_runtime,
@@ -292,6 +312,11 @@ def test_a_release_launched_with_sound_is_checked_by_its_engine(tmp_path, tmp_ru
     monkeypatch.setattr(sound, "check_device_names", lambda *args: asked.append(args))
     sess = launcher._prepare(LaunchRequest(binary=make(tmp_path / "r"), sound=True))[0]
     assert asked == [(sess.engine, sess.id, sess.lib_dir, str(fs2))] and sess.lib_dir
+    # A changed script goes in as itself: ldd then refuses it. Its engine with no folder would name
+    # the system's OpenAL, which that script may well not load.
+    changed = make(tmp_path / "c", GAME.replace("exec ", "export A=1\nexec "))
+    sess = launcher._prepare(LaunchRequest(binary=changed, sound=True))[0]
+    assert asked[1:] == [(changed, sess.id, None, str(fs2))]
 
 
 def test_a_release_is_scanned_through_its_engine(tmp_path, tmp_runtime):
