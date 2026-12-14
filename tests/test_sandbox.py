@@ -145,12 +145,12 @@ def listed_library(tmp_path, monkeypatch):
 
 
 def test_mod_targets_binds_symlinked_mods_outside_fs2path(tmp_path, listed_library):
-    # (A link that leads nowhere is refused since issue #48: test_mod_subfolders.py.)
     fs2, lib = tmp_path / "fs2", tmp_path / "library"
     (fs2 / "Inside").mkdir(parents=True)
     (lib / "Outside-1.0").mkdir(parents=True)
     (fs2 / "Outside").symlink_to(lib / "Outside-1.0")
-    got = sandbox.mod_targets(str(fs2), ["Inside,Outside", "Missing", ""])
+    (fs2 / "Dangling").symlink_to(lib / "gone")
+    got = sandbox.mod_targets(str(fs2), ["Inside,Outside", "Dangling", "Missing", ""])
     assert got == [str((lib / "Outside-1.0").resolve())]
 
 

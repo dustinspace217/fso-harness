@@ -9,6 +9,8 @@ turns a mod name into a folder finds it (sandbox binds, validate, api_docs finge
 lookup, qtFRED), and (3) the caller still cannot write its way out of FS2PATH.
 """
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -258,44 +260,65 @@ def test_a_list_entry_that_cannot_be_meant_is_refused_by_name(fs2, tmp_path, mon
 
 @pytest.mark.linux
 @pytest.mark.symlinks
-@pytest.mark.parametrize("how", ["gone", "alias", "chain", "linked_fs2path"])
-def test_a_mod_the_engine_could_not_see_is_refused(fs2, tmp_path, monkeypatch, how):
-    # Issue #48: the engine ran without the mod and nobody was told. The sandbox shows FS2PATH and
-    # each linked mod's REAL folder; a link that goes there by another name leads nowhere inside.
+@pytest.mark.skipif(not shutil.which("bwrap"), reason="needs bubblewrap")
+def test_every_named_mod_must_be_a_folder_inside_the_real_sandbox(fs2, tmp_path, monkeypatch):
+    # Issue #48: the engine ran without the mod and nobody was told. Asked of real bwrap mounts,
+    # where only FS2PATH and each linked mod's real folder exist.
     lib = tmp_path / "library"
-    (lib / "Mod" / "data").mkdir(parents=True)
+    for d in ("Mod/sub", "Pkg/v1"):
+        (lib / d).mkdir(parents=True)
+    (fs2 / "Own" / "v1").mkdir(parents=True)
     os.symlink(lib, tmp_path / "alias")
+    os.symlink(fs2, tmp_path / "games")
     monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", str(lib))
-    game, to = fs2, {"gone": tmp_path / "unmounted" / "Mod", "alias": tmp_path / "alias" / "Mod",
-                     "chain": fs2 / "Hop", "linked_fs2path": fs2 / "MVPS-4.7.3"}[how]
-    os.symlink(tmp_path / "alias" / "Mod", fs2 / "Hop")
-    os.symlink(to, fs2 / "Mod")
-    if how == "linked_fs2path":              # reached as tmp_path/games, where the link names fs2
-        game = tmp_path / "games"
-        os.symlink(fs2, game)
-    with pytest.raises(HarnessError) as e:
-        sandbox.mod_targets(str(game), ["MVPS-4.7.3,Mod"])
-    assert e.value.code == EXIT_LAUNCH
-    assert e.value.message.startswith("mod 'Mod' is a link the engine could not follow inside the "
-                                      "sandbox: ")
-    assert e.value.hint == ("make the link name the mod's real folder, or remove it; if the user "
-                            "did not make it, it may have come with a downloaded mod")
+    binary = tmp_path / "build" / "fs2_open"
+    binary.parent.mkdir()
+    for name, to in {"Direct": lib / "Mod", "Relative": os.path.relpath(lib / "Mod", fs2),
+                     "Chain": "Direct", "Inside": "MVPS-4.7.3", "Packs": tmp_path / "alias",
+                     "Aliased": tmp_path / "alias" / "Mod", "Deep": "Packs/Mod",
+                     "Gone": tmp_path / "off" / "Mod",
+                     "ByRealName": fs2 / "MVPS-4.7.3", "Own/current": fs2 / "Own" / "v1",
+                     "Own/lost": "v9"}.items():
+        os.symlink(to, fs2 / name)
+
+    def check(mods, game=fs2):
+        sandbox.check_mods_visible(str(binary), str(game), [mods])
+    check("MVPS-4.7.3,Direct,Relative,Chain,Inside,ByRealName,Direct/sub,Own/current,Own/v1")
+    check("MVPS-4.7.3", tmp_path / "build" / ".." / "FS2")               # ".." in FS2PATH is fine
+    elsewhere = "is there, but not inside the sandbox: a link on the way to it goes by a name"
+    for mod, game, words in (
+            ("Aliased", fs2, elsewhere), ("Deep", fs2, elsewhere),
+            ("ByRealName", tmp_path / "games", elsewhere),              # FS2PATH by its other name
+            ("Own/current", tmp_path / "games", elsewhere),
+            ("Gone", fs2, f"is not a folder in FS2PATH (it leads to {tmp_path / 'off' / 'Mod'}, "
+                          "which is not there)"),
+            ("Own/lost", fs2, "which is not there)"),
+            ("Mispelled", fs2, "'Mispelled' is not a folder in FS2PATH")):
+        with pytest.raises(HarnessError) as e:
+            check(f"MVPS-4.7.3,{mod}", game)
+        assert e.value.code == EXIT_LAUNCH and words in e.value.message, mod
+        assert e.value.message.startswith(f"mod {mod!r} ")
+    assert e.value.message.endswith("is not a folder in FS2PATH")       # no link: nothing to add
 
 
 @pytest.mark.linux
 @pytest.mark.symlinks
-def test_links_the_engine_can_follow_still_work(fs2, tmp_path, monkeypatch):
-    lib = tmp_path / "library"
-    (lib / "Mod").mkdir(parents=True)
-    monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", str(lib))
-    os.symlink(lib / "Mod", fs2 / "Direct")
-    os.symlink(os.path.relpath(lib / "Mod", fs2), fs2 / "Relative")
-    os.symlink("Direct", fs2 / "Chain")                    # through FS2PATH, by a name in it
-    os.symlink("MVPS-4.7.3", fs2 / "Inside")
-    real = [str((lib / "Mod").resolve())]
-    assert sandbox.mod_targets(str(fs2), ["Direct,Relative,Chain,Inside"]) == real
-    # a folder that is simply not there is the launch's business on every network, not a link's
-    assert sandbox.mod_targets(str(fs2), ["NoSuchMod"]) == []
+def test_a_sandbox_that_cannot_be_made_says_so_and_blames_no_mod(fs2, monkeypatch):
+    why = "bwrap: setting up uid map: Permission denied"
+
+    def run(argv, **kw):
+        return subprocess.CompletedProcess(argv, 1, "", why)
+    monkeypatch.setattr(sandbox.subprocess, "run", run)
+    with pytest.raises(HarnessError) as e:
+        sandbox.check_mods_visible("/b/fs2_open", str(fs2), ["MVPS-4.7.3"])
+    assert e.value.message == f"cannot make a sandbox: {why}"
+
+    def stuck(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, 10)
+    monkeypatch.setattr(sandbox.subprocess, "run", stuck)
+    with pytest.raises(HarnessError, match="cannot make a sandbox"):
+        sandbox.check_mods_visible("/b/fs2_open", str(fs2), ["MVPS-4.7.3"])
+    sandbox.check_mods_visible("/b/fs2_open", str(fs2), [""])            # no mods: nothing is run
 
 
 @pytest.mark.linux

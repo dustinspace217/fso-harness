@@ -120,6 +120,9 @@ hold only mods, or one mod's own folder, by their real names: an entry that is i
 that holds your home folder, `/tmp` or `/run/user`, is refused. Only
 the top folder of a name may be such a link; one further down that leads out of FS2PATH is always refused.
 
+A named mod that the engine could not see inside the sandbox is refused too: a misspelled name, or
+a link that reaches the mod by way of another link. Let the link name the mod's real folder.
+
 An engine build is not a mod. A Knossos library keeps builds in its `bin` folder (a package
 with executables and no `data` folder); point `FSO_BIN` (or `--binary`) at the build's
 executable instead, an engine fork such as Open FreeSpace included.
@@ -495,11 +498,12 @@ debugger for a sandboxed build (gdb would parse its binary and core on the host)
 reports the signal, exit code and log. Requires `bwrap`, `prlimit` and `keyctl` (Fedora: `dnf install bubblewrap util-linux keyutils`).
 
 What the sandbox does not cover:
-- Only `launch --network sandbox`, the `replay` of such a session, and `compare` /
-  `renderer_compare` given `"network": "sandbox"` in their launch fields run a build inside it.
-  `api_docs`, `validate`, `frame_stats` and `model_info` run the build they are given as you, on the
-  real network: do not use them on a build you do not trust. (So `lua` in a sandbox session is sent
-  unchecked, unless you made that build's API reference yourself.)
+- A build runs inside it only under `launch --network sandbox`, the `replay` of such a session, and
+  `compare` with `"network": "sandbox"` in its launch fields. Every other verb that runs the build
+  it is given runs it as you, on the real network: `api_docs`, `validate`, `frame_stats`,
+  `model_info`, `renderer_compare`, `fred_open`, and `replay --binary` of an ordinary session.
+  `build` runs the source tree's own build scripts as you. Use none of them on a build or a tree
+  you do not trust. (So `lua` in a sandbox session is sent unchecked.)
 - The seccomp filter refuses only the calls named here: a kernel bug reachable from an unprivileged user namespace is out of scope.
 - Xvfb runs on the host, outside the sandbox; the engine talks to it over its X socket.
 - How much the engine can write: no single file past 256 MiB and at most 512 files open at once

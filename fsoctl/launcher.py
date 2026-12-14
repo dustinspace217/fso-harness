@@ -915,6 +915,7 @@ def _check_sandbox(req: LaunchRequest) -> None:
         # hint, before any scope starts; the runner's call is the backstop (QA FR-3, FR2-3).
         # The returned bind list is the runner's business, so it is dropped here (QA WP-5).
         _ = sandbox.mod_targets(str(paths.fs2path()), req.mods)
+        sandbox.check_mods_visible(str(Path(req.binary).resolve()), str(paths.fs2path()), req.mods)
     _warn_shared_sandbox_disk()
 
 
