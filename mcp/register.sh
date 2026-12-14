@@ -6,7 +6,8 @@
 # stdio MCP server with its own process environment (read from the 2.1.296 binary), not with
 # the shell you registered from. A session started from a desktop launcher or a service has no
 # FS2PATH or FSO_BIN, and every tool would then fail with "FS2PATH is not set". Re-run this
-# script after moving the game folder or the binaries; the old registration is replaced.
+# script after moving the game folder or the binaries; the old registration is replaced, so every
+# optional variable below has to be set again on each run.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -x "${HERE}/.venv/bin/python" ] || { echo "run ${HERE}/setup.sh first"; exit 1; }

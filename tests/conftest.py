@@ -160,6 +160,12 @@ def fresh_scope_cache():
 
 
 @pytest.fixture(autouse=True)
+def no_listed_mod_folders(monkeypatch):
+    """Start every test with no listed mod folders (sandbox.mod_folders), as a new user has."""
+    monkeypatch.delenv("FSO_HARNESS_MOD_FOLDERS", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def no_real_pulse(monkeypatch, request, tmp_path):
     """Keep every test off the user's sound server unless it is marked "sound" (see above)."""
     if request.node.get_closest_marker("sound"):

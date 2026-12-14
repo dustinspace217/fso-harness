@@ -906,8 +906,11 @@ def _check_sandbox(req: LaunchRequest) -> None:
         raise HarnessError(EXIT_REFUSED, f"the sandbox disk has {free} bytes free, under the "
                            f"{floor}-byte floor", "free disk space, or point "
                            "FSO_HARNESS_SANDBOX_ROOT at a disk with room")
+    # The build's folder and FS2PATH are shown whole: neither may hold the user's home.
+    sandbox.check_bound_folders(req.binary, str(paths.fs2path()))
     if req.mods:
-        # A mod name the sandbox cannot bind (a link inside a package that leads out of FS2PATH;
+        # A mod name the sandbox cannot bind (a link that leads out of FS2PATH, unless it is the
+        # name's top folder and leads into a folder the user listed;
         # on Python 3.12 also a link loop or a folder it cannot stat) is refused here, with its
         # hint, before any scope starts; the runner's call is the backstop (QA FR-3, FR2-3).
         # The returned bind list is the runner's business, so it is dropped here (QA WP-5).

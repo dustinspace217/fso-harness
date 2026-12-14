@@ -98,7 +98,7 @@ export QTFRED_BIN=/path/to/qtfred_26_1_0_x64_AVX2-DEBUG        # optional, for f
 
 bash mcp/setup.sh                # MCP server venv (mcp==2.0.0)
 bash mcp/register.sh             # registers it with Claude Code at user scope (your choice);
-                                 # stores the four variables above in the registration, because
+                                 # stores the variables that are set in the registration, because
                                  # Claude Code does not pass your shell's environment to the server
 ```
 
@@ -113,7 +113,9 @@ names made only of dots and spaces.
 In `--network sandbox` a mod folder that is a link out of FS2PATH is refused, because a downloaded
 mod archive can carry links and the engine would be shown whatever they point at. If you keep mods
 elsewhere and link them in yourself, list the folders that hold them in `FSO_HARNESS_MOD_FOLDERS`
-(absolute paths, `:` between them), and run `mcp/register.sh` again with it set. Only the top
+(absolute paths, `:` between them, so a path with a `:` in it cannot be listed), and run
+`mcp/register.sh` again with it set. Everything under a listed folder can be shown to the engine,
+so list folders that hold only mods, or one mod's own folder; one that holds your home folder is refused. Only the top
 folder of a name may be such a link; one further down that leads out of FS2PATH is always refused.
 
 An engine build is not a mod. A Knossos library keeps builds in its `bin` folder (a package
@@ -470,14 +472,17 @@ from engine.log and names the opt-out.
 `launch --network sandbox` is for engine builds you do not trust (a pull request by someone
 else): the private network plus a bubblewrap (`bwrap`) sandbox around the engine
 (`fsoctl/sandbox.py`). Inside, the engine sees `/usr` read-only, its own Xvfb socket and no other
-X socket, and its binary's folder, FS2PATH and the named mods read-only at their usual paths. Its
+X socket, and its binary's folder, FS2PATH and the named mods read-only at their usual paths.
+Everything in the binary's folder is shown, so give a build you do not trust a folder of its own
+(one that holds your home folder is refused); for mods linked into FS2PATH see
+[Mod folders](#mod-folders-and-engine-builds). Its
 prefs folder is the one host folder it can write, mounted at `/fso-harness/prefs` and kept on
 disk (`~/.cache/fso-harness/sandbox-runs/<id>/prefs`, override with `FSO_HARNESS_SANDBOX_ROOT`),
 not on your `/run/user` tmpfs; its HOME,
 XDG runtime folder, cache and `/tmp` are size-capped tmpfs that exist only inside. The root is
 read-only, and `/run` (the session bus, the sound server), `/sys`, your home, the GPU and input
 devices, the run folder's `session.json` and logs, and the shared Mesa cache do not exist there
-(`/home` and `/mnt` only hold the path down to FS2PATH or the build when those lie there). Its environment holds only the display and folder variables the harness sets, and it cannot
+(`/home` and `/mnt` only hold the path down to those folders when they lie there). Its environment holds only the display and folder variables the harness sets, and it cannot
 reach your kernel keys: a seccomp filter makes every key syscall (`add_key`, `request_key`,
 `keyctl`) fail, `/proc/keys` is unreadable, and it starts in a fresh session keyring. bwrap stays
 in the session's scope, so the memory and runtime caps and `stop` work as usual; the harness's

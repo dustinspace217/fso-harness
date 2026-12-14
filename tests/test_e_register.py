@@ -74,6 +74,8 @@ def test_register_carries_the_listed_mod_folders(fake_claude):
     r = _run(path_dir, {**need, "FSO_HARNESS_MOD_FOLDERS": "/games/library:/games/my mods"})
     assert r.returncode == 0, r.stderr
     assert "FSO_HARNESS_MOD_FOLDERS=/games/library:/games/my mods" in log.read_text().splitlines()
+    assert _run(path_dir, need).returncode == 0
+    assert "FSO_HARNESS_MOD_FOLDERS" not in log.read_text()               # unset stays unset
 
 
 def test_register_refuses_without_the_two_required_variables(fake_claude):

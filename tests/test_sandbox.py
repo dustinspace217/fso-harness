@@ -137,14 +137,14 @@ def test_x_socket_refuses_anything_but_a_display_number(display):
     assert e.value.code == EXIT_LAUNCH
 
 
-@pytest.fixture(autouse=True)
-def _listed_library(tmp_path, monkeypatch):
+@pytest.fixture
+def listed_library(tmp_path, monkeypatch):
     """List tmp_path/library, where this file's tests keep the mods they link into FS2PATH: the
     sandbox follows such a link only into a listed folder (issue #43, test_mod_subfolders.py)."""
     monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", str(tmp_path / "library"))
 
 
-def test_mod_targets_binds_symlinked_mods_outside_fs2path(tmp_path):
+def test_mod_targets_binds_symlinked_mods_outside_fs2path(tmp_path, listed_library):
     fs2, lib = tmp_path / "fs2", tmp_path / "library"
     (fs2 / "Inside").mkdir(parents=True)
     (lib / "Outside-1.0").mkdir(parents=True)
@@ -361,6 +361,7 @@ def test_sandbox_refuses_root(tmp_runtime, tmp_path, monkeypatch):
 
 
 def test_a_plain_sandbox_request_passes(tmp_runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("FS2PATH", str(tmp_path))
     monkeypatch.setattr(launcher.shutil, "which", lambda tool: "/usr/bin/" + tool)
     launcher._validate(_req(tmp_path))
 
@@ -418,6 +419,7 @@ out["env"] = sorted(os.environ)
 out["x11_sockets"] = sorted(os.listdir("/tmp/.X11-unix"))
 for p in cfg["must_be_missing"]:
     out["exists:" + p] = os.path.exists(p)
+attempt("read_linked_mod", lambda: open(cfg["linked_marker"]).read())
 attempt("read_gh_hosts", lambda: open(cfg["gh_hosts"]).read())
 attempt("x_desktop", lambda: connect_unix("/tmp/.X11-unix/X0"))
 attempt("x_session", lambda: connect_unix("/tmp/.X11-unix/X" + os.environ["DISPLAY"][1:]))
@@ -466,6 +468,7 @@ def _hostile_session(tmp_runtime: Path, tmp_path: Path) -> tuple[session.Session
     for d in (bindir, fs2 / "MVPS", lib / "Linked-1.0"):
         d.mkdir(parents=True)
     (fs2 / "Linked").symlink_to(lib / "Linked-1.0")
+    (lib / "Linked-1.0" / "marker").write_text("mod data")
     exe = bindir / "fs2_open"
     exe.write_text(_HOSTILE)
     exe.chmod(0o755)
@@ -479,6 +482,7 @@ def _hostile_session(tmp_runtime: Path, tmp_path: Path) -> tuple[session.Session
                                "/run", "/home", "/mnt", "/sys", "/dev/dri", "/dev/snd",
                                "/dev/input", str(run), str(run / "session.json"),
                                str(run / "runner.log"), str(cache)],
+           "linked_marker": str(fs2 / "Linked" / "marker"),
            "gh_hosts": str(home / ".config" / "gh" / "hosts.yml"),
            "bus": f"/run/user/{uid}/bus",
            "writes": {"fs2path": str(fs2 / "CANARY"), "mod": str(fs2 / "MVPS" / "CANARY"),
@@ -550,7 +554,7 @@ def _run_hostile(tmp_runtime: Path, tmp_path: Path, runtime: str) -> tuple:
 @pytest.mark.skipif(not _HAVE_TOOLS, reason="needs bwrap, keyctl, prlimit and Xvfb")
 @pytest.mark.parametrize("runtime", ["temporary", "production"])
 def test_hostile_engine_reaches_nothing_outside_its_sandbox(tmp_runtime, tmp_path, monkeypatch,
-                                                             runtime):
+                                                             listed_library, runtime):
     # "production" (QA CR-6/TA-5): the real runtime root under /run/user/<uid>, where the run
     # folder lives in normal use; "temporary": the test's own folder under /tmp.
     if runtime == "production":
@@ -589,6 +593,7 @@ def test_hostile_engine_reaches_nothing_outside_its_sandbox(tmp_runtime, tmp_pat
         host_id = next((w for w in host if w.isdigit()), None)
         assert host_id and host_id not in out["keyring"][1]
     # Writes: the read-only binds refuse; anything else landed in the sandbox's own tmpfs.
+    assert out["read_linked_mod"] == ["ok", "'mod data'"]     # it is bound: a write is refused
     for name in ("fs2path", "mod", "linked_mod", "bindir"):
         assert out["write:" + name][0] == "fail", name
     for path in cfg["writes"].values():
@@ -708,7 +713,8 @@ def test_write_identity_names_one_fixed_user(tmp_path):
 
 # ---- tests added for the mutation pass (each names the survivor it kills) ---------------------
 
-def test_argv_keeps_every_bind_with_mods_and_a_shadow_folder(tmp_runtime, tmp_path):
+def test_argv_keeps_every_bind_with_mods_and_a_shadow_folder(tmp_runtime, tmp_path,
+                                                             listed_library):
     # _binds mutants 20/24: "out +=" turned into "out =" dropped every earlier bind silently.
     lib, shadow = tmp_path / "library" / "Linked-1.0", tmp_path / "shadow"
     lib.mkdir(parents=True)
@@ -729,7 +735,7 @@ def test_x_socket_error_names_the_display_and_the_fix():
     assert e.value.hint == "the sandbox binds one X socket by number; relaunch the session"
 
 
-def test_mod_targets_skips_an_empty_name_and_keeps_going(tmp_path):
+def test_mod_targets_skips_an_empty_name_and_keeps_going(tmp_path, listed_library):
     # mod_targets mutant 9: "continue" turned into "break" stopped at the first empty name.
     fs2, lib = tmp_path / "fs2", tmp_path / "library"
     fs2.mkdir()
@@ -792,6 +798,7 @@ def test_a_pilot_name_with_glob_characters_is_refused(tmp_runtime, tmp_path, mon
 
 def test_a_sandbox_pilot_name_is_letters_digits_dash_underscore(tmp_runtime, tmp_path,
                                                                 monkeypatch):
+    monkeypatch.setenv("FS2PATH", str(tmp_path))
     monkeypatch.setattr(launcher.shutil, "which", lambda tool: "/usr/bin/" + tool)
     with pytest.raises(HarnessError) as e:
         launcher._validate(_req(tmp_path, pilot_name="a.b"))
@@ -800,6 +807,7 @@ def test_a_sandbox_pilot_name_is_letters_digits_dash_underscore(tmp_runtime, tmp
 
 
 def test_a_sandbox_pilot_comes_only_from_a_run_folder(tmp_runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("FS2PATH", str(tmp_path))
     monkeypatch.setattr(launcher.shutil, "which", lambda tool: "/usr/bin/" + tool)
     outside = tmp_path / "players"
     outside.mkdir()
