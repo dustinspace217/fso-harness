@@ -519,14 +519,14 @@ def _refused(world, code=EXIT_REFUSED, flags=("--yes",)) -> HarnessError:
 
 class _Stream:
     """A stand-in for sys.stdin or sys.stdout that is, or is not, a terminal."""
-    def __init__(self, terminal: bool):
-        self.terminal = terminal
+    def __init__(self, terminal: bool, fd: int = 1):
+        self.terminal, self.fd = terminal, fd
 
     def isatty(self) -> bool:
         return self.terminal
 
     def fileno(self) -> int:
-        return 1
+        return self.fd
 
     def write(self, text: str) -> int:
         return len(text)
@@ -536,12 +536,11 @@ class _Stream:
 
 
 def _streams(monkeypatch, stdin: object, stdout: object) -> None:
-    """Put stand-ins in place of the two streams; True/False make a _Stream (a terminal has a
-    size)."""
-    monkeypatch.setattr(selfupdate.os, "get_terminal_size", lambda fd: (80, 24))
-    for name, value in (("stdin", stdin), ("stdout", stdout)):
+    """Put stand-ins in place of the two streams; True/False make a _Stream."""
+    monkeypatch.setattr(selfupdate.procs, "is_terminal", lambda fd: True)
+    for fd, name, value in ((70, "stdin", stdin), (71, "stdout", stdout)):
         monkeypatch.setattr(selfupdate.sys, name,
-                            _Stream(value) if isinstance(value, bool) else value)
+                            _Stream(value, fd) if isinstance(value, bool) else value)
 
 
 @pytest.mark.parametrize(("stdin", "stdout"), [(False, False), (False, True), (True, False)],
@@ -564,14 +563,27 @@ def test_at_a_terminal_it_runs_without_the_flag(world, monkeypatch):
     assert world.run()["updated"] is True
 
 
-def test_a_null_device_that_says_it_is_a_terminal_is_none(world, monkeypatch):
+@pytest.mark.parametrize("null", [(70, 71), (70,), (71,)], ids=["both", "stdin", "stdout"])
+def test_a_null_device_that_says_it_is_a_terminal_is_none(world, monkeypatch, null):
     # Issue #26: NUL does on Windows, so a scheduled job with both streams on it updated unasked.
     _streams(monkeypatch, True, True)
-
-    def no_size(fd):
-        raise OSError(6, "The handle is invalid")
-    monkeypatch.setattr(selfupdate.os, "get_terminal_size", no_size)
+    monkeypatch.setattr(selfupdate.procs, "is_terminal", lambda fd: fd not in null)
     _refused(world, flags=())
+
+
+@pytest.mark.linux
+def test_a_real_terminal_is_one_whatever_its_size():
+    # A new pseudo-terminal is 0 by 0, as over some ssh and serial lines.
+    master, slave = os.openpty()
+    child = "import sys; from fsoctl import selfupdate; sys.exit(int(selfupdate._at_terminal()))"
+    try:
+        for stdin, want in ((slave, 1), (subprocess.DEVNULL, 0)):
+            done = subprocess.run([sys.executable, "-c", child], cwd=REPO, stdin=stdin,
+                                  stdout=slave, timeout=60, check=False)
+            assert done.returncode == want
+    finally:
+        os.close(master)
+        os.close(slave)
 
 
 def test_both_streams_on_the_real_null_device_are_no_terminal():
@@ -581,18 +593,23 @@ def test_both_streams_on_the_real_null_device_are_no_terminal():
     assert done.returncode == 0
 
 
-def test_the_time_limit_holds_while_a_helper_of_git_keeps_its_output_open(world, monkeypatch):
+def test_the_time_limit_holds_while_a_helper_of_git_keeps_its_output_open(world, monkeypatch,
+                                                                          tmp_path):
     # Issue #26: on Windows the wait went on until the helper ended. The stand-in for git starts
-    # a helper, as Git for Windows' wrapper does, and neither ends in time.
-    real = subprocess.run
-    helper = [sys.executable, "-c", "import time; time.sleep(20)"]
+    # a helper, as Git for Windows' wrapper does, and neither ends in time. (On Linux the limit
+    # held before too.)
+    real, up = subprocess.run, tmp_path / "helper-is-up"
+    helper = [sys.executable, "-c",
+              f"import pathlib, time; pathlib.Path({str(up)!r}).touch(); time.sleep(40)"]
     wrapper = f"import subprocess; subprocess.run({helper!r})"
     monkeypatch.setattr(selfupdate.subprocess, "run",
                         lambda argv, **kw: real([sys.executable, "-c", wrapper], **kw))
     start = time.monotonic()
     with pytest.raises(HarnessError) as e:
-        selfupdate._git("git", "fetch", timeout=1)
-    assert e.value.code == EXIT_TIMEOUT and time.monotonic() - start < 10
+        selfupdate._git("git", "fetch", timeout=8)
+    assert up.exists()                           # else this run showed nothing
+    assert e.value.code == EXIT_TIMEOUT and time.monotonic() - start < 30
+    assert e.value.hint.startswith("git may still be running: wait until no git process is left")
 
 
 @pytest.mark.parametrize("kind", ["missing", "closed", "not-a-stream"])
@@ -794,11 +811,13 @@ def test_a_git_that_prints_bytes_outside_utf8_does_not_break_the_command(world, 
     real = subprocess.run
 
     def odd_git(argv, **kw):
-        child = "import sys; sys.stderr.buffer.write(b'fatal: \\xff\\xfe'); sys.exit(1)"
+        child = ("import sys; sys.stdout.buffer.write(b'\\xc3\\xa9\\xff'); "
+                 "sys.stderr.buffer.write(b'fatal: \\xff\\xfe'); sys.exit(1)")
         return real([sys.executable, "-c", child], **kw)
     monkeypatch.setattr(selfupdate.subprocess, "run", odd_git)
     done = selfupdate._git("git", "fetch")
     assert done.returncode == 1 and selfupdate._said(done).startswith("fatal:")
+    assert done.stdout == "\u00e9\ufffd"
 
 
 def test_the_setup_answer_is_unknown_when_either_commit_is(world):

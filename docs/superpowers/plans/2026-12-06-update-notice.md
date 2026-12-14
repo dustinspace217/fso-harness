@@ -227,5 +227,6 @@ overlapping local edit makes git refuse and leaves the file.
   job; `GetConsoleMode` if the probe says so. Obsolete if: the probes show neither happens.
   RESOLVED 2026-12-14 (issue #26): both happen, measured in the Windows VM. With pipes a 1 s limit
   returned after 15.1 s, when the helper ended; with files as git's output, after 1.0 s, so files
-  it is, and no job object (a helper that outlives a fetch does no harm). `NUL` says it is a
-  terminal but has no size, which `_at_terminal` now asks for.
+  it is. No job object: the real git may outlive the limit, which the error's hint now says (it
+  matters for the merge). `NUL` says it is a terminal, so `procs.is_terminal` asks for the
+  console mode.
