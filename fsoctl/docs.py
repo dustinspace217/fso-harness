@@ -59,7 +59,7 @@ def _mod_fingerprint(fs2: Path, mods: list[str]) -> list[tuple[str, int, int]]:
     """Return (path, size, mtime_ns) for every file that can change the generated reference.
 
     Covered: each mod's data/tables and data/scripts (Lua-defined sexps and scripts live there)
-    and the .vp archives at the top of each mod folder. Names, sizes and mtimes only, never file
+    and the .vp and .vpc archives at its top. Names, sizes and mtimes only, never file
     contents: hashing MediaVPs would read gigabytes on every call. Limits: an edit that keeps
     both size and mtime goes unnoticed; files elsewhere in a mod (or .vp files in subfolders)
     are not looked at; FS2PATH's own loose files only count through FS2PATH's path in the key.
@@ -71,9 +71,10 @@ def _mod_fingerprint(fs2: Path, mods: list[str]) -> list[tuple[str, int, int]]:
     for mod in [m for m in ",".join(mods).split(",") if m]:
         root = fs2 / mod
         top = root.iterdir() if root.is_dir() else iter(())
-        walk = itertools.chain((root / paths.real_folder(str(root), "data/tables")).rglob("*"),
-                               (root / paths.real_folder(str(root), "data/scripts")).rglob("*"),
-                               (p for p in top if p.suffix.lower() == ".vp"))
+        loose = [root / d for name in ("data/tables", "data/scripts")
+                 for d in paths.matching_folders(str(root), name)]
+        walk = itertools.chain(*(d.rglob("*") for d in loose),
+                               (p for p in top if paths.is_archive(p.name)))
         for p in walk:   # lazy walk, so the cap stops it rather than counting after the fact
             seen += 1
             if seen > _FINGERPRINT_MAX:

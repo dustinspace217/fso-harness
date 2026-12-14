@@ -16,12 +16,9 @@ def env(tmp_path, tmp_runtime, monkeypatch):
     s = session.new_session(kind="game", binary="/bin/true", fs2path=str(fs2), mods=["ModA"],
                             mission=None, renderer="opengl", width=1, height=1, switches={},
                             allow_eval=False, extra_args=[])
-    box = {"stopped": [], "launched": 0, "alive": True}
+    box = {"stopped": [], "alive": True}
 
-    def launch(req):
-        box["launched"] += 1
-        return {"id": s.id}
-    monkeypatch.setattr(launcher, "launch", launch)
+    monkeypatch.setattr(launcher, "launch", lambda req: {"id": s.id})
     monkeypatch.setattr(launcher, "stop", box["stopped"].append)
     monkeypatch.setattr(launcher, "alive", lambda sess: box["alive"])
     monkeypatch.setattr(game, "wait_for", lambda *a, **k: {"met": True})

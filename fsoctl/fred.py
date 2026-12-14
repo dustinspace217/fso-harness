@@ -64,9 +64,10 @@ def find_mission(name: str, mods: list[str], fs2: Path,
     bad: list[dict] = [] if skipped is None else skipped
     roots = [fs2 / m for m in mods] + [fs2]
     for root in roots:
-        loose = root / paths.real_folder(str(root), "data/missions") / name
-        if loose.is_file():
-            return loose.read_bytes(), str(loose)
+        for folder in paths.matching_folders(str(root), "data/missions"):
+            loose = root / folder / name
+            if loose.is_file():
+                return loose.read_bytes(), str(loose)
         for arc in _archives(root):
             try:
                 return vp.read_file(arc, f"data/missions/{name}"), str(arc)

@@ -381,7 +381,7 @@ def check_mods_visible(binary: str, fs2path: str, mods: list[str]) -> None:
     for given in mods:
         path = os.path.join(fs2path, given)
         links = [e for e in (os.path.join(path, d) for d in os.listdir(path)
-                             if paths.fold(d) == b"data" or paths.fold(d).endswith(b".vp"))
+                             if paths.fold(d) == b"data" or paths.is_archive(d))
                  if os.path.islink(e) and os.path.exists(e)]
         wanted |= dict.fromkeys([path, *links], given)
         folders.add(path)

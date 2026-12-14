@@ -704,7 +704,7 @@ def _check_extra_args(req: LaunchRequest) -> None:
 
 def _check_folders(req: LaunchRequest) -> None:
     """Refuse (EXIT_USAGE) a working folder outside the runtime root, which receives the engine's
-    output files, and mods that are not folders inside FS2PATH with something to load. Sets
+    output files, and mods the engine would load nothing of. Sets
     req.mods to their real names (paths.find_mods), which every later step relies on."""
     if req.cwd is not None and not _inside(req.cwd, paths.runtime_root()):
         raise HarnessError(EXIT_USAGE, f"working folder {req.cwd} is outside the harness's "

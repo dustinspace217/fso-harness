@@ -817,7 +817,7 @@ def test_ordinary_mod_names_pass(tmp_path, monkeypatch):
     names = ["MVPS-4.7.3", "fsport-mediavps", "my mod (v2)", "a", "b",
              "trollferno-1.0.0/trollferno", "lib/pkg/deeper"]
     for name in names:
-        (tmp_path / name).mkdir(parents=True)
+        (tmp_path / name / "data").mkdir(parents=True)
     monkeypatch.setenv("FS2PATH", str(tmp_path))
     launcher._check_folders(LaunchRequest(binary="x", mods=[*names[:3], "a,b", *names[5:]]))
 

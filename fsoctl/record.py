@@ -225,6 +225,7 @@ def _replay_cwd(sess: session.Session) -> str | None:
     shadows = paths.runtime_root() / "shadows"
     if not Path(sess.cwd).resolve().is_relative_to(shadows.resolve()):
         return sess.cwd
+    paths.find_mods(sess.mods)        # the launch's refusal, before a folder is made for it
     return str(shadowdir.make(paths.fs2path(), shadows / secrets.token_hex(4)))
 
 
