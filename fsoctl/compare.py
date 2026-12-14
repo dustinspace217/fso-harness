@@ -269,11 +269,32 @@ def _repeat_pair(a: dict, b: dict) -> dict:
     return out
 
 
-def _launch_warnings(a: dict, b: dict, names: tuple[str, str] = ("a", "b")) -> list[str]:
-    """Return both launches' warnings, each with its run's name in front: the caller never sees
-    the launch replies, and "seed N was not passed" for one build alone explains a difference."""
-    return [f"{name}: {text}" for name, run in zip(names, (a, b), strict=True)
-            for text in run.get("warnings") or []]
+def _launch_warnings(runs: dict[str, dict]) -> list[str]:
+    """Return the launches' warnings, each with its run's name (the key) in front: the caller never
+    sees the launch replies, and "seed N was not passed" for one build alone explains a
+    difference."""
+    return [f"{name}: {text}" for name, run in runs.items() for text in run.get("warnings") or []]
+
+
+def _run_both(runs: dict[str, tuple[str, str]], launch: dict, steps: list,
+              tol: dict) -> tuple[dict, dict, dict]:
+    """Run the scenario for each of the two runs {name: (binary, renderer)}, in order, and diff
+    them; return both results and the diffs. An error's details say which run it ended ("run"; none
+    when both were through), and carry the warnings of every launch so far (issue #31)."""
+    done: dict[str, dict] = {}
+    try:
+        for name, (binary, renderer) in runs.items():
+            done[name] = _run_once(binary, launch, steps, renderer)
+        a, b = done.values()
+        return a, b, _diff_runs(a, b, tol)
+    except HarnessError as e:
+        failed = next((name for name in runs if name not in done), None)
+        if failed:
+            e.details["run"] = failed
+            done[failed] = {"warnings": e.details.pop("launch_warnings", None)}
+        if warned := _launch_warnings(done):
+            e.details["launch_warnings"] = warned
+        raise
 
 
 def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
@@ -287,14 +308,14 @@ def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
     scenario.validate(steps)
     _need_magick()
     launch = shared_seed(launch)
-    a = _run_once(binary_a, launch, steps, launch.get("renderer", "opengl"))
-    b = _run_once(binary_b, launch, steps, launch.get("renderer", "opengl"))
-    snaps = _diff_runs(a, b, tol)
+    renderer = launch.get("renderer", "opengl")
+    a, b, snaps = _run_both({"a": (binary_a, renderer), "b": (binary_b, renderer)}, launch, steps,
+                            tol)
     # Where the two runs' states first parted, from the bridge's per-second trace: a pointer
     # for reading the snapshot differences, not part of the verdict (two builds may differ).
     return {"a": a["id"], "b": b["id"], "snapshots": snaps, **_verdict(a, b, snaps, tol),
             "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b),
-            "warnings": _launch_warnings(a, b)}
+            "warnings": _launch_warnings({"a": a, "b": b})}
 
 
 def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = None) -> dict:
@@ -304,14 +325,13 @@ def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = 
     scenario.validate(steps)
     _need_magick()
     launch = shared_seed(launch)
-    a = _run_once(binary, launch, steps, "opengl")
-    b = _run_once(binary, launch, steps, "vulkan")
-    snaps = _diff_runs(a, b, tol)
+    a, b, snaps = _run_both({"opengl": (binary, "opengl"), "vulkan": (binary, "vulkan")}, launch,
+                            steps, tol)
     displays = [a.get("display_server"), b.get("display_server")]
     out = {"opengl": a["id"], "vulkan": b["id"], "renderers": [a["renderer"], b["renderer"]],
            "displays": displays, "snapshots": snaps,
            "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b),
-           "warnings": _launch_warnings(a, b, ("opengl", "vulkan"))}
+           "warnings": _launch_warnings({"opengl": a, "vulkan": b})}
     if displays[0] != displays[1]:
         # QA XFA-6: a GPU-versus-software difference must not read as a renderer difference.
         out["warnings"].insert(0, "the runs used different displays (opengl: "

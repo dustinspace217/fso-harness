@@ -69,20 +69,20 @@ def parse(csv_text: str, skip: int = 0) -> dict:
     return summarise(durations(csv_text)[skip:])
 
 
-def _windowed(sid: str, frames_ns: list[int], c0: dict, c1: dict) -> dict:
+def _windowed(frames_ns: list[int], c0: dict, c1: dict) -> dict:
     """Cut the rows between two clock readings' gameplay_frames and summarise them; raise
-    EXIT_ENGINE (with the session id) when the counts are missing or run past the CSV."""
+    EXIT_ENGINE when the counts are missing or run past the CSV."""
     f0, f1 = c0.get("gameplay_frames"), c1.get("gameplay_frames")
     if not isinstance(f0, int) or not isinstance(f1, int):
         raise HarnessError(EXIT_ENGINE, "the bridge clock gave no gameplay_frames count",
                            "the installed bridge may be older than this harness; relaunch so "
-                           "it is refreshed", {"id": sid})
+                           "it is refreshed")
     if f1 > len(frames_ns):
         raise HarnessError(EXIT_ENGINE,
                            f"the measured window (gameplay frames {f0}-{f1}) ends after the last "
                            f"recorded frame ({len(frames_ns)} rows)",
                            "the engine may not have exited cleanly; see whole_run in a rerun or "
-                           "report this", {"id": sid})
+                           "report this")
     return summarise(frames_ns[f0:f1])
 
 
@@ -133,7 +133,7 @@ def _measure(sid: str, seconds: float, shadow: Path) -> dict:
         raise HarnessError(EXIT_ENGINE, "profiling.csv was not written", "see `fsoctl log`")
     frames_ns = durations(csv.read_text(encoding="utf-8"))
     info = session.load(sid).exit_info
-    return {"id": sid, **_windowed(sid, frames_ns, c0, c1),
+    return {"id": sid, **_windowed(frames_ns, c0, c1),
             "window_method": WINDOW_METHOD, "window": {"start": c0, "end": c1},
             "whole_run": summarise(frames_ns), "exit_info": info,
             "clean_exit": bool(info) and info.get("returncode") == 0, "csv": str(csv)}

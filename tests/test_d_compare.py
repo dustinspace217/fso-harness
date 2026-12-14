@@ -270,6 +270,38 @@ def test_a_failed_run_still_says_what_its_launch_warned_about(monkeypatch):
     assert stopped == ["s1", "s1"]
 
 
+def test_a_failed_comparison_names_the_run_and_keeps_the_other_ones_warnings(fake_runs,
+                                                                             monkeypatch):
+    # QA FW-1: when the second run failed, what the first one's launch had said was lost.
+    through = compare._run_once
+
+    def once(binary, launch, steps, renderer):
+        if renderer == "vulkan" or binary == "/b":
+            raise HarnessError(EXIT_TIMEOUT, "goal not met",
+                               details={"id": "s2", "launch_warnings": ["software"]})
+        return {**_run("s1", t=_state()), "warnings": ["seed 7 was not passed"]}
+    monkeypatch.setattr(compare, "_run_once", once)
+    with pytest.raises(HarnessError) as e:
+        compare.compare("/a", "/b", {}, [{"snapshot": "t"}])
+    assert e.value.details == {"id": "s2", "run": "b", "launch_warnings": [
+        "a: seed 7 was not passed", "b: software"]}
+    with pytest.raises(HarnessError) as e:
+        compare.renderer_compare("/a", {}, [{"snapshot": "t"}])
+    assert e.value.details["run"] == "vulkan"
+    assert e.value.details["launch_warnings"][0] == "opengl: seed 7 was not passed"
+
+    def broken(*a):
+        raise HarnessError(EXIT_LAUNCH, "magick compare failed")
+    monkeypatch.setattr(compare, "diff_images", broken)
+    for warned, want in ((["w"], {"launch_warnings": ["a: w", "b: w"]}), ([], {})):
+        fake_runs({"t": _state()}, {"t": _state()})                           # both runs through
+        monkeypatch.setattr(compare, "_run_once",
+                            lambda *a, warned=warned: {**through(*a), "warnings": warned})
+        with pytest.raises(HarnessError, match="magick compare failed") as e:
+            _compare()
+        assert e.value.details == want
+
+
 def test_renderer_compare_reports_different_displays(fake_runs):
     # QA XFA-6: renderer_compare never read the displays.
     fake_runs({"t": _state()}, {"t": _state()})

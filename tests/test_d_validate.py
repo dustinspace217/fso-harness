@@ -102,6 +102,17 @@ def test_readiness_timeout_inside_launch_stays_a_timeout(env, monkeypatch):
     assert r["abort_reason"]["last_state"] is None   # no heartbeat was ever written
 
 
+def test_a_refusal_after_the_launch_keeps_what_the_launch_warned_about(env, monkeypatch):
+    # issue #31: only a dead engine and a timeout become findings; the rest is raised.
+    def refused(*args, **kw):
+        raise HarnessError(EXIT_USAGE, "no")
+    monkeypatch.setattr(game, "call", refused)
+    monkeypatch.setattr(launcher, "launch", lambda req: {"id": env["sess"].id, "warnings": ["w"]})
+    with pytest.raises(HarnessError) as e:
+        validate.validate(["ModA"], binary="/bin/true")
+    assert e.value.details == {"id": env["sess"].id, "launch_warnings": ["w"]}
+
+
 def test_missing_mod_folder_is_refused_before_launch(env):
     with pytest.raises(HarnessError) as e:
         validate.validate(["ModA", "NoSuchMod"], binary="/bin/true")

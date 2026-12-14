@@ -102,6 +102,8 @@ def validate(mods: list[str], mission: str | None = None, binary: str | None = N
     except HarnessError as e:
         sid = sid or e.details.get("id")
         if e.code not in (EXIT_ENGINE, EXIT_TIMEOUT) or not sid:
+            if launched:
+                e.with_launch(launched)
             raise
         reason = _abort_reason(sid, e)   # the engine died or never got there: the finding
     finally:
