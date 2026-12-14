@@ -906,7 +906,7 @@ def _check_sandbox(req: LaunchRequest) -> None:
         raise HarnessError(EXIT_REFUSED, f"the sandbox disk has {free} bytes free, under the "
                            f"{floor}-byte floor", "free disk space, or point "
                            "FSO_HARNESS_SANDBOX_ROOT at a disk with room")
-    # The build's folder and FS2PATH are shown whole: neither may hold the user's home.
+    # The build's folder and FS2PATH are shown whole: neither may hold the user's home or sockets.
     sandbox.check_bound_folders(req.binary, str(paths.fs2path()))
     if req.mods:
         # A mod name the sandbox cannot bind (a link that leads out of FS2PATH, unless it is the
@@ -2349,7 +2349,8 @@ def _configure_launch(p: argparse.ArgumentParser) -> None:
     p.add_argument("--network", choices=NETWORKS, default=None,
                    help="real: the machine's network, as the stock game (default); private: "
                         "own loopback-only network; sandbox: private plus a bwrap sandbox "
-                        "(no home, game data read-only; OpenGL only, no --sound)")
+                        "(no home, game data read-only, no mod linked from outside FS2PATH "
+                        "unless listed, see README; OpenGL only, no --sound)")
     p.add_argument("--sound", action="store_true",
                    help="play audio into the session's own null sink (named in the result's "
                         "sound.sink; record <sink>.monitor); default: -nosound")

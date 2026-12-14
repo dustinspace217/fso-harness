@@ -60,7 +60,8 @@ def _engine_view(sess: session.Session) -> dict:
     # A folder on the way down to the binary's folder or FS2PATH exists inside (bwrap makes it to
     # mount below it) but must hold only the next folder of that path (sandbox.py docstring).
     on_path = {}
-    for target in (str(Path(sess.binary).parent), sess.fs2path):
+    for target in (str(Path(sess.binary).parent), sess.fs2path,
+                   *sandbox.mod_targets(sess.fs2path, sess.mods)):
         parts = Path(target).parts
         for n in range(1, len(parts) - 1):
             on_path.setdefault(str(Path(*parts[:n + 1])), set()).add(parts[n + 1])

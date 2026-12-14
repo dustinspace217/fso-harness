@@ -113,10 +113,12 @@ names made only of dots and spaces.
 In `--network sandbox` a mod folder that is a link out of FS2PATH is refused, because a downloaded
 mod archive can carry links and the engine would be shown whatever they point at. If you keep mods
 elsewhere and link them in yourself, list the folders that hold them in `FSO_HARNESS_MOD_FOLDERS`
-(absolute paths, `:` between them, so a path with a `:` in it cannot be listed), and run
-`mcp/register.sh` again with it set. Everything under a listed folder can be shown to the engine,
-so list folders that hold only mods, or one mod's own folder; one that holds your home folder is refused. Only the top
-folder of a name may be such a link; one further down that leads out of FS2PATH is always refused.
+(absolute paths, `:` between them, so a path with a `:` in it cannot be listed). If you use Claude
+Code, run `mcp/register.sh` again with it set, and with your other variables, since it replaces the
+registration. Everything under a listed folder can be shown to the engine, so list folders that
+hold only mods, or one mod's own folder, by their real names: an entry that is itself a link, or
+that holds your home folder or `/tmp`, is refused. Only
+the top folder of a name may be such a link; one further down that leads out of FS2PATH is always refused.
 
 An engine build is not a mod. A Knossos library keeps builds in its `bin` folder (a package
 with executables and no `data` folder); point `FSO_BIN` (or `--binary`) at the build's
@@ -474,7 +476,7 @@ else): the private network plus a bubblewrap (`bwrap`) sandbox around the engine
 (`fsoctl/sandbox.py`). Inside, the engine sees `/usr` read-only, its own Xvfb socket and no other
 X socket, and its binary's folder, FS2PATH and the named mods read-only at their usual paths.
 Everything in the binary's folder is shown, so give a build you do not trust a folder of its own
-(one that holds your home folder is refused); for mods linked into FS2PATH see
+(one that holds your home folder, or is `/tmp` itself, is refused); for mods linked into FS2PATH see
 [Mod folders](#mod-folders-and-engine-builds). Its
 prefs folder is the one host folder it can write, mounted at `/fso-harness/prefs` and kept on
 disk (`~/.cache/fso-harness/sandbox-runs/<id>/prefs`, override with `FSO_HARNESS_SANDBOX_ROOT`),
@@ -493,7 +495,7 @@ debugger for a sandboxed build (gdb would parse its binary and core on the host)
 reports the signal, exit code and log. Requires `bwrap`, `prlimit` and `keyctl` (Fedora: `dnf install bubblewrap util-linux keyutils`).
 
 What the sandbox does not cover:
-- No seccomp filter: a kernel bug reachable from an unprivileged user namespace is out of scope.
+- The seccomp filter refuses only the calls named here: a kernel bug reachable from an unprivileged user namespace is out of scope.
 - Xvfb runs on the host, outside the sandbox; the engine talks to it over its X socket.
 - How much the engine can write: no single file past 256 MiB and at most 512 files open at once
   (limits on everything in the sandbox, its stdout log included), and no `fallocate`, io_uring

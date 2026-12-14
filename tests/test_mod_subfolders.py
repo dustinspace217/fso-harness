@@ -23,6 +23,7 @@ from tests.test_vp import write_vp
 LINK_HINT = ("the link may have come with a downloaded mod: ask the user whether they made it, and "
              "do not work around this yourself (README, \"Mod folders and engine builds\")")
 PKG = "trollferno-1.0.0/trollferno"
+UID = getattr(os, "getuid", lambda: 0)()            # no getuid on Windows
 
 
 @pytest.fixture
@@ -170,17 +171,15 @@ def test_a_top_level_link_out_of_fs2path_is_refused_unless_its_folder_is_listed(
 @pytest.mark.linux
 @pytest.mark.symlinks
 def test_the_listed_mod_folders_are_compared_by_their_real_paths(fs2, tmp_path, monkeypatch):
-    # A sibling whose name starts the same is not inside; a link to the library, a library
-    # listed second, and empty or relative entries (which would mean the caller's own folder)
-    # are all read as a user would expect.
+    # A sibling whose name starts the same is not inside; a library reached through a link, a
+    # library listed second, and empty entries are all read as a user would expect.
     lib = tmp_path / "lib"
     (lib / "Mod" / "data").mkdir(parents=True)
     (tmp_path / "lib-private").mkdir()
-    os.symlink(lib, tmp_path / "alias")
+    os.symlink(tmp_path, tmp_path / "alias")
     os.symlink(lib / "Mod", fs2 / "Good")
     os.symlink(tmp_path / "lib-private", fs2 / "Beside")
-    monkeypatch.chdir(tmp_path)
-    for listed in (f"{tmp_path / 'other'}:{lib}", str(tmp_path / "alias"), f":{lib}:"):
+    for listed in (f"{tmp_path / 'other'}:{lib}", str(tmp_path / "alias" / "lib"), f":{lib}:"):
         monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", listed)
         assert sandbox.mod_targets(str(fs2), ["Good"]) == [str((lib / "Mod").resolve())]
         with pytest.raises(HarnessError):
@@ -221,15 +220,18 @@ def test_a_listed_folder_vouches_for_no_link_inside_it(fs2, tmp_path, monkeypatc
 
 NOT_ABSOLUTE = ("is not an absolute path",
                 "write each folder in full (no ~), with ':' and no space between them")
-HOLDS_HOME = (", which holds your home folder: the sandbox would show the engine all of it",
-              "use a folder of its own, with nothing private in it")
+HOLDS_HOME, HOLDS_X, HOLDS_RUN = (
+    (f", which holds {name}: the sandbox must not be able to show an engine that",
+     "use a folder of its own, with nothing private in it")
+    for name in ("your home folder", "the desktop's X sockets", "your session's sockets"))
 
 
 @pytest.mark.linux
 @pytest.mark.symlinks
 @pytest.mark.parametrize("entry, want", [
     ("~/mods", NOT_ABSOLUTE), (" /mods", NOT_ABSOLUTE), (".", NOT_ABSOLUTE), ("/", HOLDS_HOME),
-    ("HOME", HOLDS_HOME), ("HOME/..", HOLDS_HOME)])
+    ("HOME", HOLDS_HOME), ("HOME/..", HOLDS_HOME), ("/tmp", HOLDS_X),
+    (f"/run/user/{UID}", HOLDS_RUN)])
 def test_a_list_entry_that_cannot_be_meant_is_refused_by_name(fs2, tmp_path, monkeypatch, entry,
                                                               want):
     # QA SA-2, AT-1: "/" or the home folder in the list switches the check off ("$LIBRARY/" with
@@ -238,7 +240,8 @@ def test_a_list_entry_that_cannot_be_meant_is_refused_by_name(fs2, tmp_path, mon
     home, lib = tmp_path / "users" / "me", tmp_path / "library"
     (home / ".ssh").mkdir(parents=True)
     (lib / "Mod").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
+    # tmp_path lies under /tmp: for the entries about sockets, home is somewhere else.
+    monkeypatch.setenv("HOME", "/var/empty" if want in (HOLDS_X, HOLDS_RUN) else str(home))
     os.symlink(home / ".ssh", fs2 / "Evil")
     os.symlink(lib / "Mod", fs2 / "Good")
     entry = entry.replace("HOME", str(home))
@@ -285,13 +288,91 @@ def test_the_sandbox_refuses_a_build_or_a_game_folder_that_holds_the_home(fs2, t
     monkeypatch.setenv("HOME", str(home))
     good = str(home / "build" / "fs2_open")
     sandbox.check_bound_folders(good, str(fs2))
-    for binary, game, words in (
-            (str(home / "fs2_open"), str(fs2), f"the engine's folder is {home}"),
-            (str(home.parent / "fs2_open"), str(fs2), f"the engine's folder is {home.parent}"),
-            (good, str(home), f"FS2PATH is {home}")):
+    for binary, game, words, why in (
+            (str(home / "fs2_open"), str(fs2), f"the engine's folder is {home}", HOLDS_HOME),
+            (str(home.parent / "fs2_open"), str(fs2), f"the engine's folder is {home.parent}",
+             HOLDS_HOME),
+            (good, str(home), f"FS2PATH is {home}", HOLDS_HOME),
+            # QA WP-1: bound over the sandbox's own /tmp, the host's comes back with every socket.
+            ("/tmp/fs2_open", str(fs2), "the engine's folder is /tmp", HOLDS_X),
+            (good, "/tmp", "FS2PATH is /tmp", HOLDS_X),
+            (good, "/tmp/.X11-unix", "FS2PATH is /tmp/.X11-unix", HOLDS_X),
+            ("/run/user/fs2_open", str(fs2), "the engine's folder is /run/user", HOLDS_RUN)):
+        monkeypatch.setenv("HOME", str(home) if why is HOLDS_HOME else "/var/empty")
         with pytest.raises(HarnessError) as e:
             sandbox.check_bound_folders(binary, game)
-        assert e.value.code == EXIT_LAUNCH and e.value.message == words + HOLDS_HOME[0]
+        assert e.value.code == EXIT_LAUNCH and e.value.message == words + why[0]
+        assert e.value.hint == why[1]
+
+
+@pytest.mark.linux
+@pytest.mark.symlinks
+def test_a_linked_home_build_or_game_folder_is_seen_through(fs2, tmp_path, monkeypatch):
+    # QA WP-3: /home may be a link to /var/home, and any of the three may be reached by another
+    # name. QA WP-4: a job with a scratch HOME still has the account's own home to protect.
+    real, alias = tmp_path / "var" / "me", tmp_path / "home"
+    real.mkdir(parents=True)
+    (real / "fs2_open").touch()
+    os.symlink(real.parent, alias)
+    os.symlink(real / "fs2_open", tmp_path / "fs2_open")
+    elsewhere = tmp_path / "build" / "fs2_open"
+
+    def refused(binary, game):
+        with pytest.raises(HarnessError, match="holds your home folder"):
+            sandbox.check_bound_folders(str(binary), str(game))
+    monkeypatch.setenv("HOME", str(alias / "me"))
+    refused(real / "fs2_open", fs2)                 # HOME by its linked name
+    monkeypatch.setenv("HOME", str(real))
+    refused(tmp_path / "fs2_open", fs2)             # the binary is a link into it
+    refused(elsewhere, alias / "me")                # so is the game folder
+    monkeypatch.setenv("HOME", str(tmp_path / "scratch"))
+    sandbox.check_bound_folders(str(real / "fs2_open"), str(fs2))
+    entry = type("Entry", (), {"pw_dir": str(real)})()
+    monkeypatch.setattr("pwd.getpwuid", lambda uid: entry)
+    refused(real / "fs2_open", fs2)
+
+    def nobody(uid):
+        raise KeyError(uid)
+    monkeypatch.setattr("pwd.getpwuid", nobody)
+    sandbox.check_bound_folders(str(real / "fs2_open"), str(fs2))
+
+
+@pytest.mark.linux
+@pytest.mark.symlinks
+def test_a_listed_folder_that_became_a_link_is_refused(fs2, tmp_path, monkeypatch):
+    # QA AT-4, XK-2: ~/mods/Cool is listed and linked in; the user deletes it and unpacks an update
+    # that carries "Cool" as a link. List and mod would both lead to the link's target.
+    cool, secret = tmp_path / "mods" / "Cool", tmp_path / "secret"
+    cool.mkdir(parents=True)
+    secret.mkdir()
+    os.symlink(cool, fs2 / "Cool")
+    monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", f"{cool}/")
+    assert sandbox.mod_targets(str(fs2), ["Cool"]) == [str(cool)]
+    cool.rmdir()
+    os.symlink(secret, cool)
+    with pytest.raises(HarnessError) as e:
+        sandbox.mod_targets(str(fs2), ["Cool"])
+    assert e.value.code == EXIT_LAUNCH
+    assert e.value.message == f"FSO_HARNESS_MOD_FOLDERS entry {f'{cool}/'!r} is itself a link"
+    assert e.value.hint == ("list the real folder; if you did not make that link, a mod may have "
+                            "brought it")
+
+
+@pytest.mark.linux
+@pytest.mark.symlinks
+def test_the_refusal_names_listed_folders_that_are_not_there(fs2, tmp_path, monkeypatch):
+    # QA WP-5: a typo or an unmounted disk; without the note the user is told a folder they did
+    # list is not listed.
+    (tmp_path / "lib" / "Mod").mkdir(parents=True)
+    os.symlink(tmp_path / "lib" / "Mod", fs2 / "Good")
+    gone, there = tmp_path / "lbi", tmp_path / "lib"
+    monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", f"{gone}:{fs2}:{gone}2")
+    with pytest.raises(HarnessError) as e:
+        sandbox.mod_targets(str(fs2), ["Good"])
+    assert e.value.message.endswith("the folders listed in FSO_HARNESS_MOD_FOLDERS (listed, but "
+                                    f"not there: {gone}, {gone}2)")
+    monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", f"{gone}:{there}")     # the others still count
+    assert sandbox.mod_targets(str(fs2), ["Good"]) == [str(there / "Mod")]
 
 
 @pytest.mark.linux
@@ -444,6 +525,18 @@ def test_the_launch_refuses_a_sandbox_link_before_any_scope_starts(fs2, tmp_runt
         launcher._check_sandbox(req)
     assert e.value.code == EXIT_LAUNCH
     assert e.value.hint == LINK_HINT
+
+
+def test_the_launch_itself_refuses_a_build_in_the_home_folder(fs2, tmp_runtime, monkeypatch):
+    # QA WP-2: before any scope starts, with the hint; the runner's own check keeps no hint.
+    monkeypatch.setenv("FS2PATH", str(fs2))
+    monkeypatch.setenv("HOME", "/usr/bin")
+    monkeypatch.setattr(launcher.shutil, "which", lambda tool: "/usr/bin/" + tool)
+    monkeypatch.setattr(sandbox, "free_bytes", lambda folder: 1 << 50)
+    with pytest.raises(HarnessError) as e:
+        launcher._check_sandbox(launcher.LaunchRequest(binary="/usr/bin/env", network="sandbox"))
+    assert e.value.message == "the engine's folder is /usr/bin" + HOLDS_HOME[0]
+    assert e.value.hint == HOLDS_HOME[1]
 
 
 def test_a_subfolder_passes_the_whole_launch_validation(fs2, tmp_runtime, monkeypatch):

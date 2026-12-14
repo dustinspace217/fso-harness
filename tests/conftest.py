@@ -160,8 +160,11 @@ def fresh_scope_cache():
 
 
 @pytest.fixture(autouse=True)
-def no_listed_mod_folders(monkeypatch):
-    """Start every test with no listed mod folders (sandbox.mod_folders), as a new user has."""
+def no_listed_mod_folders(monkeypatch, request):
+    """Start every test with no listed mod folders (sandbox.mod_folders), as a new user has. Not
+    the engine tier: FSO_TEST_MODS may name a mod the developer links in from a listed folder."""
+    if request.node.get_closest_marker("engine"):
+        return
     monkeypatch.delenv("FSO_HARNESS_MOD_FOLDERS", raising=False)
 
 

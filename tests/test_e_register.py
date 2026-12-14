@@ -68,7 +68,8 @@ def test_register_carries_the_update_checks_off_switch(fake_claude):
 
 
 def test_register_carries_the_listed_mod_folders(fake_claude):
-    # Same reason: unset in the server, every sandbox launch with a linked mod would be refused.
+    # Same reason: unset in the server, a sandbox launch with a mod linked in from outside FS2PATH
+    # is refused.
     log, path_dir = fake_claude
     need = {"FS2PATH": "/games/FS2", "FSO_BIN": "/opt/fso/fs2_open"}
     r = _run(path_dir, {**need, "FSO_HARNESS_MOD_FOLDERS": "/games/library:/games/my mods"})
