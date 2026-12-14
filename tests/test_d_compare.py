@@ -265,7 +265,7 @@ def test_renderer_compare_warns_when_the_displays_differ(tmp_runtime, monkeypatc
     sb = session.new_session(kind="game", binary="/bin/true", fs2path="/tmp", mods=[],
                              mission=None, renderer="vulkan", width=1, height=1, switches={},
                              allow_eval=False, extra_args=[])
-    runs = [{**_run("sa000000", t=_state()), "display_server": "xvfb"},
+    runs = [{**_run("sa000000", t=_state()), "display_server": "xvfb", "warnings": ["w"]},
             {**_run(sb.id, t=_state()), "display_server": "weston", "warnings": ["no seed"]}]
     calls = []
     monkeypatch.setattr(compare, "_run_once", lambda *a: calls.append(a) or runs.pop(0))
@@ -275,7 +275,7 @@ def test_renderer_compare_warns_when_the_displays_differ(tmp_runtime, monkeypatc
     steps = [{"snapshot": "t"}]
     r = compare.renderer_compare("/a", {"mods": "M"}, steps)
     assert r["warnings"] == ["the runs used different displays (opengl: xvfb, vulkan: weston); "
-                             "give both the same --display", "vulkan: no seed"]
+                             "give both the same --display", "opengl: w", "vulkan: no seed"]
     # Both runs share one seed (compare.shared_seed), so the seed is not the difference.
     seed = calls[0][1]["seed"]
     assert calls == [("/a", {"mods": "M", "seed": seed}, steps, "opengl"),
@@ -301,10 +301,10 @@ def test_compare_passes_on_what_each_launch_warned_about(fake_runs, monkeypatch)
     # issue #31: a seed that one build did not take showed only as repeatability "unseeded".
     fake_runs({"t": _state()}, {"t": _state()})
     assert _compare()["warnings"] == []
-    once, told = compare._run_once, iter((["--seed 7 was not passed", "two"], ["three"]))
+    once, told = compare._run_once, iter((["seed 7 was not passed", "two"], ["three"]))
     monkeypatch.setattr(compare, "_run_once", lambda *a: {**once(*a), "warnings": next(told)})
     fake_runs({"t": _state()}, {"t": _state()})
-    assert _compare()["warnings"] == ["a: --seed 7 was not passed", "a: two", "b: three"]
+    assert _compare()["warnings"] == ["a: seed 7 was not passed", "a: two", "b: three"]
 
 
 def test_compare_reports_both_runs_repeatability_and_warns_when_they_differ(fake_runs):

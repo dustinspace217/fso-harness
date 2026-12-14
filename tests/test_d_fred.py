@@ -59,6 +59,18 @@ def test_open_stops_the_session_and_names_it_when_setup_fails(tmp_path, tmp_runt
     assert Path(launched[0].mission).is_relative_to(paths.runtime_root() / "fred-missions")
 
 
+def test_open_passes_on_what_the_launch_warned_about(tmp_path, tmp_runtime, monkeypatch):
+    (tmp_path / "data" / "missions").mkdir(parents=True)
+    (tmp_path / "data" / "missions" / "m.fs2").write_bytes(b"$Name: M\n")
+    monkeypatch.setenv("FS2PATH", str(tmp_path))
+    s = _qtfred_session("/x/m.fs2")
+    monkeypatch.setattr(launcher, "launch", lambda req: {"id": s.id, "warnings": ["software"]})
+    monkeypatch.setattr(fred, "_window", lambda sess: "1")
+    monkeypatch.setattr(fred.xinput, "_x", lambda *a: None)
+    monkeypatch.setattr(fred, "_LAYOUT_SETTLE", 0)
+    assert fred.open("m.fs2", binary="/bin/true")["warnings"] == ["software"]
+
+
 # ---- SF-17: save waits for a stable size ------------------------------------------------------
 
 @pytest.fixture

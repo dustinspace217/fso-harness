@@ -98,7 +98,7 @@ export QTFRED_BIN=/path/to/qtfred_26_1_0_x64_AVX2-DEBUG        # optional, for f
 
 bash mcp/setup.sh                # MCP server venv (mcp==2.0.0)
 bash mcp/register.sh             # registers it with Claude Code at user scope (your choice);
-                                 # stores the four variables above in the registration, because
+                                 # stores the variables that are set in the registration, because
                                  # Claude Code does not pass your shell's environment to the server
 ```
 

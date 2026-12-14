@@ -905,7 +905,8 @@ def _check_sandbox(req: LaunchRequest) -> None:
         # The watchdog would end the session at its first check (QA CR3-1); say why up front.
         raise HarnessError(EXIT_REFUSED, f"the sandbox disk has {free} bytes free, under the "
                            f"{floor}-byte floor", "free disk space, or point "
-                           "FSO_HARNESS_SANDBOX_ROOT at a disk with room")
+                           "FSO_HARNESS_SANDBOX_ROOT at a folder of its own on a disk with "
+                           "room; for the MCP server, run mcp/register.sh again with it set")
     if req.mods:
         # A mod name the sandbox cannot bind (a link inside a package that leads out of FS2PATH;
         # on Python 3.12 also a link loop or a folder it cannot stat) is refused here, with its
@@ -1570,7 +1571,7 @@ def _dropped_seed(req: LaunchRequest, switches: dict) -> str | None:
     # a netgame, not --seed 0), so the exemptions cannot drift apart. It is only reached with a
     # seed in the request, where it draws nothing at random.
     if req.seed and resolve_seed(req) == req.seed and not switches.get("seed"):
-        return (f"--seed {req.seed} was not passed: no -seed flag was found in this build, so "
+        return (f"seed {req.seed} was not passed: no -seed flag was found in this build, so "
                 "this run is unseeded")
     return None
 

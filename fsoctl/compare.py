@@ -268,7 +268,7 @@ def _repeat_pair(a: dict, b: dict) -> dict:
 
 def _launch_warnings(a: dict, b: dict, names: tuple[str, str] = ("a", "b")) -> list[str]:
     """Return both launches' warnings, each with its run's name in front: the caller never sees
-    the launch replies, and "--seed was not passed" for one build alone explains a difference."""
+    the launch replies, and "seed N was not passed" for one build alone explains a difference."""
     return [f"{name}: {text}" for name, run in zip(names, (a, b), strict=True)
             for text in run.get("warnings") or []]
 

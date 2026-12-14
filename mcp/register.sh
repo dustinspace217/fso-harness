@@ -20,21 +20,23 @@ if [ -n "${missing}" ]; then
 fi
 
 envargs=(-e "FS2PATH=${FS2PATH}" -e "FSO_BIN=${FSO_BIN}")
-[ -n "${FSO_BIN_DEBUG:-}" ] && envargs+=(-e "FSO_BIN_DEBUG=${FSO_BIN_DEBUG}")
-[ -n "${QTFRED_BIN:-}" ] && envargs+=(-e "QTFRED_BIN=${QTFRED_BIN}")
-[ -n "${FSO_HARNESS_MAX_SESSIONS:-}" ] && envargs+=(-e "FSO_HARNESS_MAX_SESSIONS=${FSO_HARNESS_MAX_SESSIONS}")
-# The update check's off switch: set in a shell only, it would not reach a server Claude Code starts.
-[ -n "${FSO_HARNESS_NO_UPDATE_CHECK:-}" ] && envargs+=(-e "FSO_HARNESS_NO_UPDATE_CHECK=${FSO_HARNESS_NO_UPDATE_CHECK}")
-# Where a sandbox session's files go; the low-disk refusal tells the user to set it.
-[ -n "${FSO_HARNESS_SANDBOX_ROOT:-}" ] && envargs+=(-e "FSO_HARNESS_SANDBOX_ROOT=${FSO_HARNESS_SANDBOX_ROOT}")
+stored="FS2PATH=${FS2PATH} FSO_BIN=${FSO_BIN}"
+# The optional ones, each stored when it is set (the same list as register.ps1, plus two that only
+# Linux has a use for: matches and the sandbox). Set in a shell only, none of them would reach a
+# server Claude Code starts, and the messages that say to set one would be no help there.
+for name in FSO_BIN_DEBUG QTFRED_BIN FSO_HARNESS_MAX_SESSIONS FSO_HARNESS_RUNTIME \
+	FSO_HARNESS_NO_UPDATE_CHECK FSO_HARNESS_MAX_MATCHES FSO_HARNESS_SANDBOX_ROOT; do
+	# ${!name} is the value of the variable whose name is in $name.
+	if [ -n "${!name:-}" ]; then
+		envargs+=(-e "${name}=${!name}")
+		stored+=" ${name}=${!name}"
+	fi
+done
 
 # Replace an existing registration so a re-run with new paths does not fail on "already exists".
 claude mcp remove --scope user fso-harness >/dev/null 2>&1 || true
 # The name goes BEFORE the -e list: -e takes any number of values, so a name placed after it
 # is read as one more KEY=value and rejected ("Invalid environment variable format").
 claude mcp add --scope user fso-harness "${envargs[@]}" -- "${HERE}/.venv/bin/python" "${HERE}/server.py"
-echo "registered with FS2PATH=${FS2PATH} FSO_BIN=${FSO_BIN}" \
-	"${FSO_BIN_DEBUG:+FSO_BIN_DEBUG=${FSO_BIN_DEBUG}} ${QTFRED_BIN:+QTFRED_BIN=${QTFRED_BIN}}" \
-	"${FSO_HARNESS_NO_UPDATE_CHECK:+FSO_HARNESS_NO_UPDATE_CHECK=${FSO_HARNESS_NO_UPDATE_CHECK}}" \
-	"${FSO_HARNESS_SANDBOX_ROOT:+FSO_HARNESS_SANDBOX_ROOT=${FSO_HARNESS_SANDBOX_ROOT}}"
+echo "registered with ${stored}"
 echo "Restart Claude Code to pick it up; check with: claude mcp list"

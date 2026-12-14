@@ -552,9 +552,9 @@ def replay(source_id: str, speed: float = 1.0, binary: str | None = None,
            renderer: str | None = None, align: str = "time") -> str:
     """Launch a new session like source_id (same seed) and re-issue the actions that succeeded
     there (same commands, not guaranteed same results). Failed actions are listed under
-    `skipped`. align: time (each gameplay action waits for its recorded mission time), frame
-    (its gameplay frame), wall (recorded wall-clock offsets only). Then diverge(source_id, new)
-    shows where the runs parted."""
+    `skipped`; `warnings` are the new launch's. align: time (each gameplay action waits for its
+    recorded mission time), frame (its gameplay frame), wall (recorded wall-clock offsets only).
+    Then diverge(source_id, new) shows where the runs parted."""
     return _ctl("replay", f"--speed={speed}", *_opt("binary", binary),
                 *_opt("renderer", renderer), f"--align={align}", *_pos(source_id),
                 timeout=3600)
@@ -743,7 +743,8 @@ def model_info(mods: str = "", filter: str | None = None, binary: str | None = N
 def frame_stats(mission: str, mods: str = "", seconds: float = 30.0,
                 binary: str | None = None, vulkan: bool = False) -> str:
     """Frame-time percentiles (engine profiler) for `seconds` of mission time; the whole run is
-    under whole_run. The window cut is approximate (see window_method)."""
+    under whole_run. The window cut is approximate (see window_method). Read `warnings`: one says
+    when no GPU display could be had and the frames were drawn in software."""
     # Launch + reach gameplay (2 x 240 s) + the window (seconds*10 + 60) + clean quit + margin.
     return _ctl("frame_stats", *_opt("mods", mods or None), f"--seconds={seconds}",
                 *_opt("binary", binary), *_opt("vulkan", vulkan), *_pos(mission),
@@ -754,7 +755,8 @@ def frame_stats(mission: str, mods: str = "", seconds: float = 30.0,
 def compare(a: str, b: str, steps_file: str, launch: str = "{}", pos_tol: float = 1.0,
             hull_tol: float = 1.0, image_tol: float = 0.01) -> str:
     """Run a scenario (JSON steps file) on builds a and b; diff state and screenshots.
-    identical_within_tolerance needs matching snapshots, goals/events and image difference."""
+    identical_within_tolerance needs matching snapshots, goals/events and image difference.
+    `warnings`: what each launch warned about, "a: " or "b: " in front."""
     return _ctl("compare", f"--a={a}", f"--b={b}", f"--steps={steps_file}", f"--launch={launch}",
                 f"--pos-tol={pos_tol}", f"--hull-tol={hull_tol}", f"--image-tol={image_tol}",
                 timeout=7200)
@@ -762,7 +764,7 @@ def compare(a: str, b: str, steps_file: str, launch: str = "{}", pos_tol: float 
 
 @mcp.tool()
 def renderer_compare(steps_file: str, launch: str = "{}", binary: str | None = None) -> str:
-    """Run a scenario on OpenGL then Vulkan; diff state and screenshots."""
+    """Run a scenario on OpenGL then Vulkan; diff state and screenshots. Read `warnings`."""
     return _ctl("renderer_compare", f"--steps={steps_file}", f"--launch={launch}",
                 *_opt("binary", binary), timeout=7200)
 

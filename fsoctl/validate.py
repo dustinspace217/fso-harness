@@ -81,7 +81,8 @@ def validate(mods: list[str], mission: str | None = None, binary: str | None = N
     """Load the mods (and mission) and return counts, problems, popups, and whether it aborted.
 
     aborted=True comes with abort_reason {"kind": "engine_died" | "timeout", "message",
-    "last_state"}. On a release build the warning/error counts are null (Warning() is compiled
+    "last_state"}. launch_warnings are the harness's own about the launch ("warnings" is the
+    engine's count). On a release build the warning/error counts are null (Warning() is compiled
     out, so a 0 there would claim a clean load nobody checked).
     """
     exe = _binary(binary)
@@ -92,8 +93,10 @@ def validate(mods: list[str], mission: str | None = None, binary: str | None = N
                         ready_timeout=timeout)
     want = "GS_STATE_GAME_PLAY" if mission else "GS_STATE_MAIN_MENU"
     sid, reason, counts = None, None, {"warnings": None, "errors": None}
+    launched: dict = {}
     try:
-        sid = launcher.launch(req)["id"]
+        launched = launcher.launch(req)
+        sid = launched["id"]
         game.wait_for(sid, "state", want, timeout=timeout)
         counts = game.call(sid, "counts")
     except HarnessError as e:
@@ -109,7 +112,7 @@ def validate(mods: list[str], mission: str | None = None, binary: str | None = N
     sess = session.load(sid)
     result = {"id": sid, "aborted": reason is not None, "abort_reason": reason,
               "reached": None if reason else want, **counts, **_findings(sid),
-              "exit_info": sess.exit_info}
+              "exit_info": sess.exit_info, "launch_warnings": launched.get("warnings") or []}
     if result["build"] == "release":
         result.update(warnings=None, errors=None, note=RELEASE_NOTE)
     return result

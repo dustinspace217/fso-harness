@@ -92,6 +92,8 @@ def frame_stats(mods: list[str], mission: str, seconds: float = 30.0, binary: st
 
     The top-level stats cover only the measured window; whole_run summarises every frame.
     exit_info / clean_exit say whether the engine quit cleanly (an unclean exit can cut the CSV).
+    warnings are the launch's own: one says when the frames were drawn in software because no GPU
+    display could be had, which makes the times say nothing about the GPU.
     """
     exe = binary or os.environ.get("FSO_BIN")
     if not exe:
@@ -102,7 +104,8 @@ def frame_stats(mods: list[str], mission: str, seconds: float = 30.0, binary: st
                         pilot_mode="create", skip_movies=True, dismiss_popups=True,
                         skip_command_briefing=True, skip_briefing=True, cwd=str(shadow),
                         extra_args=["-profile_write_file"])
-    sid = launcher.launch(req)["id"]
+    launched = launcher.launch(req)
+    sid = launched["id"]
     try:
         game.wait_for(sid, "state", "GS_STATE_GAME_PLAY", timeout=240)
         c0 = game.call(sid, "clock")
@@ -125,7 +128,8 @@ def frame_stats(mods: list[str], mission: str, seconds: float = 30.0, binary: st
     return {"id": sid, "renderer": renderer, **_windowed(sid, frames_ns, c0, c1),
             "window_method": WINDOW_METHOD, "window": {"start": c0, "end": c1},
             "whole_run": summarise(frames_ns), "exit_info": info,
-            "clean_exit": bool(info) and info.get("returncode") == 0, "csv": str(csv)}
+            "clean_exit": bool(info) and info.get("returncode") == 0, "csv": str(csv),
+            "warnings": launched.get("warnings") or []}
 
 
 def _cfg(p: argparse.ArgumentParser) -> None:

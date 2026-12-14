@@ -140,7 +140,7 @@ def test_replay_holds_gameplay_actions_and_syncs_before_input(tmp_runtime, monke
         record.write(src, record.entry(src, kind, args), "ok", at=at)
     monkeypatch.setattr(launcher, "launch",
                         lambda req: {"id": new.id, "repeatability": {"level": "seeded"},
-                                     "warnings": ["--seed 7 was not passed"]})
+                                     "warnings": ["seed 7 was not passed"]})
     monkeypatch.setattr(record, "_wait_state", lambda sess, want: None)
     issued = []
 
@@ -153,7 +153,7 @@ def test_replay_holds_gameplay_actions_and_syncs_before_input(tmp_runtime, monke
                         issued.append((cmd, held())))
     r = record.replay(src.id, speed=1000)
     assert r["repeatability"] == {"level": "seeded"}         # the replay's own run (FR9-4)
-    assert r["warnings"] == ["--seed 7 was not passed"]      # and what its launch said (#31)
+    assert r["warnings"] == ["seed 7 was not passed"]      # and what its launch said (#31)
     assert (r["held"], r["align"], r["replayed"]) == (2, "time", 3)
     assert issued == [("click", None), ("sexp", {"t": 12.0, "epoch": 0}),
                       ("sync", {"t": 13.0}), ("keys", None)]
