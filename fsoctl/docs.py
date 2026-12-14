@@ -71,8 +71,8 @@ def _mod_fingerprint(fs2: Path, mods: list[str]) -> list[tuple[str, int, int]]:
     for mod in [m for m in ",".join(mods).split(",") if m]:
         root = fs2 / mod
         top = root.iterdir() if root.is_dir() else iter(())
-        walk = itertools.chain((root / "data" / "tables").rglob("*"),
-                               (root / "data" / "scripts").rglob("*"),
+        walk = itertools.chain((root / paths.real_folder(str(root), "data/tables")).rglob("*"),
+                               (root / paths.real_folder(str(root), "data/scripts")).rglob("*"),
                                (p for p in top if p.suffix.lower() == ".vp"))
         for p in walk:   # lazy walk, so the cap stops it rather than counting after the fact
             seen += 1

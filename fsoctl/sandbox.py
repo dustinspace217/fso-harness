@@ -280,7 +280,7 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
     holding a `data` folder).
     A name that breaks either rule is refused (EXIT_LAUNCH), not skipped: skipped, the engine
     would run without the mod and say nothing (cross-family XFA-1). A mod that is
-    not there at all is check_mods_visible's business. The launch calls this before any scope starts
+    not there at all is paths.find_mods' business. The launch calls this before any scope starts
     (launcher._check_sandbox), the runner again when it builds the bwrap command. A link below the
     top folder that stays inside FS2PATH is allowed: FS2PATH is bound whole, so it reaches
     nothing new (QA FR-2). Hints never suggest another network (QA CR-2), nor say how to list
@@ -380,13 +380,9 @@ def check_mods_visible(binary: str, fs2path: str, mods: list[str]) -> None:
     folders = set()                            # the paths in it that are the mods' own folders
     for given in mods:
         path = os.path.join(fs2path, given)
-        try:
-            links = [e for e in (os.path.join(path, d) for d in os.listdir(path)
-                                 if paths.fold(d) == b"data" or paths.fold(d).endswith(b".vp"))
-                     if os.path.islink(e) and os.path.exists(e)]
-        except OSError as e:
-            raise HarnessError(EXIT_LAUNCH, f"mod {given!r} cannot be read: {e.strerror}",
-                               "check the folder's permissions") from None
+        links = [e for e in (os.path.join(path, d) for d in os.listdir(path)
+                             if paths.fold(d) == b"data" or paths.fold(d).endswith(b".vp"))
+                 if os.path.islink(e) and os.path.exists(e)]
         wanted |= dict.fromkeys([path, *links], given)
         folders.add(path)
     if not wanted:

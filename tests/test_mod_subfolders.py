@@ -23,6 +23,7 @@ from fsoctl import (
     launcher,
     model_info,
     paths,
+    record,
     sandbox,
     session,
     shadowdir,
@@ -87,7 +88,9 @@ def test_qtfred_finds_a_mission_in_a_subfolder(tmp_runtime, fs2):
 
 def test_find_mods_finds_a_subfolder_mod_and_refuses_a_missing_one(fs2, monkeypatch):
     monkeypatch.setenv("FS2PATH", str(fs2))
-    assert paths.find_mods([f"{PKG},,MVPS-4.7.3", PKG]) == [PKG, "MVPS-4.7.3", PKG]
+    assert paths.find_mods([f"{PKG},MVPS-4.7.3", PKG]) == [PKG, "MVPS-4.7.3", PKG]
+    # by its folder's own name, on Windows too, where any spelling of it opens
+    assert paths.find_mods(["mvps-4.7.3", PKG.upper()]) == ["MVPS-4.7.3", PKG]
     with pytest.raises(HarnessError) as e:
         paths.find_mods(["MVPS-4.7.3", "trollferno-1.0.0/nope"])
     assert e.value.code == EXIT_USAGE
@@ -99,7 +102,45 @@ def test_find_mods_finds_a_subfolder_mod_and_refuses_a_missing_one(fs2, monkeypa
         paths.find_mods(["MVPS-4.7.3", "../FS2"])
     assert e.value.message == "mod name '../FS2' is not a folder path inside FS2PATH"
     monkeypatch.delenv("FS2PATH")
-    assert paths.find_mods([]) == paths.find_mods([""]) == []      # no mods: no folder is needed
+    assert paths.find_mods([]) == []                               # no mods: no folder is needed
+
+
+def test_a_mod_the_engine_would_load_nothing_of_is_refused(fs2, tmp_path, monkeypatch):
+    # QA AT-1, AT-4. tvwp-1.0.1 of the owner's library holds mod.json and twelve mods one level
+    # down: named by itself it loaded nothing, and the launch said nothing.
+    monkeypatch.setenv("FS2PATH", str(fs2))
+    for d in ("pack/b_core/DATA", "pack/a_vp", "pack/notes", "vps/x/data", "vpcs/x/data",
+              "Upper/Data", "new"):
+        (fs2 / d).mkdir(parents=True)
+    for f in ("pack/mod.json", "pack/a_vp/x.VP", "vps/a.vp", "vpcs/a.vpc", "root_fs2.vp"):
+        (fs2 / f).touch()
+    with pytest.raises(HarnessError) as e:
+        paths.find_mods(["MVPS-4.7.3", "pack"])
+    assert e.value.code == EXIT_USAGE
+    assert e.value.message == ("mod 'pack' holds no data of its own: its mods are in 2 of its "
+                               "subfolders")
+    assert e.value.hint == "name the ones you need, as 'pack/a_vp', 'pack/b_core'"
+    fine = ["pack/a_vp", "pack/b_core", "vps", "vpcs", "Upper", "new", "pack/notes"]
+    assert paths.find_mods(fine) == fine         # the last two are empty: nothing to miss
+    if hasattr(os, "symlink") and os.name != "nt":
+        os.symlink(fs2, tmp_path / "games")      # a file reached through a link is there
+        monkeypatch.setenv("FS2PATH", str(tmp_path / "games"))
+    with pytest.raises(HarnessError) as e:
+        paths.find_mods(["root_fs2.vp"])
+    assert e.value.message == "mod 'root_fs2.vp' is not a folder in FS2PATH"
+    assert e.value.hint == SPELLING
+
+
+def test_data_folders_in_other_case_are_found_as_the_engine_finds_them(fs2):
+    # QA CR-3, XA-4: seven mods of one library spell them so. Their tables were left out of the
+    # API reference's key, and their missions were not found.
+    for d in ("Old/Data/Missions", "Old/Data/Tables", "Old/Data/Scripts"):
+        (fs2 / d).mkdir(parents=True)
+        (fs2 / d / "t.fs2").write_text("old", encoding="utf-8")
+    assert [k for k, _, _ in docs._mod_fingerprint(fs2, ["Old"])] == [
+        str(Path("Old/Data/Scripts/t.fs2")), str(Path("Old/Data/Tables/t.fs2"))]
+    assert fred.find_mission("t.fs2", ["Old"], fs2) == (
+        b"old", str(fs2 / "Old" / "Data" / "Missions" / "t.fs2"))
 
 
 def test_find_mission_searches_a_subfolder(fs2):
@@ -344,6 +385,8 @@ def test_a_mod_whose_own_links_lead_nowhere_inside_is_refused(fs2, tmp_path, mon
         (fs2 / name / "real").mkdir(parents=True)
         os.symlink(to, fs2 / name / entry)
 
+    (fs2 / "Shots" / "data").mkdir()
+
     def check(*mods, game=fs2):
         monkeypatch.setenv("FS2PATH", str(game))
         sandbox.check_mods_visible("/usr/bin/true", str(game), paths.find_mods(list(mods)))
@@ -363,7 +406,7 @@ def test_a_mod_whose_own_links_lead_nowhere_inside_is_refused(fs2, tmp_path, mon
 @pytest.mark.linux
 def test_a_mod_name_is_looked_up_as_the_engine_does(fs2, tmp_path, monkeypatch):
     # cmdline.cpp handle_unix_modlist: exactly, then per folder by strcasecmp. QA FR-2, FR-3.
-    find = paths._as_the_engine_finds_it
+    find = paths.real_folder
     for d in ("Two/Sub", "TWO", "\u00c9t\u00e9", "Only/Sub"):
         (fs2 / d).mkdir(parents=True)
     (fs2 / "only").touch()                                         # a file is no mod folder
@@ -373,15 +416,18 @@ def test_a_mod_name_is_looked_up_as_the_engine_does(fs2, tmp_path, monkeypatch):
     with pytest.raises(HarnessError) as e:
         find(str(fs2), "two")
     assert e.value.code == EXIT_USAGE
-    assert e.value.message == ("mod 'two' fits several folders that differ in upper and lower case "
-                               "only: 'TWO', 'Two'")
+    assert e.value.message == (f"'two' fits several folders in {str(fs2)!r} that differ in upper "
+                               "and lower case only: 'TWO', 'Two'")
+    assert e.value.hint == "write the name exactly as its folder is"
 
     def denied(path):
         raise PermissionError(13, "Permission denied", path)
     monkeypatch.setattr(os, "listdir", denied)
     assert find(str(fs2), "ONLY") == "ONLY"
-    with pytest.raises(HarnessError, match="mod 'Only' cannot be read: Permission denied"):
-        sandbox.check_mods_visible("/b/fs2_open", str(fs2), ["Only"])
+    monkeypatch.setenv("FS2PATH", str(fs2))
+    with pytest.raises(HarnessError, match="mod 'Only' cannot be read: Permission denied") as e:
+        paths.find_mods(["Only"])
+    assert e.value.hint == "check the folder's permissions" and e.value.code == EXIT_USAGE
 
 
 @pytest.mark.linux
@@ -421,6 +467,7 @@ def test_no_verb_starts_an_engine_without_a_mod_that_was_named(verb, fs2, tmp_ru
     monkeypatch.setenv("FS2PATH", str(fs2))
     monkeypatch.setattr(launcher.bridge_install, "install", never)
     monkeypatch.setattr(launcher.session, "new_session", never)
+    monkeypatch.setattr(shadowdir, "make", never)
     mods, exe = ["MVPS-4.7.3", "NoSuchMod"], sys.executable
     run = {"launch": lambda: launcher.launch(launcher.LaunchRequest(binary=exe, mods=mods)),
            "validate": lambda: validate.validate(mods, binary=exe),
@@ -432,6 +479,21 @@ def test_no_verb_starts_an_engine_without_a_mod_that_was_named(verb, fs2, tmp_ru
         run()
     assert e.value.code == EXIT_USAGE
     assert e.value.message == "mod 'NoSuchMod' is not a folder in FS2PATH"
+
+
+def test_a_replay_is_refused_when_a_mod_is_gone_or_today_s_folder_lacks_it(
+        fs2, tmp_path, tmp_runtime, monkeypatch):
+    # QA CR-8, AT-2, XA-3: the mods are looked for where the engine will run, in today's FS2PATH.
+    src = _sess(fs2, ["MVPS-4.7.3"], binary=sys.executable,
+                cwd=str(paths.runtime_root() / "shadows" / "old"))
+    made = []
+    monkeypatch.setattr(shadowdir, "make", lambda game, dest: made.append(game) or dest)
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setenv("FS2PATH", str(other))
+    with pytest.raises(HarnessError, match=r"mod 'MVPS-4\.7\.3' is not a folder in FS2PATH"):
+        record.replay(src.id)
+    assert made == [other]
 
 
 @pytest.mark.linux
@@ -826,9 +888,10 @@ def test_find_mission_reads_a_vp_inside_a_subfolder(fs2):
                                   # qtFRED is Linux-only: on Windows fred_open is refused by name
                                   # (platform.needs_linux) before it reads anything (CI, #42).
                                   pytest.param("fred_open", marks=pytest.mark.linux)])
-def test_read_before_launch_verbs_refuse_a_bad_name_first(call, fs2, tmp_path, monkeypatch):
-    # QA SA-6 / XFG-3: these verbs read mod folders (or take a cache lock, or stage a mission
-    # copy) before they launch; a refused name must stop them first, with the launch's hint.
+def test_read_before_launch_verbs_refuse_a_bad_name_first(call, fs2, tmp_path, tmp_runtime,
+                                                          monkeypatch):
+    # QA SA-6 / XFG-3: a refused name must stop these verbs first, with the launch's hint:
+    # api_docs takes a cache lock and fred_open stages a mission copy before they launch.
     monkeypatch.setenv("FS2PATH", str(fs2))
     binary = tmp_path / "engine"
     binary.write_bytes(b"x")

@@ -139,23 +139,26 @@ def shown(path: str) -> str:
     return repr(path if len(path) <= 200 else path[:200] + "...")
 
 
-def _as_the_engine_finds_it(fs2path: str, name: str) -> str:
-    """Return mod `name` spelled as its folder is, the way the engine looks for it: exactly, then
-    folder by folder without regard to upper and lower case (cmdline.cpp, handle_unix_modlist); what
-    is not found stays as it was given. Refuses (EXIT_USAGE) a name that fits several folders: the
+def real_folder(root: str, name: str) -> str:
+    """Return folder `name` ("/" between its parts) below `root`, spelled as it is on the disk, the
+    way the engine looks for it: exactly, then folder by folder without regard to upper and lower
+    case (cmdline.cpp, handle_unix_modlist; cfilesystem.cpp for data/tables and the like). What is
+    not found stays as it was given. Refuses (EXIT_USAGE) a name that fits several folders: the
     engine takes the first one the disk lists, which cannot be told from here."""
-    if os.path.isdir(os.path.join(fs2path, name)):
-        return name
-    at, parts = fs2path, name.split("/")
+    there = os.path.isdir(os.path.join(root, name))
+    at, parts = root, name.split("/")
     for n, part in enumerate(parts):
         try:
             found = sorted(d for d in os.listdir(at) if fold(d) == fold(part)
                            and os.path.isdir(os.path.join(at, d)))
         except OSError:
             found = []
+        if there and part in found:          # exactly; on Windows `there` is true in any case
+            found = [part]
         if len(found) > 1:
-            raise HarnessError(EXIT_USAGE, f"mod {name!r} fits several folders that differ in "
-                               f"upper and lower case only: {', '.join(shown(d) for d in found)}",
+            raise HarnessError(EXIT_USAGE, f"{name!r} fits several folders in {shown(at)} that "
+                               "differ in upper and lower case only: "
+                               f"{', '.join(shown(d) for d in found)}",
                                "write the name exactly as its folder is")
         if not found:
             break
@@ -163,35 +166,61 @@ def _as_the_engine_finds_it(fs2path: str, name: str) -> str:
     return "/".join(parts)
 
 
+def _loads(entries: list[str]) -> bool:
+    """Whether a folder with these entries holds anything the engine reads from a mod."""
+    return any(fold(e) == b"data" or fold(e).endswith((b".vp", b".vpc")) for e in entries)
+
+
+def _check_mod_folder(given: str, path: str) -> None:
+    """Refuse (EXIT_USAGE) mod `given`, looked for at `path`, when the engine would load nothing
+    of it and say nothing: no such folder, one that cannot be listed, or a package whose mods are
+    one level down (tvwp-1.0.1/tvwp_core). A folder that holds nothing at all passes: there is
+    nothing to miss in it."""
+    if not os.path.isdir(path):
+        gone = os.path.lexists(path) and not os.path.exists(path)      # a link to nowhere
+        raise HarnessError(EXIT_USAGE, f"mod {given!r} is not a folder in FS2PATH"
+                           + (f" (it leads to {shown(os.path.realpath(path))}, which is not "
+                              "there)" if gone else ""),
+                           "its disk may not be mounted; ask the user before changing the link"
+                           if gone else
+                           "check the spelling; --mods takes folder names inside FS2PATH, a "
+                           "package subfolder written with / (e.g. trollferno-1.0.0/trollferno)")
+    try:
+        entries = sorted(os.listdir(path))
+        inner = [] if _loads(entries) else \
+            [d for d in entries if os.path.isdir(os.path.join(path, d))
+             and _loads(os.listdir(os.path.join(path, d)))]
+    except OSError as e:
+        raise HarnessError(EXIT_USAGE, f"mod {given!r} cannot be read: {e.strerror}",
+                           "check the folder's permissions") from None
+    if inner:
+        raise HarnessError(EXIT_USAGE, f"mod {given!r} holds no data of its own: its mods are in "
+                           f"{len(inner)} of its subfolders",
+                           "name the ones you need, as "
+                           + ", ".join(shown(f"{given}/{d}") for d in inner[:20]))
+
+
 def find_mods(mods: list[str]) -> list[str]:
     """Return a --mods list as one entry for each mod, each spelled as its folder in FS2PATH is.
 
-    Receives the list as the verb got it (an entry may hold commas, which the engine splits on;
-    empty parts are skipped here, the launch itself refuses them). Refuses (EXIT_USAGE) a name
-    check_mod_part refuses, then one that is no folder: the engine skips such a mod without a
-    word, and the session is about another mod list than the one asked for (issue #54, QA SF-7).
+    Receives the list as the verb got it (an entry may hold commas, which the engine splits on).
+    Refuses (EXIT_USAGE) a name check_mod_part refuses, an empty one included, then one the engine
+    would load nothing of (_check_mod_folder): it skips such a mod without a word, and the session
+    is about another mod list than the one asked for (issue #54, QA SF-7).
     Every launch calls this (launcher._check_folders), so a session's record holds the real
     names; so do the verbs that read mod folders before they launch (api_docs, fred_open).
     """
-    parts = [m for m in ",".join(mods).split(",") if m]
+    # Per comma-separated part (QA SA-5/CR-5): an entry "X,.." passed a whole-string check while
+    # naming FS2PATH's parent.
+    parts = [part for entry in mods for part in entry.split(",")]
     for part in parts:
         check_mod_part(part)
     if not parts:
         return []
     game = str(fs2path())
-    found = [_as_the_engine_finds_it(game, part) for part in parts]
+    found = [real_folder(game, part) for part in parts]
     for given, name in zip(parts, found, strict=True):
-        path = os.path.join(game, name)
-        if os.path.isdir(path):
-            continue
-        to = os.path.realpath(path)
-        led = os.path.lexists(path) and to != os.path.abspath(path)
-        raise HarnessError(EXIT_USAGE, f"mod {given!r} is not a folder in FS2PATH"
-                           + (f" (it leads to {shown(to)}, which is not there)" if led else ""),
-                           "its disk may not be mounted; ask the user before changing the link"
-                           if led else
-                           "check the spelling; --mods takes folder names inside FS2PATH, a "
-                           "package subfolder written with / (e.g. trollferno-1.0.0/trollferno)")
+        _check_mod_folder(given, os.path.join(game, name))
     return found
 
 

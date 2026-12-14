@@ -96,6 +96,7 @@ def frame_stats(mods: list[str], mission: str, seconds: float = 30.0, binary: st
     exe = binary or os.environ.get("FSO_BIN")
     if not exe:
         raise HarnessError(EXIT_USAGE, "no engine binary", "pass --binary or export FSO_BIN")
+    mods = paths.find_mods(mods)      # before a shadow folder is made
     shadow = shadowdir.make(paths.fs2path(),
                             paths.runtime_root() / "shadows" / secrets.token_hex(4))
     req = LaunchRequest(binary=exe, mods=mods, mission=mission, renderer=renderer,

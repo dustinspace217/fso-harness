@@ -108,9 +108,10 @@ bash mcp/register.sh             # registers it with Claude Code at user scope (
 (`MVPS-4.7.3`), or a folder inside one written with `/` on every system
 (`trollferno-1.0.0/trollferno`), which is where a Knossos/Nebula package keeps its `data`.
 Refused everywhere: `..`, a leading or trailing `/`, `//`, `\`, `:`, a comma inside a name, and
-names made only of dots and spaces. A name with no folder in FS2PATH is refused too, because the
-engine would start without that mod and say nothing. Upper and lower case do not matter, as in the
-engine, unless two folders differ in nothing else.
+names made only of dots and spaces. Refused too, because the engine would start without the mod and
+say nothing: a name with no folder in FS2PATH, and a package folder that only holds mods one level
+down (name those). Upper and lower case of A to Z do not matter, as in the engine, unless two folders
+differ in nothing else.
 
 In `--network sandbox` a mod folder that is a link out of FS2PATH is refused, because a downloaded
 mod archive can carry links and the engine would be shown whatever they point at. If you keep mods
@@ -123,7 +124,7 @@ that holds your home folder, `/tmp` or `/run/user`, is refused. Only
 the top folder of a name may be such a link; one further down that leads out of FS2PATH is always refused.
 
 A mod that is there but that the engine would not find inside the sandbox is refused, and so is one
-whose `data` folder or `.vp` files are links that lead nowhere there. Inside, only FS2PATH and each
+whose `data` folder or `.vp` files are links that work outside and lead nowhere there. Inside, only FS2PATH and each
 linked mod's real folder exist, so a link must get there by those names: let it name the mod's real
 folder.
 Links deeper in a mod (`data/tables`, say) are not checked.
