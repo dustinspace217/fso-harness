@@ -121,8 +121,9 @@ that holds your home folder, `/tmp` or `/run/user`, is refused. Only
 the top folder of a name may be such a link; one further down that leads out of FS2PATH is always refused.
 
 A named mod that the engine would not find inside the sandbox is refused too, and so is one whose
-`data` folder or archives are links that lead nowhere there. Inside, only FS2PATH and each linked
+`data` folder or `.vp` files are links that lead nowhere there. Inside, only FS2PATH and each linked
 mod's real folder exist, so a link must get there by those names: let it name the mod's real folder.
+Links deeper in a mod (`data/tables`, say) are not checked.
 
 An engine build is not a mod. A Knossos library keeps builds in its `bin` folder (a package
 with executables and no `data` folder); point `FSO_BIN` (or `--binary`) at the build's

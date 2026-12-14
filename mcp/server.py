@@ -770,7 +770,8 @@ def compare(a: str, b: str, steps_file: str, launch: str = "{}", pos_tol: float 
 
 @mcp.tool()
 def renderer_compare(steps_file: str, launch: str = "{}", binary: str | None = None) -> str:
-    """Run a scenario on OpenGL then Vulkan; diff state and screenshots."""
+    """Run a scenario on OpenGL then Vulkan; diff state and screenshots. Runs the build outside the
+    sandbox (which has no GPU for the Vulkan half)."""
     return _ctl("renderer_compare", f"--steps={steps_file}", f"--launch={launch}",
                 *_opt("binary", binary), timeout=7200)
 

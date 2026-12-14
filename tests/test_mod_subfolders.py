@@ -160,14 +160,14 @@ def test_a_top_level_link_out_of_fs2path_is_refused_unless_its_folder_is_listed(
     with pytest.raises(HarnessError) as e:
         sandbox.mod_targets(str(fs2), ["MVPS-4.7.3,Evil"])
     assert e.value.code == EXIT_LAUNCH
-    assert e.value.message == (f"mod 'Evil' leads through a link to {target.resolve()}, outside "
-                               "FS2PATH and the folders listed in FSO_HARNESS_MOD_FOLDERS")
+    assert e.value.message == (f"mod 'Evil' leads through a link to {str(target.resolve())!r}, "
+                               "outside FS2PATH and the folders listed in FSO_HARNESS_MOD_FOLDERS")
     assert e.value.hint == LINK_HINT
     # A subfolder of the link goes through the same link (QA TA-1: no test named one).
     with pytest.raises(HarnessError) as e:
         sandbox.mod_targets(str(fs2), [f"Evil/{below}"])
     assert e.value.message.startswith(f"mod 'Evil/{below}' leads through a link to "
-                                      f"{(target / below).resolve()}, outside")
+                                      f"{str((target / below).resolve())!r}, outside")
 
 
 @pytest.mark.linux
@@ -212,7 +212,7 @@ def test_a_listed_folder_vouches_for_no_link_inside_it(fs2, tmp_path, monkeypatc
     os.symlink(lib, fs2 / "Mods")
     os.symlink(lib / "pkg", fs2 / "pkg")
     monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", str(lib))
-    for name, words in (("Hop", f"leads through a link to {secret.resolve()}, outside"),
+    for name, words in (("Hop", f"leads through a link to {str(secret.resolve())!r}, outside"),
                         ("Mods/Evil", "goes through a link inside 'Mods'"),
                         ("pkg/x", "goes through a link inside 'pkg'")):
         with pytest.raises(HarnessError) as e:
@@ -296,7 +296,7 @@ def test_every_named_mod_must_be_a_folder_inside_the_real_sandbox(fs2, tmp_path,
             f"mod {mod!r}: {str(fs2 / mod)!r} is there, but not inside the sandbox: a link on the "
             "way to it goes by a name the sandbox does not have")
         assert e.value.hint == (f"its real path is {str(real)!r}: ask the user to make the link "
-                                "name that, or to put the files in the mod's folder")
+                                "name that")
     for mod in ("ByRealName", "Own/current"):    # FS2PATH reached by another name than the link's
         with pytest.raises(HarnessError) as e:
             check(mod, tmp_path / "games")
@@ -323,19 +323,48 @@ def test_a_mod_whose_own_links_lead_nowhere_inside_is_refused(fs2, tmp_path):
     away.mkdir(parents=True)
     (away / "pack.vp").touch()
     for name, entry, to in (("Good", "data", "real"), ("Empty", "data", away),
-                            ("Packed", "pack.vp", away / "pack.vp"),
-                            ("Stale", "old.vp", "gone.vp")):
+                            ("Packed", "Pack.VP", away / "pack.vp"),
+                            ("Stale", "old.vp", "gone.vp"), ("Shots", "screenshots", away)):
         (fs2 / name / "real").mkdir(parents=True)
         os.symlink(to, fs2 / name / entry)
 
-    def check(mods):
-        sandbox.check_mods_visible("/usr/bin/true", str(fs2), [mods])
-    check("Good,Stale")                          # Stale's link leads nowhere on the host either
-    for mod, entry in (("Empty", "data"), ("Packed", "pack.vp")):
-        with pytest.raises(HarnessError) as e:
-            check(f"Good,{mod}")
-        assert e.value.message.startswith(
-            f"mod {mod!r}: {str(fs2 / mod / entry)!r} is there, but not inside the sandbox")
+    def check(*mods, game=fs2):
+        sandbox.check_mods_visible("/usr/bin/true", str(game), list(mods))
+    # Stale's link leads nowhere on the host either; the engine does not read Shots' (QA FR-1)
+    check("Good,Stale", "Shots")
+    os.symlink(fs2, tmp_path / "games")
+    for mod, entry in (("Empty", "data"), ("Packed", "Pack.VP")):
+        for game in (fs2, tmp_path / "games"):       # setting FS2PATH otherwise would not help here
+            with pytest.raises(HarnessError) as e:   # the first of several is looked at too
+                check(mod, "MVPS-4.7.3", game=game)
+            assert e.value.message.startswith(
+                f"mod {mod!r}: {str(game / mod / entry)!r} is there, but not inside the sandbox")
+            assert e.value.hint.startswith(f"it is a link to {str(away)!r}"[:-1])
+            assert e.value.hint.endswith("ask the user to put the files in the mod's folder")
+
+
+@pytest.mark.linux
+def test_a_mod_name_is_looked_up_as_the_engine_does(fs2, tmp_path, monkeypatch):
+    # cmdline.cpp handle_unix_modlist: exactly, then per folder by strcasecmp. QA FR-2, FR-3.
+    find = sandbox._as_the_engine_finds_it
+    for d in ("Two/Sub", "TWO", "\u00c9t\u00e9", "Only/Sub"):
+        (fs2 / d).mkdir(parents=True)
+    (fs2 / "only").touch()                                         # a file is no mod folder
+    assert find(str(fs2), "Two") == "Two" and find(str(fs2), "TWO") == "TWO"      # exact wins
+    assert find(str(fs2), "ONLY/sub") == "Only/Sub" and find(str(fs2), "only/nope") == "Only/nope"
+    assert find(str(fs2), "\u00e9t\u00e9") == "\u00e9t\u00e9"          # only A to Z are folded
+    with pytest.raises(HarnessError) as e:
+        find(str(fs2), "two")
+    assert e.value.code == EXIT_LAUNCH
+    assert e.value.message == ("mod 'two' fits several folders that differ in upper and lower case "
+                               "only: 'TWO', 'Two'")
+
+    def denied(path):
+        raise PermissionError(13, "Permission denied", path)
+    monkeypatch.setattr(sandbox.os, "listdir", denied)
+    assert find(str(fs2), "ONLY") == "ONLY"
+    with pytest.raises(HarnessError, match="mod 'Only' cannot be read: Permission denied"):
+        sandbox.check_mods_visible("/b/fs2_open", str(fs2), ["Only"])
 
 
 @pytest.mark.linux
@@ -380,7 +409,8 @@ def test_a_sandbox_that_cannot_be_made_says_so_and_blames_no_mod(fs2, monkeypatc
     monkeypatch.setattr(sandbox.subprocess, "run", run)
     with pytest.raises(HarnessError) as e:
         sandbox.check_mods_visible("/b/fs2_open", str(fs2), ["MVPS-4.7.3"])
-    assert e.value.message == f"cannot make a sandbox: {why}"
+    assert e.value.message == f"cannot make a sandbox: {why}" and e.value.code == EXIT_LAUNCH
+    assert e.value.hint == "check that unprivileged user namespaces are allowed"
 
     def stuck(argv, **kw):
         raise subprocess.TimeoutExpired(argv, 10)
