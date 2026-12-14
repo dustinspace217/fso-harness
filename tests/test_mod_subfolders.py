@@ -544,15 +544,20 @@ def test_the_launch_refuses_a_sandbox_link_before_any_scope_starts(fs2, tmp_runt
     assert e.value.hint == LINK_HINT
 
 
-def test_the_launch_itself_refuses_a_build_in_the_home_folder(fs2, tmp_runtime, monkeypatch):
+@pytest.mark.linux
+def test_the_launch_itself_refuses_a_build_in_the_home_folder(fs2, tmp_path, tmp_runtime,
+                                                              monkeypatch):
     # QA WP-2: before any scope starts, with the hint; the runner's own check keeps no hint.
     monkeypatch.setenv("FS2PATH", str(fs2))
-    monkeypatch.setenv("HOME", "/usr/bin")
+    home = tmp_path / "me"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(launcher.shutil, "which", lambda tool: "/usr/bin/" + tool)
     monkeypatch.setattr(sandbox, "free_bytes", lambda folder: 1 << 50)
     with pytest.raises(HarnessError) as e:
-        launcher._check_sandbox(launcher.LaunchRequest(binary="/usr/bin/env", network="sandbox"))
-    assert e.value.message == "the engine's folder is /usr/bin" + HOLDS_HOME[0]
+        launcher._check_sandbox(launcher.LaunchRequest(binary=str(home / "fs2_open"),
+                                                       network="sandbox"))
+    assert e.value.message == f"the engine's folder is {home}" + HOLDS_HOME[0]
     assert e.value.hint == HOLDS_HOME[1]
 
 
