@@ -130,8 +130,8 @@ overlapping local edit makes git refuse and leaves the file.
   is a speed bump, not a lock. The user's own git configuration and hooks apply. A merge killed
   at its 60 s limit can leave the clone part-way (the hint says to run `git status`). The
   integrity of the code rests on git's HTTPS connection to GitHub; there is no signature check.
-  On Windows, input and output both sent to the null device may still count as a terminal
-  (read from the C runtime's rule by two seats; not run).
+  On Windows, input and output both sent to the null device counted as a terminal until
+  2026-12-14 (DEF-U-02 below).
 - **Phase 2, from the cross-family pass (behavioral-change).** One of its reviewers found, and probes
   confirmed, that `branch.<name>.mergeOptions` on the harness clone's branch got past the
   first auto-stash fix (`--autostash`: conflict markers, exit code 0) and that `--squash`
@@ -160,7 +160,7 @@ overlapping local edit makes git refuse and leaves the file.
   refuses) does not cover this state: his call.
 - **Phase 2, tracked for later (issues).** Windows: Python's timeout does not end git's helper
   processes, so a stalled fetch can outlast its limit (four seats); whether a null device
-  counts as a terminal there (two seats).
+  counts as a terminal there (two seats). Both fixed 2026-12-14 (DEF-U-02 below).
 - **Part 3 will be built, as a second PR (Dustin, 2026-12-06, to the Proposal to leave it out:
   "Build it").** The notice (parts 1 and 2) merges first; `fsoctl update` follows with a design
   seat before code and its own review; the first release, v0.2.0, is cut after both.

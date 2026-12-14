@@ -161,10 +161,10 @@ stays behind in the clone, `refs/fso-harness/release`, pointing at the last rele
 `fsoctl update` is for a person. It is not an MCP tool, and when it is not run at a terminal (a
 cron job, most agent shells, or its output piped somewhere) it refuses unless given `--yes`. That
 stops an agent from running it by reflex; it is not a lock, since anything that can run commands
-can pass the flag. On Windows a scheduled task that opens a console window of its own counts as a
-terminal. An agent should pass it only when you asked it to update. Not available on
-macOS yet, and not for a copy installed with `uv tool install .` (update the clone and install
-again). By hand, the same thing is:
+can pass the flag. An agent should pass it only when you asked it to update. On Windows a scheduled
+task that does not redirect its input and output can pass as a terminal, since it may get a console
+of its own. Not available on macOS yet, and not for a copy installed with `uv tool install .`
+(update the clone and install again). By hand, the same thing is:
 
 ```
 cd /path/to/fso-harness          # stop harness sessions first

@@ -609,7 +609,7 @@ def test_the_time_limit_holds_while_a_helper_of_git_keeps_its_output_open(world,
         selfupdate._git("git", "fetch", timeout=8)
     assert up.exists()                           # else this run showed nothing
     assert e.value.code == EXIT_TIMEOUT and time.monotonic() - start < 30
-    assert e.value.hint.startswith("git may still be running: wait until no git process is left")
+    assert e.value.hint.startswith("git may still be running: wait until it has ended")
 
 
 @pytest.mark.parametrize("kind", ["missing", "closed", "not-a-stream"])
@@ -749,6 +749,19 @@ def test_a_git_that_does_not_finish_is_a_timeout(world, monkeypatch):
     with pytest.raises(HarnessError) as e:
         selfupdate._git("git", "fetch")
     assert e.value.code == EXIT_TIMEOUT and "git status" in e.value.hint
+
+
+def test_an_output_file_that_fails_does_not_say_that_git_did_nothing(world, monkeypatch):
+    # QA AT-6, WP-1: after a finished merge, "that step changed nothing" was false, and a bare
+    # OSError made the finished update a failed one.
+    def full(*args, **kw):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(selfupdate.tempfile, "TemporaryFile", full)
+    with pytest.raises(HarnessError) as e:
+        selfupdate._git("git", "merge")
+    assert e.value.code == EXIT_FAILED and "the output of git merge could not be kept" in \
+        e.value.message
+    assert "git status" in e.value.hint and "changed nothing" not in e.value.hint
 
 
 def test_a_git_that_cannot_be_started_is_a_failure_in_our_own_words(world, monkeypatch):

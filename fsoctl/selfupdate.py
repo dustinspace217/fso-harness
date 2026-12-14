@@ -120,28 +120,34 @@ def _git(git: str, *args: str, timeout: float = _LOCAL_TIMEOUT_SEC) -> subproces
     """
     env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECTS}
     env["GIT_TERMINAL_PROMPT"] = "0"
-    with (tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out,
-          tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err):
-        try:
-            done = subprocess.run([git, "-C", str(REPO), *_GIT_OPTIONS, *args], env=env,
-                                  stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                  timeout=timeout, check=False)
-        except subprocess.TimeoutExpired as e:
-            raise HarnessError(EXIT_TIMEOUT, f"git {args[0]} did not finish in {timeout:.0f}s",
-                               "git may still be running: wait until no git process is left, "
-                               f"then run `git status` in {REPO}. If it was the merge: no changes "
-                               "listed and the release as the last commit means the update is "
-                               'done (README "Updating" says what is left to do); changed files '
-                               "you did not edit mean it stopped part-way, which running "
-                               "`fsoctl update` again does not repair: restore them with git "
-                               "first") from e
-        except OSError as e:
-            raise HarnessError(EXIT_FAILED, f"git {args[0]} could not be started: {e}",
-                               "that step changed nothing") from e
-        for f in (out, err):
-            f.seek(0)
-        done.stdout, done.stderr = out.read(), err.read()
-        return done
+    try:
+        with (tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out,
+              tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err):
+            try:
+                done = subprocess.run([git, "-C", str(REPO), *_GIT_OPTIONS, *args], env=env,
+                                      stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                      timeout=timeout, check=False)
+            except subprocess.TimeoutExpired as e:
+                raise HarnessError(EXIT_TIMEOUT, f"git {args[0]} did not finish in {timeout:.0f}s",
+                                   "git may still be running: wait until it has ended (a `git "
+                                   "fsmonitor--daemon` stays), then run `git status` in "
+                                   f"{REPO}. If it was the merge: no changes listed and the "
+                                   "release as the last commit means the update is done (README "
+                                   '"Updating" says what is left to do); changed files you did '
+                                   "not edit mean it stopped part-way, which running `fsoctl "
+                                   "update` again does not repair: restore them with git "
+                                   "first") from e
+            except OSError as e:
+                raise HarnessError(EXIT_FAILED, f"git {args[0]} could not be started: {e}",
+                                   "that step changed nothing") from e
+            for f in (out, err):
+                f.seek(0)
+            done.stdout, done.stderr = out.read(), err.read()
+            return done
+    except OSError as e:          # the files, not git: it may have done its work
+        raise HarnessError(EXIT_FAILED, f"the output of git {args[0]} could not be kept: {e}",
+                           f"is the temporary folder full? `git status` in {REPO} says what "
+                           "state the clone is in") from e
 
 
 def _said(done: subprocess.CompletedProcess) -> str:
