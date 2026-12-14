@@ -245,7 +245,7 @@ def api_docs(binary: str | None = None, mods: list[str] | None = None,
     if not exe:
         raise HarnessError(EXIT_USAGE, "no engine binary", "pass --binary or export FSO_BIN")
     mods = mods or []
-    paths.check_mods(mods)            # before the cache lock and shadow folder (QA XFG-3)
+    mods = paths.find_mods(mods)      # before the cache lock and shadow folder (QA XFG-3)
     dest = cache_dir(exe, mods)
     cached = not refresh and _cache_valid(dest)
     if not cached:

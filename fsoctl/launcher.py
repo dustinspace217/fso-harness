@@ -726,6 +726,7 @@ def _check_folders(req: LaunchRequest) -> None:
         # subfolder ("trollferno-1.0.0/trollferno") can be named.
         for part in mod.split(","):
             paths.check_mod_part(part)
+    req.mods = paths.find_mods(req.mods)       # each must be there; from here on by its real name
 
 
 def _check_role(req: LaunchRequest) -> None:
@@ -909,7 +910,7 @@ def _check_sandbox(req: LaunchRequest) -> None:
                            "FSO_HARNESS_SANDBOX_ROOT at a disk with room")
     # The build's folder and FS2PATH are shown whole: neither may hold the user's home or sockets.
     sandbox.check_bound_folders(req.binary, str(paths.fs2path()))
-    # Every mod must be one the engine will find in there, and none may be a link to a place the
+    # Every mod must be there for the engine too, and none may be a link to a place the
     # user did not list. Refused here, with a hint, before any scope starts; the runner's own
     # mod_targets is the backstop for the second (QA FR-3).
     sandbox.check_mods_visible(str(Path(req.binary).resolve()), str(paths.fs2path()), req.mods)

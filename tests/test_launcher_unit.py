@@ -813,10 +813,13 @@ def test_a_mod_name_that_is_not_a_folder_path_inside_fs2path_is_refused_on_every
     assert "is not a folder path inside FS2PATH" in e.value.message
 
 
-def test_ordinary_mod_names_pass():
-    launcher._check_folders(LaunchRequest(
-        binary="x", mods=["MVPS-4.7.3", "fsport-mediavps", "my mod (v2)", "a,b",
-                          "trollferno-1.0.0/trollferno", "lib/pkg/deeper"]))
+def test_ordinary_mod_names_pass(tmp_path, monkeypatch):
+    names = ["MVPS-4.7.3", "fsport-mediavps", "my mod (v2)", "a", "b",
+             "trollferno-1.0.0/trollferno", "lib/pkg/deeper"]
+    for name in names:
+        (tmp_path / name).mkdir(parents=True)
+    monkeypatch.setenv("FS2PATH", str(tmp_path))
+    launcher._check_folders(LaunchRequest(binary="x", mods=[*names[:3], "a,b", *names[5:]]))
 
 
 # ---- QA Plan B, TA-13: the every-system halves of tests that carry a Linux mark ----

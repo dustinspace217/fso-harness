@@ -780,7 +780,10 @@ def test_every_comma_part_of_a_mod_entry_must_be_a_plain_name(tmp_runtime, tmp_p
     assert e.value.code == EXIT_USAGE
 
 
-def test_plain_comma_lists_of_mods_pass(tmp_runtime):
+def test_plain_comma_lists_of_mods_pass(tmp_runtime, tmp_path, monkeypatch):
+    for name in ("MVPS-5.0.2", "GOTY-1.0.3"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setenv("FS2PATH", str(tmp_path))
     launcher._check_folders(LaunchRequest(binary="/bin/true", mods=["MVPS-5.0.2,GOTY-1.0.3"]))
 
 

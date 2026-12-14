@@ -116,7 +116,7 @@ def check_mod_part(part: str) -> None:
     "/"-only check let them pass (QA Plan B SA-2); Windows is said to drop trailing dots and
     spaces from a name, which could turn ".. " into "..". A comma: the engine splits -mod on
     it, so "MVPS,.." given here unsplit would smuggle ".." past the check (cross-family XFG-4;
-    check_mods splits first, so this only guards a caller that forgets to).
+    find_mods splits first, so this only guards a caller that forgets to).
     """
     for name in part.split("/"):
         if not name.rstrip(". ") or any(c in name for c in "\\:,\0"):
@@ -127,18 +127,72 @@ def check_mod_part(part: str) -> None:
                                "'..', '\\', ':', '//', or leading or trailing '/'")
 
 
-def check_mods(mods: list[str]) -> None:
-    """Refuse (EXIT_USAGE) a --mods list with any part check_mod_part refuses.
+def fold(name: str) -> bytes:
+    """Return a file name for comparing without regard to case the way the engine does: A to Z only
+    (its stricmp is strcasecmp in the C locale)."""
+    return os.fsencode(name).lower()           # bytes.lower() changes ASCII letters only
 
-    Receives the list as the verb got it (entries may hold commas). For verbs that read mod
-    folders BEFORE they launch (validate, api_docs, fred_open): without it they probed the disk,
-    took a cache lock, made a shadow folder or staged a mission copy for a name the launch then
-    refused, and answered with the wrong hint (QA SA-6, cross-family XFG-3). Empty parts are
-    skipped here; the launch itself refuses them.
+
+def shown(path: str) -> str:
+    """Return a path for a message: quoted, control characters escaped, cut. A link's target is text
+    that came with a mod archive, and the reader is usually an agent (QA WP-3)."""
+    return repr(path if len(path) <= 200 else path[:200] + "...")
+
+
+def _as_the_engine_finds_it(fs2path: str, name: str) -> str:
+    """Return mod `name` spelled as its folder is, the way the engine looks for it: exactly, then
+    folder by folder without regard to upper and lower case (cmdline.cpp, handle_unix_modlist); what
+    is not found stays as it was given. Refuses (EXIT_USAGE) a name that fits several folders: the
+    engine takes the first one the disk lists, which cannot be told from here."""
+    if os.path.isdir(os.path.join(fs2path, name)):
+        return name
+    at, parts = fs2path, name.split("/")
+    for n, part in enumerate(parts):
+        try:
+            found = sorted(d for d in os.listdir(at) if fold(d) == fold(part)
+                           and os.path.isdir(os.path.join(at, d)))
+        except OSError:
+            found = []
+        if len(found) > 1:
+            raise HarnessError(EXIT_USAGE, f"mod {name!r} fits several folders that differ in "
+                               f"upper and lower case only: {', '.join(shown(d) for d in found)}",
+                               "write the name exactly as its folder is")
+        if not found:
+            break
+        parts[n], at = found[0], os.path.join(at, found[0])
+    return "/".join(parts)
+
+
+def find_mods(mods: list[str]) -> list[str]:
+    """Return a --mods list as one entry for each mod, each spelled as its folder in FS2PATH is.
+
+    Receives the list as the verb got it (an entry may hold commas, which the engine splits on;
+    empty parts are skipped here, the launch itself refuses them). Refuses (EXIT_USAGE) a name
+    check_mod_part refuses, then one that is no folder: the engine skips such a mod without a
+    word, and the session is about another mod list than the one asked for (issue #54, QA SF-7).
+    Every launch calls this (launcher._check_folders), so a session's record holds the real
+    names; so do the verbs that read mod folders before they launch (api_docs, fred_open).
     """
-    for part in ",".join(mods).split(","):
-        if part:
-            check_mod_part(part)
+    parts = [m for m in ",".join(mods).split(",") if m]
+    for part in parts:
+        check_mod_part(part)
+    if not parts:
+        return []
+    game = str(fs2path())
+    found = [_as_the_engine_finds_it(game, part) for part in parts]
+    for given, name in zip(parts, found, strict=True):
+        path = os.path.join(game, name)
+        if os.path.isdir(path):
+            continue
+        to = os.path.realpath(path)
+        led = os.path.lexists(path) and to != os.path.abspath(path)
+        raise HarnessError(EXIT_USAGE, f"mod {given!r} is not a folder in FS2PATH"
+                           + (f" (it leads to {shown(to)}, which is not there)" if led else ""),
+                           "its disk may not be mounted; ask the user before changing the link"
+                           if led else
+                           "check the spelling; --mods takes folder names inside FS2PATH, a "
+                           "package subfolder written with / (e.g. trollferno-1.0.0/trollferno)")
+    return found
 
 
 def bridge_source() -> Path:

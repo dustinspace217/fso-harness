@@ -4,7 +4,7 @@ import json
 import pytest
 
 from fsoctl import channel, game, launcher, logs, session, validate
-from fsoctl.errors import EXIT_ENGINE, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
+from fsoctl.errors import EXIT_ENGINE, EXIT_TIMEOUT, HarnessError
 
 
 @pytest.fixture
@@ -81,13 +81,6 @@ def test_readiness_timeout_inside_launch_stays_a_timeout(env, monkeypatch):
     r = validate.validate(["ModA"], binary="/bin/true")
     assert r["abort_reason"]["kind"] == "timeout"
     assert r["abort_reason"]["last_state"] is None   # no heartbeat was ever written
-
-
-def test_missing_mod_folder_is_refused_before_launch(env):
-    with pytest.raises(HarnessError) as e:
-        validate.validate(["ModA", "NoSuchMod"], binary="/bin/true")
-    assert e.value.code == EXIT_USAGE and "NoSuchMod" in e.value.message and e.value.hint
-    assert env["launched"] == 0
 
 
 def test_release_build_reports_null_counts(env):
