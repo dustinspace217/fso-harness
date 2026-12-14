@@ -35,7 +35,7 @@ def fake_claude(tmp_path):
 def _run(path_dir: Path, env_extra: dict) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items()
            if k not in ("FS2PATH", "FSO_BIN", "FSO_BIN_DEBUG", "QTFRED_BIN",
-                        "FSO_HARNESS_NO_UPDATE_CHECK")}
+                        "FSO_HARNESS_NO_UPDATE_CHECK", "FSO_HARNESS_SANDBOX_ROOT")}
     env["PATH"] = f"{path_dir}:{env['PATH']}"
     env.update(env_extra)
     return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True,
@@ -65,6 +65,16 @@ def test_register_carries_the_update_checks_off_switch(fake_claude):
     assert _run(path_dir, need).returncode == 0
     stored = log.read_text().splitlines()
     assert not any(a.startswith("FSO_HARNESS_NO_UPDATE_CHECK") for a in stored)
+
+
+def test_register_carries_the_sandbox_folder(fake_claude):
+    # issue #31: the low-disk refusal says to set it, and the server would never have seen it.
+    log, path_dir = fake_claude
+    need = {"FS2PATH": "/games/FS2", "FSO_BIN": "/opt/fso/fs2_open"}
+    assert _run(path_dir, {**need, "FSO_HARNESS_SANDBOX_ROOT": "/big disk/runs"}).returncode == 0
+    assert "FSO_HARNESS_SANDBOX_ROOT=/big disk/runs" in log.read_text().splitlines()
+    assert _run(path_dir, need).returncode == 0
+    assert "FSO_HARNESS_SANDBOX_ROOT" not in log.read_text()
 
 
 def test_register_refuses_without_the_two_required_variables(fake_claude):

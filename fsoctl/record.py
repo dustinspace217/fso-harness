@@ -428,7 +428,8 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,
     align (ALIGNS): "time" or "frame" hold each entry that carries a gameplay stamp until the
     recorded mission time or frame (the bridge holds it; the wall-clock wait is skipped for it);
     entries without one, and every entry under "wall", wait for their wall-clock offset.
-    Returns {"id", "replayed", "held", "align", "skipped", "uncertain", "note"} (see _runnable).
+    Returns {"id", "replayed", "held", "align", "skipped", "uncertain", "note"} (see _runnable),
+    with "repeatability", "released_late" and the new launch's own "warnings".
     On any failure after the launch the new session is stopped and the error carries its id in
     details.
     """
@@ -458,6 +459,7 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,
     return {"id": new, "replayed": len(entries), "held": held_n, "align": align,
             "skipped": skipped, "uncertain": uncertain,
             "repeatability": launched.get("repeatability"),
+            "warnings": launched.get("warnings") or [],
             "released_late": _released_late(new) if held_n else [], "note": REPLAY_NOTE}
 
 

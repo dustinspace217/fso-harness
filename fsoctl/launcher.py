@@ -1565,8 +1565,7 @@ def _warnings(req: LaunchRequest, found: dict) -> list[str]:
 def _dropped_seed(req: LaunchRequest, switches: dict) -> str | None:
     """Return a warning when the request carries a seed and the launch did not pass it (the
     build's scan found no -seed flag, see _repeat_switches), else None. Without it the reply only
-    shows seed null, which reads like a launch that asked for none. Only a direct launch shows
-    its warnings; compare and replay report repeatability instead."""
+    shows seed null, which reads like a launch that asked for none."""
     # resolve_seed is the one place that says which launches take a seed at all (not qtFRED, not
     # a netgame, not --seed 0), so the exemptions cannot drift apart. It is only reached with a
     # seed in the request, where it draws nothing at random.
@@ -2384,8 +2383,8 @@ def _cli_launch(args: argparse.Namespace) -> dict:
     # The update notice is asked for HERE, before a session exists, and only for `fsoctl launch`:
     # the check can wait on the network, and a cancel during that wait must have nothing to leak
     # (inside launch() it would come after the engine is up, outside launch's own cleanup); and
-    # the verbs that launch for their own purposes (validate, compare, replay ...) show nobody
-    # their warnings, so they must neither ask GitHub nor use up the day's one notice.
+    # the verbs that launch for their own purposes (validate, compare, replay ...) must neither ask
+    # GitHub nor use up the day's one notice: most of them show nobody the launch's warnings.
     notice = update.launch_notice(VERSION)
     reply = launch(req)
     if notice and update.mark_shown():      # file work only; unrecorded = not shown, never repeated

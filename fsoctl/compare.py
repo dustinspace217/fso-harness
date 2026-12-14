@@ -134,7 +134,8 @@ def diff_images(a_path: str, b_path: str, out_path: str) -> dict:
 
 
 def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
-    """Launch, run the scenario, stop; return {"id", "renderer", "snapshots"}."""
+    """Launch, run the scenario, stop; return {"id", "renderer", "display_server",
+    "repeatability", "warnings" (the launch's own), "snapshots"}."""
     # Linux: both runs on Xvfb unless the caller says otherwise, so a difference is the builds'
     # or renderers', not GPU against software; "auto" could pick Weston for one run and Xvfb for
     # the next (QA CR-1). Elsewhere there is no display to choose (XFA-1/XFK-1).
@@ -150,7 +151,7 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
     finally:
         launcher.stop(r["id"])
     return {"id": r["id"], "renderer": r["renderer"], "display_server": r.get("display_server"),
-            "repeatability": r.get("repeatability"),
+            "repeatability": r.get("repeatability"), "warnings": r.get("warnings") or [],
             "snapshots": snaps}
 
 
@@ -265,6 +266,13 @@ def _repeat_pair(a: dict, b: dict) -> dict:
     return out
 
 
+def _launch_warnings(a: dict, b: dict, names: tuple[str, str] = ("a", "b")) -> list[str]:
+    """Return both launches' warnings, each with its run's name in front: the caller never sees
+    the launch replies, and "--seed was not passed" for one build alone explains a difference."""
+    return [f"{name}: {text}" for name, run in zip(names, (a, b), strict=True)
+            for text in run.get("warnings") or []]
+
+
 def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
             tol: dict | None = None) -> dict:
     """Run the scenario on build A, then build B; return per-snapshot state and image diffs.
@@ -282,7 +290,8 @@ def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
     # Where the two runs' states first parted, from the bridge's per-second trace: a pointer
     # for reading the snapshot differences, not part of the verdict (two builds may differ).
     return {"a": a["id"], "b": b["id"], "snapshots": snaps, **_verdict(a, b, snaps, tol),
-            "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b)}
+            "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b),
+            "warnings": _launch_warnings(a, b)}
 
 
 def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = None) -> dict:
@@ -298,11 +307,13 @@ def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = 
     displays = [a.get("display_server"), b.get("display_server")]
     out = {"opengl": a["id"], "vulkan": b["id"], "renderers": [a["renderer"], b["renderer"]],
            "displays": displays, "snapshots": snaps,
-           "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b)}
+           "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b),
+           "warnings": _launch_warnings(a, b, ("opengl", "vulkan"))}
     if displays[0] != displays[1]:
         # QA XFA-6: a GPU-versus-software difference must not read as a renderer difference.
-        out["warnings"] = [f"the runs used different displays (opengl: {displays[0]}, vulkan: "
-                           f"{displays[1]}); give both the same --display"]
+        out["warnings"].insert(0, "the runs used different displays (opengl: "
+                               f"{displays[0]}, vulkan: {displays[1]}); give both the same "
+                               "--display")
     return out
 
 

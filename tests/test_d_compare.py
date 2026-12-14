@@ -241,12 +241,13 @@ def test_compare_runs_default_to_xvfb(monkeypatch):
     monkeypatch.setattr(compare.platform, "NAME", "linux")       # the pin is Linux-only
     monkeypatch.setattr(compare.launcher, "launch",
                         lambda req: seen.append(req.display) or {"id": "s1", "renderer": "opengl",
-                                                                 "display_server": "xvfb"})
+                                                                 "display_server": "xvfb",
+                                                                 "warnings": ["w"]})
     monkeypatch.setattr(compare.scenario, "run", lambda sid, steps: {"t": "snap"})
     monkeypatch.setattr(compare.launcher, "stop", lambda sid: None)
     assert compare._run_once("/a", {}, [], "opengl") == {
         "id": "s1", "renderer": "opengl", "display_server": "xvfb", "repeatability": None,
-        "snapshots": {"t": "snap"}}
+        "warnings": ["w"], "snapshots": {"t": "snap"}}
     compare._run_once("/a", {"display": "auto"}, [], "opengl")
     monkeypatch.setattr(compare.platform, "NAME", "windows")     # QA XFA-1/XFK-1
     compare._run_once("/a", {}, [], "opengl")
@@ -257,8 +258,7 @@ def test_renderer_compare_reports_different_displays(fake_runs):
     # QA XFA-6: renderer_compare never read the displays.
     fake_runs({"t": _state()}, {"t": _state()})
     r = compare.renderer_compare("/a", {}, [{"snapshot": "t"}])
-    assert r["displays"] == [None, None] and "warnings" not in r
-
+    assert r["displays"] == [None, None] and r["warnings"] == []
 
 
 def test_renderer_compare_warns_when_the_displays_differ(tmp_runtime, monkeypatch):
@@ -266,7 +266,7 @@ def test_renderer_compare_warns_when_the_displays_differ(tmp_runtime, monkeypatc
                              mission=None, renderer="vulkan", width=1, height=1, switches={},
                              allow_eval=False, extra_args=[])
     runs = [{**_run("sa000000", t=_state()), "display_server": "xvfb"},
-            {**_run(sb.id, t=_state()), "display_server": "weston"}]
+            {**_run(sb.id, t=_state()), "display_server": "weston", "warnings": ["no seed"]}]
     calls = []
     monkeypatch.setattr(compare, "_run_once", lambda *a: calls.append(a) or runs.pop(0))
     monkeypatch.setattr(compare.programs, "find", lambda name: f"/usr/bin/{name}")
@@ -275,7 +275,7 @@ def test_renderer_compare_warns_when_the_displays_differ(tmp_runtime, monkeypatc
     steps = [{"snapshot": "t"}]
     r = compare.renderer_compare("/a", {"mods": "M"}, steps)
     assert r["warnings"] == ["the runs used different displays (opengl: xvfb, vulkan: weston); "
-                             "give both the same --display"]
+                             "give both the same --display", "vulkan: no seed"]
     # Both runs share one seed (compare.shared_seed), so the seed is not the difference.
     seed = calls[0][1]["seed"]
     assert calls == [("/a", {"mods": "M", "seed": seed}, steps, "opengl"),
@@ -295,6 +295,16 @@ def test_compare_gives_both_builds_one_seed_and_reports_the_trace(fake_runs, mon
     assert isinstance(a.get("seed"), int) and a["seed"] >= 1 and a["seed"] == b["seed"]
     assert r["trace"] == {"diverged": False} and traced == [("sa000000", traced[0][1])]
     assert traced[0][1] not in (None, "sa000000")             # the second run's id, not dropped
+
+
+def test_compare_passes_on_what_each_launch_warned_about(fake_runs, monkeypatch):
+    # issue #31: a seed that one build did not take showed only as repeatability "unseeded".
+    fake_runs({"t": _state()}, {"t": _state()})
+    assert _compare()["warnings"] == []
+    once, told = compare._run_once, iter((["--seed 7 was not passed", "two"], ["three"]))
+    monkeypatch.setattr(compare, "_run_once", lambda *a: {**once(*a), "warnings": next(told)})
+    fake_runs({"t": _state()}, {"t": _state()})
+    assert _compare()["warnings"] == ["a: --seed 7 was not passed", "a: two", "b: three"]
 
 
 def test_compare_reports_both_runs_repeatability_and_warns_when_they_differ(fake_runs):
