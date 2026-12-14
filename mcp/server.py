@@ -555,7 +555,7 @@ def replay(source_id: str, speed: float = 1.0, binary: str | None = None,
     there (same commands, not guaranteed same results). Failed actions are listed under
     `skipped`. align: time (each gameplay action waits for its recorded mission time), frame
     (its gameplay frame), wall (recorded wall-clock offsets only). Then diverge(source_id, new)
-    shows where the runs parted."""
+    shows where the runs parted. Runs in the sandbox only when the recorded session did."""
     return _ctl("replay", f"--speed={speed}", *_opt("binary", binary),
                 *_opt("renderer", renderer), f"--align={align}", *_pos(source_id),
                 timeout=3600)
@@ -650,7 +650,8 @@ def build(worktree: str, build_dir: str = "build", targets: list[str] | None = N
     """Build a configured FSO worktree in a capped scope; returns parsed compiler errors (errors
     first), and the log tail when it fails. A failed build is ok:false with code 9.
     config: the configuration to build where one build folder holds several (Visual Studio:
-    Debug, Release, FastDebug); leave it out for Ninja and Makefile folders."""
+    Debug, Release, FastDebug); leave it out for Ninja and Makefile folders.
+    Runs the source tree's own build scripts as the user, outside any sandbox."""
     tgt = [f"--target={t}" for t in targets or []]
     return _ctl("build", f"--build-dir={build_dir}", *tgt, f"--jobs={jobs}",
                 f"--timeout={timeout}", *_opt("config", config), *_pos(worktree),
@@ -688,7 +689,8 @@ def vp(action: str, archive: str, pattern: str = "*", dest: str | None = None,
 @mcp.tool()
 def fred_open(mission: str, mods: str = "", binary: str | None = None) -> str:
     """Open a COPY of a mission in qtFRED (found in data/missions or inside .vp archives, in the
-    engine's mod order). Damaged archives are skipped and listed."""
+    engine's mod order). Damaged archives are skipped and listed.
+    Runs qtFRED outside the sandbox."""
     return _ctl("fred_open", *_opt("mods", mods or None), *_opt("binary", binary),
                 *_pos(mission), timeout=330)
 
@@ -758,7 +760,8 @@ def frame_stats(mission: str, mods: str = "", seconds: float = 30.0,
 @mcp.tool()
 def compare(a: str, b: str, steps_file: str, launch: str = "{}", pos_tol: float = 1.0,
             hull_tol: float = 1.0, image_tol: float = 0.01) -> str:
-    """Run a scenario (JSON steps file) on builds a and b; diff state and screenshots.
+    """Run a scenario (JSON steps file) on builds a and b; diff state and screenshots. For a build
+    you do not trust put "network": "sandbox" in launch; without it both run outside the sandbox.
     identical_within_tolerance needs matching snapshots, goals/events and image difference."""
     return _ctl("compare", f"--a={a}", f"--b={b}", f"--steps={steps_file}", f"--launch={launch}",
                 f"--pos-tol={pos_tol}", f"--hull-tol={hull_tol}", f"--image-tol={image_tol}",

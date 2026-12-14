@@ -18,6 +18,7 @@ Always `stop` sessions you started.
 
 1. Write a scenario file: `[{"wait_for": {"kind": "mission_time", "value": 20}}, {"snapshot": "t20"}]`.
 2. `compare` with `a` = master build, `b` = branch build, `launch` = `{"mods": [...], "mission": "..."}`.
+   For a branch you do not trust add `"network": "sandbox"` to `launch`; without it both run as you.
 3. Look at `state_diffs` (ship list, goals, events are the strong signals; positions drift a
    little between any two runs) and `image.mean_abs_diff` plus the diff image.
 
@@ -61,7 +62,7 @@ change mission state while the AI plays.
      mission-editor action is available (destroy a ship, set a variable, send a message, warp in
      a wing, fail or complete a goal) without editing the mission.
 6. Reach past sexps with `lua`: the full scripting API of this build is in `api_docs`
-   (`scripting.lua`). `mn.Ships["Alpha 1"]`, `mn.Events`, `mn.Goals` cover most reads.
+   (`scripting.lua`; it runs the build outside the sandbox). `mn.Ships["Alpha 1"]`, `mn.Events`, `mn.Goals` cover most reads.
    Longer scripts can live in files: `local f, e = loadfile("/abs/path/script.lua")` then
    `pcall(f)`. A chunk loaded that way sees the engine's own `error()` (fatal), not the harness's
    harmless one, so it must not call `error()`.

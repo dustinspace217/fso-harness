@@ -333,48 +333,101 @@ def check_bound_folders(binary: str, fs2path: str) -> None:
     _check_may_show(Path(fs2path).resolve(), "FS2PATH")
 
 
+def _as_the_engine_finds_it(fs2path: str, name: str) -> str:
+    """Return mod `name` spelled as its folder is, the way the engine looks for it: exactly, then
+    folder by folder without regard to upper and lower case (cmdline.cpp, handle_unix_modlist); what
+    is not found stays as it was given."""
+    if os.path.isdir(os.path.join(fs2path, name)):
+        return name
+    at, parts = fs2path, name.split("/")
+    for n, part in enumerate(parts):
+        try:
+            found = next((d for d in sorted(os.listdir(at)) if d.lower() == part.lower()
+                          and os.path.isdir(os.path.join(at, d))), None)
+        except OSError:
+            found = None
+        if found is None:
+            break
+        parts[n], at = found, os.path.join(at, found)
+    return "/".join(parts)
+
+
 def _game_binds(binary: str, fs2path: str, mods: list[str]) -> list[str]:
     """Return the mount arguments for what the engine reads: its own folder, the game folder and the
     mods linked in from outside it, read-only at their host paths."""
-    folders = [str(Path(binary).parent), fs2path, *mod_targets(fs2path, mods)]
+    named = [_as_the_engine_finds_it(fs2path, m) for m in ",".join(mods).split(",") if m]
+    folders = [str(Path(binary).parent), fs2path, *mod_targets(fs2path, named)]
     return [arg for folder in folders for arg in ("--ro-bind", folder, folder)]
 
 
+# Prints each of its arguments that is not there, NUL after each (a name may hold a newline).
+_MISSING = 'for p; do [ -e "$p" ] || printf "%s\\0" "$p"; done'
+
+
+def _not_inside(binary: str, fs2path: str, mods: list[str], wanted: list[str]) -> set[str]:
+    """Return the paths of `wanted` that do not exist behind the mounts the engine gets. Raises
+    EXIT_LAUNCH when no sandbox can be made. Runs the system's own shell in it, nothing of the
+    build's or a mod's."""
+    argv = [BWRAP, *_FLAGS, *_SYSTEM, *_game_binds(binary, fs2path, mods), "--",
+            "/usr/bin/sh", "-c", _MISSING, "sh", *wanted]
+    try:
+        r = subprocess.run(argv, capture_output=True, timeout=START_TIMEOUT, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise HarnessError(EXIT_LAUNCH, f"cannot make a sandbox: {e}",
+                           "run `bwrap --ro-bind / / true` to see what is wrong") from None
+    if r.returncode != 0:
+        why = r.stderr.decode(errors="replace").strip()[-300:]
+        raise HarnessError(EXIT_LAUNCH, f"cannot make a sandbox: {why}",
+                           "check that unprivileged user namespaces are allowed")
+    return set(os.fsdecode(r.stdout).split("\0")) - {""}
+
+
+def _shown(path: str) -> str:
+    """Return a path for a message: quoted, control characters escaped, cut. A link's target is text
+    that came with a mod archive, and the reader is usually an agent (QA WP-3)."""
+    return repr(path if len(path) <= 200 else path[:200] + "...")
+
+
 def check_mods_visible(binary: str, fs2path: str, mods: list[str]) -> None:
-    """Refuse (EXIT_LAUNCH) a named mod that is no folder inside the sandbox; the engine would run
-    without it and say nothing (issue #48).
+    """Refuse (EXIT_LAUNCH) a named mod the engine would not find inside the sandbox, or whose own
+    links (its `data`, a .vp file) lead nowhere there: it would run without them and say nothing
+    (issue #48). Raises mod_targets' refusals too.
 
     WHY ask bwrap and not work it out: inside, only the mounted folders exist, so a link anywhere
-    on the way to the mod that goes by another name for one of them (/alias/Mod, /alias ->
-    /library) leads nowhere, though the host follows it. A walk over the links in Python was
-    tried first and missed two layouts that its reviewers found; this runs `test -d` behind the
-    same mounts the engine gets, so the kernel answers. About 10 ms a mod.
+    on the way that goes by another name for one of them (/alias/Mod, /alias -> /library) leads
+    nowhere, though the host follows it. A walk over the links in Python was tried first and missed
+    two layouts that its reviewers found; behind the engine's own mounts the kernel answers.
+    Looked at: the mod folder and the links directly in it. Not links deeper in the mod.
     """
-    names = [m for m in ",".join(mods).split(",") if m]
-    mounts = [BWRAP, *_FLAGS, *_SYSTEM, *_game_binds(binary, fs2path, mods), "--"]
-    for name in names:
-        path = os.path.join(fs2path, name)
-        try:
-            r = subprocess.run([*mounts, "/usr/bin/test", "-d", path], capture_output=True,
-                               text=True, timeout=START_TIMEOUT, check=False)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            raise HarnessError(EXIT_LAUNCH, f"cannot make a sandbox: {e}",
-                               "run `bwrap --ro-bind / / true` to see what is wrong") from None
-        if r.returncode == 0:
-            continue
-        if r.stderr.strip():              # test says nothing; bwrap's own failure has a reason
-            raise HarnessError(EXIT_LAUNCH, f"cannot make a sandbox: {r.stderr.strip()[-300:]}",
-                               "check that unprivileged user namespaces are allowed")
-        if os.path.isdir(path):
-            raise HarnessError(EXIT_LAUNCH, f"mod {name!r} is there, but not inside the sandbox: a "
-                               "link on the way to it goes by a name the sandbox does not have",
-                               f"its real folder is {os.path.realpath(path)}: ask the user to make "
-                               "the link name that")
-        raise HarnessError(EXIT_LAUNCH, f"mod {name!r} is not a folder in FS2PATH"
-                           + (f" (it leads to {os.path.realpath(path)}, which is not there)"
-                              if os.path.realpath(path) != os.path.realpath(fs2path) + "/" + name
-                              else ""),
-                           "check the name; if a link leads to it, its disk may not be mounted")
+    wanted: dict[str, str] = {}                # path -> the mod it belongs to
+    for given in [m for m in ",".join(mods).split(",") if m]:
+        path = os.path.join(fs2path, _as_the_engine_finds_it(fs2path, given))
+        if not os.path.isdir(path):
+            to = os.path.realpath(path)
+            led = os.path.lexists(path) and to != os.path.abspath(path)
+            raise HarnessError(EXIT_LAUNCH, f"mod {given!r} is not a folder in FS2PATH"
+                               + (f" (it leads to {_shown(to)}, which is not there)" if led
+                                  else ""),
+                               "its disk may not be mounted; ask the user before changing the link"
+                               if led else "check the name")
+        with os.scandir(path) as entries:
+            links = [e.path for e in entries if e.is_symlink() and os.path.exists(e.path)]
+        wanted |= dict.fromkeys([path, *links], given)
+    if not wanted:
+        return
+    missing = _not_inside(binary, fs2path, mods, list(wanted))
+    lost = next((p for p in wanted if p in missing), None)     # a mod's folder before its links
+    if lost is None:
+        return
+    game = os.path.realpath(fs2path)
+    if game != os.path.abspath(fs2path):
+        hint = f"set FS2PATH to its real path, {_shown(game)}"
+    else:
+        hint = (f"its real path is {_shown(os.path.realpath(lost))}: ask the user to make the "
+                "link name that, or to put the files in the mod's folder")
+    raise HarnessError(EXIT_LAUNCH, f"mod {wanted[lost]!r}: {_shown(lost)} is there, but not "
+                       "inside the sandbox: a link on the way to it goes by a name the sandbox "
+                       "does not have", hint)
 
 
 def _binds(sess: session.Session) -> list[str]:

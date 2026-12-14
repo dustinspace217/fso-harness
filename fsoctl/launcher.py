@@ -697,8 +697,9 @@ def _check_extra_args(req: LaunchRequest) -> None:
                                "by --match/--role (fsoctl match create)")
         if flag.startswith(_OUTPUT_ARGS) and not in_shadow:
             raise HarnessError(EXIT_USAGE, f"extra engine argument {arg} is not allowed here",
-                               "it writes files into the working folder, which is the game "
-                               "folder; use api_docs or frame_stats, which run in a shadow folder")
+                               "it writes files into the working folder, which is the game folder"
+                               + ("" if req.network == "sandbox" else
+                                  "; use api_docs or frame_stats, which run in a shadow folder"))
 
 
 def _check_folders(req: LaunchRequest) -> None:
@@ -908,14 +909,10 @@ def _check_sandbox(req: LaunchRequest) -> None:
                            "FSO_HARNESS_SANDBOX_ROOT at a disk with room")
     # The build's folder and FS2PATH are shown whole: neither may hold the user's home or sockets.
     sandbox.check_bound_folders(req.binary, str(paths.fs2path()))
-    if req.mods:
-        # A mod name the sandbox cannot bind (a link that leads out of FS2PATH, unless it is the
-        # name's top folder and leads into a folder the user listed;
-        # on Python 3.12 also a link loop or a folder it cannot stat) is refused here, with its
-        # hint, before any scope starts; the runner's call is the backstop (QA FR-3, FR2-3).
-        # The returned bind list is the runner's business, so it is dropped here (QA WP-5).
-        _ = sandbox.mod_targets(str(paths.fs2path()), req.mods)
-        sandbox.check_mods_visible(str(Path(req.binary).resolve()), str(paths.fs2path()), req.mods)
+    # Every mod must be one the engine will find in there, and none may be a link to a place the
+    # user did not list. Refused here, with a hint, before any scope starts; the runner's own
+    # mod_targets is the backstop for the second (QA FR-3).
+    sandbox.check_mods_visible(str(Path(req.binary).resolve()), str(paths.fs2path()), req.mods)
     _warn_shared_sandbox_disk()
 
 
