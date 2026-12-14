@@ -1,8 +1,10 @@
 """Group D fix-wave tests for compare's verdict (QA SF-12, TA-9)."""
+import subprocess
+
 import pytest
 
-from fsoctl import compare, features, scenario, session
-from fsoctl.errors import EXIT_LAUNCH, EXIT_TIMEOUT, HarnessError
+from fsoctl import compare, features, scenario, session, xinput
+from fsoctl.errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_TIMEOUT, HarnessError
 
 
 def _state(goals=("G",), events=("E",), truncated=False):
@@ -289,6 +291,9 @@ def test_a_failed_comparison_names_the_run_and_keeps_the_other_ones_warnings(fak
         compare.renderer_compare("/a", {}, [{"snapshot": "t"}])
     assert e.value.details["run"] == "vulkan"
     assert e.value.details["launch_warnings"][0] == "opengl: seed 7 was not passed"
+    with pytest.raises(HarnessError) as e:
+        compare.compare("/b", "/a", {}, [{"snapshot": "t"}])
+    assert e.value.details == {"id": "s2", "run": "a", "launch_warnings": ["a: software"]}
 
     def broken(*a):
         raise HarnessError(EXIT_LAUNCH, "magick compare failed")
@@ -300,6 +305,35 @@ def test_a_failed_comparison_names_the_run_and_keeps_the_other_ones_warnings(fak
         with pytest.raises(HarnessError, match="magick compare failed") as e:
             _compare()
         assert e.value.details == want
+
+
+def test_a_stop_that_fails_names_the_session_and_its_warnings(monkeypatch):
+    def stuck(sid):
+        raise HarnessError(EXIT_TIMEOUT, "still running")
+    monkeypatch.setattr(compare.launcher, "launch", lambda req: {"id": "s1", "renderer": "opengl",
+                                                                 "warnings": ["w"]})
+    monkeypatch.setattr(compare.scenario, "run", lambda sid, steps: {})
+    monkeypatch.setattr(compare.launcher, "stop", stuck)
+    with pytest.raises(HarnessError, match="still running") as e:
+        compare._run_once("/a", {}, [], "opengl")
+    assert e.value.details == {"id": "s1", "launch_warnings": ["w"]}
+
+
+def test_a_helper_program_that_hangs_is_a_harness_error(tmp_runtime, monkeypatch):
+    # QA FX-1: a bare TimeoutExpired went past every place that adds the session and its warnings.
+    def hangs(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, 5)
+    monkeypatch.setattr(subprocess, "run", hangs)
+    monkeypatch.setattr(compare, "_magick", lambda: "magick")
+    with pytest.raises(HarnessError, match="magick compare gave no answer in") as e:
+        compare.diff_images("a.png", "b.png", "d.png")
+    assert e.value.code == EXIT_ENGINE and "a.png and b.png" in e.value.hint
+    sess = session.new_session(kind="game", binary="/b", fs2path="/tmp", mods=[], mission=None,
+                               renderer="opengl", width=1, height=1, switches={},
+                               allow_eval=False, extra_args=[])
+    with pytest.raises(HarnessError, match="xdotool gave no answer in") as e:
+        xinput._x(sess, "xdotool", "key", "a")
+    assert e.value.code == EXIT_ENGINE
 
 
 def test_renderer_compare_reports_different_displays(fake_runs):

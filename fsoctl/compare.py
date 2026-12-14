@@ -20,7 +20,7 @@ from typing import Any
 
 from . import game, launcher, observe, platform, scenario, session
 from .cli import register
-from .errors import EXIT_LAUNCH, EXIT_USAGE, HarnessError
+from .errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
 from .platform import programs
 
@@ -125,8 +125,12 @@ def _magick() -> str:
 
 def diff_images(a_path: str, b_path: str, out_path: str) -> dict:
     """Compare two screenshots; return {"mean_abs_diff" (0..1), "diff_image"}."""
-    r = subprocess.run([_magick(), "compare", "-metric", "MAE", a_path, b_path, out_path],
-                       capture_output=True, text=True, timeout=_MAGICK_TIMEOUT, check=False)
+    try:
+        r = subprocess.run([_magick(), "compare", "-metric", "MAE", a_path, b_path, out_path],
+                           capture_output=True, text=True, timeout=_MAGICK_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        raise HarnessError(EXIT_ENGINE, f"magick compare gave no answer in {_MAGICK_TIMEOUT} s",
+                           f"the screenshots are {a_path} and {b_path}") from None
     if r.returncode not in (0, 1):   # 0 = same, 1 = different, 2 = error
         raise HarnessError(EXIT_LAUNCH, f"magick compare failed: {r.stderr.strip()[:200]}",
                            "screenshots must have the same size")
@@ -147,12 +151,13 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
         raise HarnessError(EXIT_USAGE, f"bad launch field: {e}", "use LaunchRequest fields") from e
     r = launcher.launch(req)
     try:
-        snaps = scenario.run(r["id"], steps)
-    except HarnessError as e:
+        try:
+            snaps = scenario.run(r["id"], steps)
+        finally:
+            launcher.stop(r["id"])
+    except HarnessError as e:         # the stop's own failure included
         e.with_launch(r)
         raise
-    finally:
-        launcher.stop(r["id"])
     return {"id": r["id"], "renderer": r["renderer"], "display_server": r.get("display_server"),
             "repeatability": r.get("repeatability"), "warnings": r.get("warnings") or [],
             "snapshots": snaps}
