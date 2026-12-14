@@ -78,7 +78,7 @@ def test_both_shipped_scripts_are_read(tmp_path, script, name):
     GAME + "\n" * release._SIZE_MAX + "echo more\n",           # more text than is read
     GAME.encode() + b"\xff\xfe\x00 payload\n",                # not all of it text
 ])
-def test_any_other_script_is_left_alone(tmp_path, tmp_runtime, script):
+def test_any_other_script_is_left_alone(tmp_path, tmp_runtime, monkeypatch, script):
     binary = make(tmp_path / "r")
     data = script if isinstance(script, bytes) else script.encode()
     Path(binary).write_bytes(data)
@@ -92,10 +92,15 @@ def test_any_other_script_is_left_alone(tmp_path, tmp_runtime, script):
     assert warning.startswith(binary) and "--sound is refused" in warning
     engine.write_bytes(b"\0-seed\0On Ship Damage\0")
     assert features.of(binary)["hooks"] == ["On Ship Damage"]
+    monkeypatch.setenv("FS2PATH", str(tmp_path))
+    assert docs.cache_dir(binary, []) == docs.cache_dir(str(engine), [])
 
 
 @pytest.mark.parametrize("script", ["#!/bin/sh\nexec gdb --args $@\n",
                                     GAME.replace("exec ", "exec gdb --args "),
+                                    # two engines, the first behind a condition (QA FR-1)
+                                    GAME.replace("exec ", 'if [ -n "$D" ]; then\n  exec "${HERE}"'
+                                                 "/bin/fs2_open_25_0_0_x64_SSE2 $@\nfi\nexec "),
                                     GAME.replace("bin/fs2_open_26_2_0_x64_SSE2",
                                                  "bin/../../evil/fs2_open_x"),
                                     GAME.replace("fs2_open_26_2_0_x64_SSE2", "fs2_open_gone")])
@@ -132,7 +137,7 @@ def test_a_release_session_is_read_by_the_harness_installed_beside_it(tmp_path, 
     # the harness that shared the runtime root. So these two are kept in `switches`.
     sess = _sess(make(tmp_path / "r"))
     rec = json.loads((session.run_dir(sess) / "session.json").read_text(encoding="utf-8"))
-    assert not {"engine", "lib_dir"} & set(rec)
+    assert not {"engine", "lib_dir"} & set(rec)        # only these two are looked for
     again = session.load(sess.id)
     assert (again.engine, again.lib_dir) == (sess.engine, sess.lib_dir) != (sess.binary, None)
 
@@ -317,6 +322,7 @@ def test_a_release_launched_with_sound_is_checked_by_its_engine(tmp_path, tmp_ru
     changed = make(tmp_path / "c", GAME.replace("exec ", "export A=1\nexec "))
     sess = launcher._prepare(LaunchRequest(binary=changed, sound=True))[0]
     assert asked[1:] == [(changed, sess.id, None, str(fs2))]
+    assert session.load(sess.id).engine == str(tmp_path / "c" / "bin" / "fs2_open_26_2_0_x64_SSE2")
 
 
 def test_a_release_is_scanned_through_its_engine(tmp_path, tmp_runtime):

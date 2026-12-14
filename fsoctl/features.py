@@ -145,7 +145,8 @@ def repeatability(seed: int | None, extra_args: list[str], feats: dict,
         notes.append("on engines without FSO PR #7893, -seed does not cover the AI's static "
                      "random table, table random ranges or a few shuffles")
     if feats.get("scanned") is False:
-        notes.append("the build could not be scanned (an AppImage keeps its engine compressed), so "
+        notes.append("the build could not be scanned (a script, or an AppImage, which keeps its "
+                     "engine compressed), so "
                      "its optional engine hooks are off: no deaths, arrivals, departures, messages "
                      "or damage in events or as advance interrupts, Lua's math.random is not "
                      "reseeded per mission, a restart early in a mission can go unnoticed, and "

@@ -16,6 +16,7 @@ import pytest
 from fsoctl import channel, cli, launcher, openal_names, runner, scope, session, sound
 from fsoctl.errors import EXIT_LAUNCH, EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
+from tests import test_release
 
 # The real functions, captured at import, before conftest's autouse fixture replaces them.
 _REAL_PACTL = sound._pactl
@@ -434,6 +435,17 @@ def launchable(tmp_runtime, tmp_path, monkeypatch):
     monkeypatch.setattr(launcher.procs, "loaded_libraries", lambda pid: "")
     monkeypatch.setattr(sound, "_pactl", FakePactl())
     return stopped
+
+
+def test_a_launch_through_a_changed_release_script_says_so(launchable, tmp_path):
+    # Issue #17 (test_release.py has the rest); here for this file's stand-in of a whole launch.
+    changed = test_release.make(tmp_path / "r", test_release.GAME.replace("exec ", "umask 0\nexec "))
+    (warning,) = [w for w in launcher.launch(LaunchRequest(binary=changed))["warnings"]
+                  if "is run as it is" in w]
+    assert warning.startswith(changed)
+    shipped = test_release.make(tmp_path / "s")
+    assert not [w for w in launcher.launch(LaunchRequest(binary=shipped))["warnings"]
+                if "is run as it is" in w]
 
 
 def test_launch_returns_the_routing_check(launchable, monkeypatch):

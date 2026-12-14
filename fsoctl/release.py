@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 
 _SIZE_MAX = 4096               # bytes; a longer script is not an AppRun (the real ones: under 250)
-# The line that names the engine, however the rest of the line and the script read.
+# A line that starts an engine, however the rest of the line and the script read.
 _NAMES = re.compile(r'(?m)^\s*exec\s+"?\$\{?HERE\}?"?/bin/((?:fs2_open|qtfred)_[\w.+-]+)')
 # The two scripts releases ship, the game's and qtFRED's (FSO's AppRun.in files; all twelve unpacked
 # releases and nightlies looked at, 25.0.1 to 26.2.0, 2026-12-14). WHY the whole text: the harness
@@ -40,8 +40,9 @@ def engine_of(binary: str) -> tuple[str | None, str | None]:
     (engine, folder): a release's AppRun as shipped: start the engine with that folder.
     (engine, None): a script that names the engine but is not as shipped, or whose path holds "=",
     ":" or ";" (env, which would start the engine, reads "a=b/..." as one more variable, and the
-    loader splits its list at the other two). It has to be run itself; which engine it ends up as is
-    known all the same.
+    loader splits its list at the other two). It has to be run itself, and the engine is the one its
+    text names. A script that names two (one behind a condition, say) counts as naming none: hooks
+    read from the wrong one would end the session of the other (QA FR-1).
     """
     script = Path(binary)
     try:
@@ -50,15 +51,16 @@ def engine_of(binary: str) -> tuple[str | None, str | None]:
         if not head.startswith(b"#!"):
             return None, None
         text = head.decode("utf-8", errors="replace")
-        m = _NAMES.search(text)
+        names = set(_NAMES.findall(text))
         here = script.resolve().parent          # what readlink -f and dirname give the script
-        if not m or not (here / "bin" / m.group(1)).is_file():
+        if len(names) != 1 or not (here / "bin" / min(names)).is_file():
             return None, None
     except OSError:
         return None, None
-    engine = str(here / "bin" / m.group(1))
+    name = names.pop()
+    engine = str(here / "bin" / name)
     shipped = (len(head) <= _SIZE_MAX
-               and text.rstrip() in [form.replace("ENGINE", m.group(1)) for form in _SHIPPED])
+               and text.rstrip() in [form.replace("ENGINE", name) for form in _SHIPPED])
     if not shipped or any(c in engine for c in "=:;"):
         return engine, None
     return engine, str(here / "lib")

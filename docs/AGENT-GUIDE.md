@@ -107,8 +107,10 @@ Deaths, arrivals, departures, subsystems, messages and damage come from engine h
 must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, "not in this
 build", "not listed by the harness", or why it failed. A release build is run unpacked
 (`--appimage-extract`): give its `AppRun` as the binary, and the harness starts the engine that
-script names, with the release's own libraries. A changed script, or one under a path with
-`=`, `:` or `;` in it, is run as it is; the launch's `warnings` say what that costs. A packed AppImage cannot be read: its
+script names, with the release's own libraries. A changed copy of it, or one under a path with
+`=`, `:` or `;` in it, is run as it is, and the launch's `warnings` say what that costs. Any other
+script is run as it is too, and counts as a build that cannot be read, like the next case.
+A packed AppImage cannot be read: its
 hooks stay off (no deaths, arrivals, departures, messages or damage; the interrupts and waits fed
 by them are refused) and it gets a seed only when you give one. Engines older than 23.0 have no
 -seed. Goal changes, event
