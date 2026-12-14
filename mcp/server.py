@@ -667,7 +667,8 @@ def scratch_mod(action: str, name: str | None = None, label: str | None = None) 
 def validate(mods: str = "", mission: str | None = None, binary: str | None = None,
              timeout: float = 240) -> str:
     """Load mods (and a mission) and report warnings, errors, problems and popups. aborted:true
-    comes with abort_reason (engine_died or timeout). Missing mod folders are refused."""
+    comes with abort_reason (engine_died or timeout). Missing mod folders are refused.
+    Runs the build outside the sandbox."""
     # Two bounded waits of `timeout` each (launch readiness, then the target state), plus stop.
     return _ctl("validate", *_opt("mods", mods or None), *_opt("mission", mission),
                 *_opt("binary", binary), f"--timeout={timeout}", timeout=2 * timeout + 180)
@@ -727,7 +728,8 @@ def fred_selection(id: str) -> str:
 
 @mcp.tool()
 def api_docs(binary: str | None = None, mods: str = "", refresh: bool = False) -> str:
-    """Paths to this build's own sexp reference (sexps.html) and Lua API (scripting.lua/json)."""
+    """Paths to this build's own sexp reference (sexps.html) and Lua API (scripting.lua/json).
+    Runs the build outside the sandbox: never for one that is launched with network="sandbox"."""
     # Launch readiness (240 s) + file wait (120 s) + clean quit + margin.
     return _ctl("api_docs", *_opt("binary", binary), *_opt("mods", mods or None),
                 *_opt("refresh", refresh), timeout=720)
@@ -735,7 +737,8 @@ def api_docs(binary: str | None = None, mods: str = "", refresh: bool = False) -
 
 @mcp.tool()
 def model_info(mods: str = "", filter: str | None = None, binary: str | None = None) -> str:
-    """Face counts per model and LOD from the engine's -pofspew; complete=false if it crashed."""
+    """Face counts per model and LOD from the engine's -pofspew; complete=false if it crashed.
+    Runs the build outside the sandbox."""
     return _ctl("model_info", *_opt("mods", mods or None), *_opt("filter", filter),
                 *_opt("binary", binary), timeout=1020)
 
@@ -744,7 +747,8 @@ def model_info(mods: str = "", filter: str | None = None, binary: str | None = N
 def frame_stats(mission: str, mods: str = "", seconds: float = 30.0,
                 binary: str | None = None, vulkan: bool = False) -> str:
     """Frame-time percentiles (engine profiler) for `seconds` of mission time; the whole run is
-    under whole_run. The window cut is approximate (see window_method)."""
+    under whole_run. The window cut is approximate (see window_method). Runs the build
+    outside the sandbox."""
     # Launch + reach gameplay (2 x 240 s) + the window (seconds*10 + 60) + clean quit + margin.
     return _ctl("frame_stats", *_opt("mods", mods or None), f"--seconds={seconds}",
                 *_opt("binary", binary), *_opt("vulkan", vulkan), *_pos(mission),

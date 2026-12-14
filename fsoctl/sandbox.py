@@ -264,6 +264,32 @@ def mod_folders() -> list[Path]:
     return out
 
 
+_LINK_STEPS = 40          # links followed for one mod; the kernel gives up at 40 too
+
+
+def _unfollowable(fs2path: str, top: str, real: Path, bound: bool) -> str | None:
+    """Return the path at which the link FS2PATH/<top> leads out of what the sandbox shows, or None
+    when the engine can follow it (or it is no link).
+
+    Receives fs2path as the sandbox mounts it (not resolved), the mod folder's real path, and
+    whether that folder is mounted of its own (it lies outside FS2PATH). WHY
+    step by step: inside, only FS2PATH and each linked mod's REAL folder exist, at their host paths.
+    A link that goes there by another name (/alias/Mod, /alias -> /library) or names FS2PATH's other
+    name works on the host and leads nowhere inside, and the engine would run without the mod
+    (issue #48; shown with bwrap 2026-12-14).
+    """
+    at = os.path.join(fs2path, top)
+    for _ in range(_LINK_STEPS):
+        if not os.path.islink(at):
+            return None if os.path.isdir(at) else at
+        at = os.path.normpath(os.path.join(os.path.dirname(at), os.readlink(at)))
+        if bound and at == str(real) and os.path.isdir(at):
+            return None
+        if not Path(at).is_relative_to(fs2path):
+            return at
+    return at
+
+
 def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
     """Return the real folders of the named mods that lie OUTSIDE FS2PATH (sorted, no repeats).
 
@@ -279,11 +305,11 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
     home folder and the like (~/.ssh still passes), and "looks like a mod" (so does any folder
     holding a `data` folder).
     A name that breaks either rule is refused (EXIT_LAUNCH), not skipped: skipped, the engine
-    would run without the mod and say nothing (cross-family XFA-1). (A link that leads nowhere
-    is still skipped.) The launch calls this before
-    any scope starts (launcher._check_sandbox), the runner again when it builds the bwrap
-    command. A link below
-    the top folder that stays inside FS2PATH is allowed: FS2PATH is bound whole, so it reaches
+    would run without the mod and say nothing (cross-family XFA-1). The same goes for a link
+    the engine could not follow inside (_unfollowable). A name with no folder and no link behind it
+    is left to the launch, as on every network. The launch calls this before any scope starts
+    (launcher._check_sandbox), the runner again when it builds the bwrap command. A link below the
+    top folder that stays inside FS2PATH is allowed: FS2PATH is bound whole, so it reaches
     nothing new (QA FR-2). Hints never suggest another network (QA CR-2), nor say how to list
     the folder: their reader is usually an agent, which cannot know who made the link (SA-1).
     """
@@ -321,6 +347,12 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
                                    + (f" (listed, but not there: {', '.join(gone)})" if gone
                                       else ""), _LINK_HINT)
             out.add(str(target))
+        lost = _unfollowable(fs2path, top, top_real, not top_real.is_relative_to(root))
+        if lost and os.path.islink(os.path.join(fs2path, top)):
+            raise HarnessError(EXIT_LAUNCH, f"mod {name!r} is a link the engine could not "
+                               f"follow inside the sandbox: it goes by way of {lost}",
+                               "make the link name the mod's real folder, or remove it; if the "
+                               "user did not make it, it may have come with a downloaded mod")
     return sorted(out)
 
 

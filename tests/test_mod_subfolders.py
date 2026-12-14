@@ -258,6 +258,48 @@ def test_a_list_entry_that_cannot_be_meant_is_refused_by_name(fs2, tmp_path, mon
 
 @pytest.mark.linux
 @pytest.mark.symlinks
+@pytest.mark.parametrize("how", ["gone", "alias", "chain", "linked_fs2path"])
+def test_a_mod_the_engine_could_not_see_is_refused(fs2, tmp_path, monkeypatch, how):
+    # Issue #48: the engine ran without the mod and nobody was told. The sandbox shows FS2PATH and
+    # each linked mod's REAL folder; a link that goes there by another name leads nowhere inside.
+    lib = tmp_path / "library"
+    (lib / "Mod" / "data").mkdir(parents=True)
+    os.symlink(lib, tmp_path / "alias")
+    monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", str(lib))
+    game, to = fs2, {"gone": tmp_path / "unmounted" / "Mod", "alias": tmp_path / "alias" / "Mod",
+                     "chain": fs2 / "Hop", "linked_fs2path": fs2 / "MVPS-4.7.3"}[how]
+    os.symlink(tmp_path / "alias" / "Mod", fs2 / "Hop")
+    os.symlink(to, fs2 / "Mod")
+    if how == "linked_fs2path":              # reached as tmp_path/games, where the link names fs2
+        game = tmp_path / "games"
+        os.symlink(fs2, game)
+    with pytest.raises(HarnessError) as e:
+        sandbox.mod_targets(str(game), ["MVPS-4.7.3,Mod"])
+    assert e.value.code == EXIT_LAUNCH
+    assert e.value.message.startswith("mod 'Mod' is a link the engine could not follow inside the "
+                                      "sandbox: ")
+    assert e.value.hint == ("make the link name the mod's real folder, or remove it; if the user "
+                            "did not make it, it may have come with a downloaded mod")
+
+
+@pytest.mark.linux
+@pytest.mark.symlinks
+def test_links_the_engine_can_follow_still_work(fs2, tmp_path, monkeypatch):
+    lib = tmp_path / "library"
+    (lib / "Mod").mkdir(parents=True)
+    monkeypatch.setenv("FSO_HARNESS_MOD_FOLDERS", str(lib))
+    os.symlink(lib / "Mod", fs2 / "Direct")
+    os.symlink(os.path.relpath(lib / "Mod", fs2), fs2 / "Relative")
+    os.symlink("Direct", fs2 / "Chain")                    # through FS2PATH, by a name in it
+    os.symlink("MVPS-4.7.3", fs2 / "Inside")
+    real = [str((lib / "Mod").resolve())]
+    assert sandbox.mod_targets(str(fs2), ["Direct,Relative,Chain,Inside"]) == real
+    # a folder that is simply not there is the launch's business on every network, not a link's
+    assert sandbox.mod_targets(str(fs2), ["NoSuchMod"]) == []
+
+
+@pytest.mark.linux
+@pytest.mark.symlinks
 def test_a_link_loop_in_the_list_is_refused_not_a_traceback(fs2, tmp_path, monkeypatch):
     # Python 3.12's resolve() raises RuntimeError on a loop (see the mod-name test below).
     lib = tmp_path / "library"

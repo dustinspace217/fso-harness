@@ -495,6 +495,11 @@ debugger for a sandboxed build (gdb would parse its binary and core on the host)
 reports the signal, exit code and log. Requires `bwrap`, `prlimit` and `keyctl` (Fedora: `dnf install bubblewrap util-linux keyutils`).
 
 What the sandbox does not cover:
+- Only `launch --network sandbox`, the `replay` of such a session, and `compare` /
+  `renderer_compare` given `"network": "sandbox"` in their launch fields run a build inside it.
+  `api_docs`, `validate`, `frame_stats` and `model_info` run the build they are given as you, on the
+  real network: do not use them on a build you do not trust. (So `lua` in a sandbox session is sent
+  unchecked, unless you made that build's API reference yourself.)
 - The seccomp filter refuses only the calls named here: a kernel bug reachable from an unprivileged user namespace is out of scope.
 - Xvfb runs on the host, outside the sandbox; the engine talks to it over its X socket.
 - How much the engine can write: no single file past 256 MiB and at most 512 files open at once

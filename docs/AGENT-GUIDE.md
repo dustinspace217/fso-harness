@@ -176,7 +176,9 @@ launch's seed (examples/pilot/pilot.lua `make_rng`).
      no class or library in the build's API has (`Stats.MissionPrimaryFriendlyHits`, real name
      `...FriendlyHit`), including in files loaded with `loadfile("/abs/path")`, whenever
      `api_docs` is cached for the build AND its mod list (the reply's `lua_check` says `passed` or
-     `skipped: <why>`; run `api_docs` with the session's `mods` if it says skipped). It cannot see
+     `skipped: <why>`; run `api_docs` with the session's `mods` if it says skipped, but never for a
+     build that runs with `network` "sandbox": `api_docs`, `validate`, `frame_stats` and
+     `model_info` run a build outside the sandbox). It cannot see
      handle types: a real name on the wrong handle still passes (`Linked` is a field of the bank
      LIST, `weaponbanktype`; read on one `weaponbank` it ended the session), so check which
      `@class` a name belongs to in `api_docs` `scripting.lua` before using it. Keep reads you repeat in a
