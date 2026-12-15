@@ -2125,6 +2125,46 @@ test("an_end_that_names_the_next_mission_first_is_still_the_same_run", function(
 	eq(H.run_epoch, 1, "is the new run")
 end)
 
+test("during_a_handoff_replies_and_contacts_keep_the_old_runs_name", function(W)
+	-- QA XA-3, XK-2, XK-3: the campaign names the next mission while the old one still runs.
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.player = flyer("Alpha 1", 1)
+	W.mission_time = 10; frames(H, 1)
+	contact(H, W, flyer("Iota", 2))
+	W.mission_file = "sm1-02"; W.mission_time = 10.5; frames(H, 1)
+	contact(H, W, flyer("Kappa", 3))
+	local s = call(W, H, 1, "state", { ships = false, goals = false, events = false }).result
+	eq(s.mission, "sm1-01", "state names the run")
+	eq(s.player.collision.other, "Kappa", "a contact after the naming is shown")
+	eq(H.last_new_collision.mission, "sm1-01", "and filed under the run")
+	eq(heartbeat(W).mission, "sm1-01", "the heartbeat names the run")
+end)
+
+test("a_mission_left_without_a_level_close_still_ends_its_run", function(W)
+	-- QA SL-1, XA-1: a debriefing posted from the pause screen closes no level, so the end hook
+	-- never fires; and the next mission's first reading can be later than the old one's last.
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 1.0; frames(H, 1)
+	W.in_mission = false; frames(H, 1)          -- the debriefing
+	W.mission_file = "sm1-02"; W.in_mission = true; W.mission_time = 1.8
+	frames(H, 1)
+	eq(H.run_epoch, 1, "the next mission is a new run")
+	eq(#H.read_events(0, 100, { "mission" }).events, 2, "with its own mission record")
+end)
+
+test("a_standalone_sees_the_next_mission_by_its_name_after_the_end", function(W)
+	-- A standalone runs no gameplay frames: only hooks look, and only the name tells.
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 30
+	fire(W, "On Message Received", { Name = "Hi", Message = "go", SenderString = "Command",
+	                                 Builtin = false })
+	fire(W, "On Mission About To End", {})
+	W.mission_file = "sm1-02"; W.mission_time = 40
+	fire(W, "On Message Received", { Name = "Hi", Message = "go", SenderString = "Command",
+	                                 Builtin = false })
+	eq(H.run_epoch, 1, "a new run")
+end)
+
 test("without_the_end_hook_a_new_mission_name_is_a_new_run", function(W)
 	-- A build without On Mission About To End: the name is all there is (issue #32 item 7).
 	local H = boot(W, { hooks = {} })

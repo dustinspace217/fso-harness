@@ -129,10 +129,13 @@ and not run) is logged right after the `mission_end` record, marked `final_look:
 mission's last clock reading and not the time of the change. In a campaign, a red-alert handoff
 fails what is still open and "skip this mission" completes everything before the mission is
 closed: the final look logs that closeout too, under the same mark (read from the engine's
-source, not run). A new run begins when a mission ends or its clock goes back, not when the
-campaign names the next mission while the old one still runs. An `advance` the end stopped says `mission_end` and shows such a record as its
-`interrupt` when it was waiting for one. The final look needs the build's On State End and On
-Mission About To End hooks (`bridge_info`) and a mission the engine closed: a session stopped
+source, not run). Where `bridge_info` shows On Mission About To End installed, a mission named
+while the old one still runs is the same run until that one ends, and replies name the old one;
+the next run begins on the new mission's first frame (or first hook), or when its clock goes
+back. Without the hook the name alone starts a run, and such a closeout gets no final look. An
+`advance` the end stopped says `mission_end` and shows such a record as its `interrupt` when it
+was waiting for one. The final look needs the build's On State End and On Mission About To End
+hooks (`bridge_info`) and a mission the engine closed: a session stopped
 while paused (or from a screen over the paused mission), or a mission left from the pause screen
 without a close, gets none. Not logged: a status that flips back between two looks. Not watched:
 all but the first of events sharing a name (ignoring case), and an event whose name cannot go
