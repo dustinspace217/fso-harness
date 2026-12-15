@@ -720,29 +720,14 @@ def _check_extra_args(req: LaunchRequest) -> None:
 
 
 def _check_folders(req: LaunchRequest) -> None:
-    """Refuse (EXIT_USAGE) a working folder outside the runtime root, and mod names that are not
-    folder paths inside FS2PATH (QA SA2-2; paths.check_mod_part): -mod names resolve under
-    FS2PATH, so "../x" or "/x" would point the engine elsewhere, and a working folder elsewhere
-    receives the engine's output files."""
+    """Refuse (EXIT_USAGE) a working folder outside the runtime root, which receives the engine's
+    output files, and mods the engine would load nothing of. Sets
+    req.mods to their real names (paths.find_mods), which every later step relies on."""
     if req.cwd is not None and not _inside(req.cwd, paths.runtime_root()):
         raise HarnessError(EXIT_USAGE, f"working folder {req.cwd} is outside the harness's "
                            "runtime folder", "leave cwd unset; verbs that need a working "
                            "folder make a shadow folder under the runtime root")
-    for mod in req.mods:
-        # Per comma-separated part (QA SA-5/CR-5): the engine splits -mod on commas, so an entry
-        # "X,.." passed the whole-string check while naming FS2PATH's parent.
-        # A backslash and a colon too, on every system (QA Plan B, SA-2): on Windows they
-        # are a separator and a drive, and "..\\x" or "C:x" pointed the engine elsewhere
-        # while this check knew "/" only. No FSO mod folder needs either character.
-        # And a part made only of dots and spaces (".. ", "..."): no mod folder is named so,
-        # and Windows is said to drop trailing dots and spaces from a name, which could
-        # leave "..". (One check in the VM, 2026-11-17: Python's listing of
-        # "C:/Windows/.. " was "path not found", so that form did not reach the parent.
-        # The engine builds its paths itself and was not tried; the refusal costs nothing.)
-        # Since 2026-12-08 these rules hold per "/"-separated folder, so a Nebula package's
-        # subfolder ("trollferno-1.0.0/trollferno") can be named.
-        for part in mod.split(","):
-            paths.check_mod_part(part)
+    req.mods = paths.find_mods(req.mods)
 
 
 def _check_role(req: LaunchRequest) -> None:
@@ -927,7 +912,7 @@ def _check_sandbox(req: LaunchRequest) -> None:
                            "room; for the MCP server, run mcp/register.sh again with it set")
     # The build's folder and FS2PATH are shown whole: neither may hold the user's home or sockets.
     sandbox.check_bound_folders(req.binary, str(paths.fs2path()))
-    # Every mod must be one the engine will find in there, and none may be a link to a place the
+    # Every mod must be there for the engine too, and none may be a link to a place the
     # user did not list. Refused here, with a hint, before any scope starts; the runner's own
     # mod_targets is the backstop for the second (QA FR-3).
     sandbox.check_mods_visible(str(Path(req.binary).resolve()), str(paths.fs2path()), req.mods)

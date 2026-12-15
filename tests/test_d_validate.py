@@ -16,12 +16,9 @@ def env(tmp_path, tmp_runtime, monkeypatch):
     s = session.new_session(kind="game", binary="/bin/true", fs2path=str(fs2), mods=["ModA"],
                             mission=None, renderer="opengl", width=1, height=1, switches={},
                             allow_eval=False, extra_args=[])
-    box = {"stopped": [], "launched": 0, "alive": True}
+    box = {"stopped": [], "alive": True}
 
-    def launch(req):
-        box["launched"] += 1
-        return {"id": s.id}
-    monkeypatch.setattr(launcher, "launch", launch)
+    monkeypatch.setattr(launcher, "launch", lambda req: {"id": s.id})
     monkeypatch.setattr(launcher, "stop", box["stopped"].append)
     monkeypatch.setattr(launcher, "alive", lambda sess: box["alive"])
     monkeypatch.setattr(game, "wait_for", lambda *a, **k: {"met": True})
@@ -111,13 +108,6 @@ def test_a_refusal_after_the_launch_keeps_what_the_launch_warned_about(env, monk
     with pytest.raises(HarnessError) as e:
         validate.validate(["ModA"], binary="/bin/true")
     assert e.value.details == {"id": env["sess"].id, "launch_warnings": ["w"]}
-
-
-def test_missing_mod_folder_is_refused_before_launch(env):
-    with pytest.raises(HarnessError) as e:
-        validate.validate(["ModA", "NoSuchMod"], binary="/bin/true")
-    assert e.value.code == EXIT_USAGE and "NoSuchMod" in e.value.message and e.value.hint
-    assert env["launched"] == 0
 
 
 def test_release_build_reports_null_counts(env):

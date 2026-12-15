@@ -217,14 +217,16 @@ def _replay_cwd(sess: session.Session) -> str | None:
     extra args make the engine write files into the working folder (-profile_write_file writes
     profiling.csv). Dropping cwd made the replay write those files into the user's FS2PATH. A
     shadow source gets a FRESH shadow folder: the old one belongs to the source session and may
-    already be cleaned up. Any other cwd is kept as it was.
+    already be cleaned up. It is made from today's FS2PATH, where the launch looks for the mods
+    and installs the bridge. Any other cwd is kept as it was.
     """
     if sess.cwd is None:
         return None
     shadows = paths.runtime_root() / "shadows"
     if not Path(sess.cwd).resolve().is_relative_to(shadows.resolve()):
         return sess.cwd
-    return str(shadowdir.make(Path(sess.fs2path), shadows / secrets.token_hex(4)))
+    paths.find_mods(sess.mods)        # the launch's refusal, before a folder is made for it
+    return str(shadowdir.make(paths.fs2path(), shadows / secrets.token_hex(4)))
 
 
 def _wait_state(sess: session.Session, want: str | None) -> None:

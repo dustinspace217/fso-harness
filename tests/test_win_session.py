@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -208,7 +209,8 @@ def test_paths_with_spaces_and_accents_survive_the_runner_command_line(tmp_runti
                                                                        groups, monkeypatch):
     # plan Review Focus 3. The runner is named by module and session id only: no path of the
     # user's is on its command line at all; the engine's own argv carries them as list items.
-    monkeypatch.setenv("FS2PATH", os.environ["FS2PATH"])
+    for name in ("My Mod", "Müller"):
+        (Path(os.environ["FS2PATH"]) / name / "data").mkdir(parents=True)
     sess, _ = launcher._start(LaunchRequest(binary=sys.executable, mods=["My Mod", "Müller"]))
     argv = groups.started[0]["argv"]
     assert argv[1:] == ["-P", "-m", "fsoctl.platform.win_runner", sess.id]

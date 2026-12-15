@@ -122,10 +122,11 @@ def _shadow_source(tmp_path, cwd_name="abcd1234"):
 
 
 @pytest.mark.symlinks
-def test_replay_of_a_shadow_session_gets_a_fresh_shadow(tmp_runtime, tmp_path):
+def test_replay_of_a_shadow_session_gets_a_fresh_shadow(tmp_runtime, tmp_path, monkeypatch):
     # Review finding X-1: the rebuilt request dropped cwd, so -profile_write_file wrote into
     # FS2PATH.
     s, fs2, old = _shadow_source(tmp_path)
+    monkeypatch.setenv("FS2PATH", str(fs2))
     req = record.launch_request_for(s)
     new = Path(req.cwd)
     assert new.parent == paths.runtime_root() / "shadows" and new != old
@@ -148,9 +149,10 @@ def test_replay_keeps_the_eval_opt_in(tmp_runtime):
 
 
 @pytest.mark.symlinks
-def test_replay_never_reuses_a_missing_shadow(tmp_runtime, tmp_path):
+def test_replay_never_reuses_a_missing_shadow(tmp_runtime, tmp_path, monkeypatch):
     # The old folder may have been cleaned up; the replay still gets a working shadow.
-    s, _, old = _shadow_source(tmp_path)
+    s, fs2, old = _shadow_source(tmp_path)
+    monkeypatch.setenv("FS2PATH", str(fs2))
     old.rmdir()
     req = record.launch_request_for(s)
     assert req.cwd and Path(req.cwd).is_dir() and Path(req.cwd) != old

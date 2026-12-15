@@ -56,7 +56,7 @@ def find_mission(name: str, mods: list[str], fs2: Path,
     A damaged archive does not end the search: it is skipped, and when `skipped` is given each
     one is appended as {"archive", "error"}. The not-found error names the skipped archives.
     """
-    if name.startswith("/"):
+    if name.startswith("/") or Path(name).is_absolute():       # C:\... on Windows
         p = Path(name)
         if not p.is_file():
             raise HarnessError(EXIT_NOT_FOUND, f"no mission file {name}", "check the path")
@@ -64,9 +64,10 @@ def find_mission(name: str, mods: list[str], fs2: Path,
     bad: list[dict] = [] if skipped is None else skipped
     roots = [fs2 / m for m in mods] + [fs2]
     for root in roots:
-        loose = root / "data" / "missions" / name
-        if loose.is_file():
-            return loose.read_bytes(), str(loose)
+        for folder in paths.matching_folders(str(root), "data/missions"):
+            loose = root / folder / name
+            if loose.is_file():
+                return loose.read_bytes(), str(loose)
         for arc in _archives(root):
             try:
                 return vp.read_file(arc, f"data/missions/{name}"), str(arc)
@@ -142,7 +143,7 @@ def open(mission: str, mods: list[str] | None = None, binary: str | None = None,
     """
     platform.needs_linux("the fred_open verb", "Plan C")
     mods = mods or []
-    paths.check_mods(mods)            # before a mission copy is staged (QA XFG-3)
+    mods = paths.find_mods(mods)      # before a mission copy is staged (QA XFG-3)
     exe = binary or os.environ.get("QTFRED_BIN")
     if not exe:
         raise HarnessError(EXIT_USAGE, "no qtFRED binary", "pass binary or export QTFRED_BIN")
