@@ -275,8 +275,8 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
     port); network="private" puts the engine in its own loopback-only network instead;
     network="sandbox" adds a bwrap sandbox around the engine for untrusted builds (no home, game
     data read-only, OpenGL only, sound refused; a mod folder that is a link out of FS2PATH is
-    refused unless the user listed where it leads). A match session always takes its match's network
-    (chosen at match_create).
+    refused unless the user listed where it leads, and so is one the engine could not see). A match
+    session always takes its match's network (chosen at match_create).
 
     pilot: "chooser" | "existing:NAME" (needs pilot_source: a folder holding that pilot's files)
     | "create:NAME". mods: comma-separated mod folders in FS2PATH; a package subfolder with /
@@ -555,7 +555,8 @@ def replay(source_id: str, speed: float = 1.0, binary: str | None = None,
     there (same commands, not guaranteed same results). Failed actions are listed under
     `skipped`; `warnings` are the new launch's. align: time (each gameplay action waits for its
     recorded mission time), frame (its gameplay frame), wall (recorded wall-clock offsets only).
-    Then diverge(source_id, new) shows where the runs parted."""
+    Then diverge(source_id, new) shows where the runs parted. Runs in the sandbox only when the
+    recorded session did."""
     return _ctl("replay", f"--speed={speed}", *_opt("binary", binary),
                 *_opt("renderer", renderer), f"--align={align}", *_pos(source_id),
                 timeout=3600)
@@ -650,7 +651,8 @@ def build(worktree: str, build_dir: str = "build", targets: list[str] | None = N
     """Build a configured FSO worktree in a capped scope; returns parsed compiler errors (errors
     first), and the log tail when it fails. A failed build is ok:false with code 9.
     config: the configuration to build where one build folder holds several (Visual Studio:
-    Debug, Release, FastDebug); leave it out for Ninja and Makefile folders."""
+    Debug, Release, FastDebug); leave it out for Ninja and Makefile folders.
+    Runs the source tree's own build scripts as the user, outside any sandbox."""
     tgt = [f"--target={t}" for t in targets or []]
     return _ctl("build", f"--build-dir={build_dir}", *tgt, f"--jobs={jobs}",
                 f"--timeout={timeout}", *_opt("config", config), *_pos(worktree),
@@ -668,7 +670,7 @@ def validate(mods: str = "", mission: str | None = None, binary: str | None = No
              timeout: float = 240) -> str:
     """Load mods (and a mission) and report warnings, errors, problems and popups. aborted:true
     comes with abort_reason (engine_died or timeout). launch_warnings are the harness's own about
-    the launch. Missing mod folders are refused."""
+    the launch. Missing mod folders are refused. Runs the build outside the sandbox."""
     # Two bounded waits of `timeout` each (launch readiness, then the target state), plus stop.
     return _ctl("validate", *_opt("mods", mods or None), *_opt("mission", mission),
                 *_opt("binary", binary), f"--timeout={timeout}", timeout=2 * timeout + 180)
@@ -688,7 +690,8 @@ def vp(action: str, archive: str, pattern: str = "*", dest: str | None = None,
 @mcp.tool()
 def fred_open(mission: str, mods: str = "", binary: str | None = None) -> str:
     """Open a COPY of a mission in qtFRED (found in data/missions or inside .vp archives, in the
-    engine's mod order). Damaged archives are skipped and listed."""
+    engine's mod order). Damaged archives are skipped and listed.
+    Runs qtFRED outside the sandbox."""
     return _ctl("fred_open", *_opt("mods", mods or None), *_opt("binary", binary),
                 *_pos(mission), timeout=330)
 
@@ -728,7 +731,8 @@ def fred_selection(id: str) -> str:
 
 @mcp.tool()
 def api_docs(binary: str | None = None, mods: str = "", refresh: bool = False) -> str:
-    """Paths to this build's own sexp reference (sexps.html) and Lua API (scripting.lua/json)."""
+    """Paths to this build's own sexp reference (sexps.html) and Lua API (scripting.lua/json).
+    Runs the build outside the sandbox: never for one that is launched with network="sandbox"."""
     # Launch readiness (240 s) + file wait (120 s) + clean quit + margin.
     return _ctl("api_docs", *_opt("binary", binary), *_opt("mods", mods or None),
                 *_opt("refresh", refresh), timeout=720)
@@ -736,7 +740,8 @@ def api_docs(binary: str | None = None, mods: str = "", refresh: bool = False) -
 
 @mcp.tool()
 def model_info(mods: str = "", filter: str | None = None, binary: str | None = None) -> str:
-    """Face counts per model and LOD from the engine's -pofspew; complete=false if it crashed."""
+    """Face counts per model and LOD from the engine's -pofspew; complete=false if it crashed.
+    Runs the build outside the sandbox."""
     return _ctl("model_info", *_opt("mods", mods or None), *_opt("filter", filter),
                 *_opt("binary", binary), timeout=1020)
 
@@ -746,7 +751,8 @@ def frame_stats(mission: str, mods: str = "", seconds: float = 30.0,
                 binary: str | None = None, vulkan: bool = False) -> str:
     """Frame-time percentiles (engine profiler) for `seconds` of mission time; the whole run is
     under whole_run. The window cut is approximate (see window_method). Read `warnings`: one says
-    when no GPU display could be had and the frames were drawn in software."""
+    when no GPU display could be had and the frames were drawn in software. Runs the build
+    outside the sandbox."""
     # Launch + reach gameplay (2 x 240 s) + the window (seconds*10 + 60) + clean quit + margin.
     return _ctl("frame_stats", *_opt("mods", mods or None), f"--seconds={seconds}",
                 *_opt("binary", binary), *_opt("vulkan", vulkan), *_pos(mission),
@@ -756,7 +762,8 @@ def frame_stats(mission: str, mods: str = "", seconds: float = 30.0,
 @mcp.tool()
 def compare(a: str, b: str, steps_file: str, launch: str = "{}", pos_tol: float = 1.0,
             hull_tol: float = 1.0, image_tol: float = 0.01) -> str:
-    """Run a scenario (JSON steps file) on builds a and b; diff state and screenshots.
+    """Run a scenario (JSON steps file) on builds a and b; diff state and screenshots. For a build
+    you do not trust put "network": "sandbox" in launch; without it both run outside the sandbox.
     identical_within_tolerance needs matching snapshots, goals/events and image difference.
     `warnings`: what each launch warned about, "a: " or "b: " in front."""
     return _ctl("compare", f"--a={a}", f"--b={b}", f"--steps={steps_file}", f"--launch={launch}",
@@ -766,7 +773,8 @@ def compare(a: str, b: str, steps_file: str, launch: str = "{}", pos_tol: float 
 
 @mcp.tool()
 def renderer_compare(steps_file: str, launch: str = "{}", binary: str | None = None) -> str:
-    """Run a scenario on OpenGL then Vulkan; diff state and screenshots. Read `warnings`."""
+    """Run a scenario on OpenGL then Vulkan; diff state and screenshots. Read `warnings`. Runs the
+    build outside the sandbox (which has no GPU for the Vulkan half)."""
     return _ctl("renderer_compare", f"--steps={steps_file}", f"--launch={launch}",
                 *_opt("binary", binary), timeout=7200)
 

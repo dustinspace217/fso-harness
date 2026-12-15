@@ -18,6 +18,7 @@ Always `stop` sessions you started.
 
 1. Write a scenario file: `[{"wait_for": {"kind": "mission_time", "value": 20}}, {"snapshot": "t20"}]`.
 2. `compare` with `a` = master build, `b` = branch build, `launch` = `{"mods": [...], "mission": "..."}`.
+   For a branch you do not trust add `"network": "sandbox"` to `launch`; without it both run as you.
 3. Look at `state_diffs` (ship list, goals, events are the strong signals; positions drift a
    little between any two runs) and `image.mean_abs_diff` plus the diff image.
 
@@ -61,7 +62,7 @@ change mission state while the AI plays.
      mission-editor action is available (destroy a ship, set a variable, send a message, warp in
      a wing, fail or complete a goal) without editing the mission.
 6. Reach past sexps with `lua`: the full scripting API of this build is in `api_docs`
-   (`scripting.lua`). `mn.Ships["Alpha 1"]`, `mn.Events`, `mn.Goals` cover most reads.
+   (`scripting.lua`; it runs the build outside the sandbox). `mn.Ships["Alpha 1"]`, `mn.Events`, `mn.Goals` cover most reads.
    Longer scripts can live in files: `local f, e = loadfile("/abs/path/script.lua")` then
    `pcall(f)`. A chunk loaded that way sees the engine's own `error()` (fatal), not the harness's
    harmless one, so it must not call `error()`.
@@ -107,11 +108,11 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
 Deaths, arrivals, departures, subsystems, messages and damage come from engine hooks the build
 must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, "not in this
 build", "not listed by the harness", or why it failed. A release build is run unpacked
-(`--appimage-extract`) through its `AppRun`; fsoctl reads the engine that script starts to
-learn its seed flag and hooks. Known limits of an AppRun session, as before this feature: AppRun
-passes its arguments on unquoted, so a mod name (or an existing pilot's name) with a space
-reaches the engine split, and the release folder's own path must not hold a space; `--sound` is
-refused; `crash_report` finds no core dump. A packed AppImage cannot be read: its
+(`--appimage-extract`): give its `AppRun` as the binary, and the harness starts the engine that
+script names, with the release's own libraries. A changed copy of it, or one under a path with
+`=`, `:` or `;` in it, is run as it is, and the launch's `warnings` say what that costs. Any other
+script is run as it is too, and counts as a build that cannot be read, like the next case.
+A packed AppImage cannot be read: its
 hooks stay off (no deaths, arrivals, departures, messages or damage, no final look at a
 mission's end; the interrupts and waits fed by them are refused) and it gets a seed only when
 you give one. Engines older than 23.0 have no -seed. Goal changes, event changes, contacts and
@@ -128,12 +129,14 @@ mission; anything after the player's death, when the looks stop, read from the e
 and not run) is logged right after the `mission_end` record, marked `final_look: true`, with the
 mission's last clock reading and not the time of the change. In a campaign, a red-alert handoff
 fails what is still open and "skip this mission" completes everything before the mission is
-closed: a final look taken then logs that closeout too, under the same mark (read from the
-engine's source, not run; in single player those two ends usually get no final look, because the
-campaign names the next mission first; a skip that offers a loop, or one with no next mission,
-does). An `advance` the end stopped says `mission_end` and shows such a record as its
-`interrupt` when it was waiting for one. The final look needs the build's On State End and On
-Mission About To End hooks (`bridge_info`) and a mission the engine closed: a session stopped
+closed: the final look logs that closeout too, under the same mark (read from the engine's
+source, not run). Where `bridge_info` shows On Mission About To End installed, a mission named
+while the old one still runs is the same run until that one ends, and replies name the old one;
+the next run begins on the new mission's first frame (or first hook), or when the mission clock
+goes back (a restart). Without the hook the name alone starts a run. An
+`advance` the end stopped says `mission_end` and shows such a record as its `interrupt` when it
+was waiting for one. The final look needs the build's On State End and On Mission About To End
+hooks (`bridge_info`) and a mission the engine closed: a session stopped
 while paused (or from a screen over the paused mission), or a mission left from the pause screen
 without a close, gets none. Not logged: a status that flips back between two looks. Not watched:
 all but the first of events sharing a name (ignoring case), and an event whose name cannot go
@@ -193,7 +196,8 @@ launch's seed (examples/pilot/pilot.lua `make_rng`).
      no class or library in the build's API has (`Stats.MissionPrimaryFriendlyHits`, real name
      `...FriendlyHit`), including in files loaded with `loadfile("/abs/path")`, whenever
      `api_docs` is cached for the build AND its mod list (the reply's `lua_check` says `passed` or
-     `skipped: <why>`; run `api_docs` with the session's `mods` if it says skipped). It cannot see
+     `skipped: <why>`; run `api_docs` with the session's `mods` if it says skipped, but never for a
+     build that runs with `network` "sandbox": it would run outside the sandbox; README, "What the sandbox does not cover"). It cannot see
      handle types: a real name on the wrong handle still passes (`Linked` is a field of the bank
      LIST, `weaponbanktype`; read on one `weaponbank` it ended the session), so check which
      `@class` a name belongs to in `api_docs` `scripting.lua` before using it. Keep reads you repeat in a

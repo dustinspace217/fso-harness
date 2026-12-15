@@ -115,6 +115,21 @@ class Session:
     # set by new_session; None means run_dir/prefs (every other session). See prefs_dir.
     prefs_root: str | None = None
 
+    # A launch through a script (release.engine_of), read from the record's switches.
+    # WHY there and not fields of their own: copies of the harness of different ages share one
+    # runtime root (a worktree beside the installed one), and a field an older copy does not know
+    # makes its `list`, and with it every launch, fail (seen 2026-12-14). switches is a plain table.
+    @property
+    def engine(self) -> str:
+        """The engine file: the one the script names, or `binary`."""
+        return self.switches.get("engine") or self.binary
+
+    @property
+    def lib_dir(self) -> str | None:
+        """The library folder to start the engine with, when the harness stands in for a release's
+        AppRun; None when `binary` itself is run."""
+        return self.switches.get("lib_dir")
+
 
 def window_owner(sess: Session) -> int:
     """Return the pid to look the session's windows up by (xwin): window_pid when the runner set

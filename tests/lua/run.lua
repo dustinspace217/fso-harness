@@ -2103,19 +2103,91 @@ test("a_final_look_is_taken_after_pause_popup_and_death_frames_in_the_mission", 
 	eq(changes(H), "END E2:pending>true:final", "the look still runs at the end")
 end)
 
-test("an_end_that_names_the_next_mission_first_gets_no_final_look", function(W)
-	-- A campaign red alert or skip names the next mission before the level is closed: the
-	-- About To End hook then sees a new run, and the closeout is not looked at.
+test("an_end_that_names_the_next_mission_first_is_still_the_same_run", function(W)
+	-- Issue #32 items 7 and 10: a campaign red alert or skip names the next mission before the
+	-- level is closed. That is no new run (its frames and deaths stay in the old one), and the
+	-- closeout is logged by the final look, marked as such (owner: "log").
 	local on = {}
 	long_mission(W, 3, on)
 	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
 	W.mission_time = 11; frames(H, 1)
+	W.mission_file = "sm1-02"                  -- named while the old mission still runs
+	W.mission_time = 12; frames(H, 1)
+	eq(H.run_epoch, 0, "a name alone is no new run")
+	eq(#H.read_events(0, 100, { "mission" }).events, 1, "and gets no mission record")
 	on.E1, on.E2, on.E3 = true, true, true     -- the closeout
-	W.mission_file = "sm1-02"
 	end_the_mission(W)
-	eq(#H.read_events(0, 1000, { "event", "goal" }).events, 0, "nothing logged as a change")
-	eq(changes(H), "END", "the end itself is logged")
+	local e = H.read_events(0, 1000, { "event" }).events
+	eq(#e, 3, "the closeout is logged")
+	eq(e[1].final_look, true, "marked as the final look's")
 	eq(H.errors, 0, "and nothing raised on the way")
+	W.in_mission = true; W.mission_time = 0.05; frames(H, 1)   -- the next mission's first frame
+	eq(H.run_epoch, 1, "is the new run")
+end)
+
+test("during_a_handoff_replies_and_contacts_keep_the_old_runs_name", function(W)
+	-- QA XA-3, XK-2, XK-3: the campaign names the next mission while the old one still runs.
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.player = flyer("Alpha 1", 1)
+	W.mission_time = 10; frames(H, 1)
+	contact(H, W, flyer("Iota", 2))
+	W.mission_file = "sm1-02"; W.mission_time = 10.5; frames(H, 1)
+	contact(H, W, flyer("Kappa", 3))
+	local s = call(W, H, 1, "state", { ships = false, goals = false, events = false }).result
+	eq(s.mission, "sm1-01", "state names the run")
+	eq(s.player.collision.other, "Kappa", "a contact after the naming is shown")
+	eq(H.last_new_collision.mission, "sm1-01", "and filed under the run")
+	frames(H, H.HEARTBEAT_EVERY)               -- a heartbeat written after the naming (QA WP-1)
+	eq(heartbeat(W).mission, "sm1-01", "the heartbeat names the run")
+	eq(call(W, H, 2, "sitrep").result.mission, "sm1-01", "sitrep too")
+	eq(call(W, H, 3, "summary").result.mission, "sm1-01", "and summary")
+end)
+
+test("once_the_run_has_ended_replies_name_the_engines_mission", function(W)
+	-- QA WP-2: after About To End, with the mission flag still on, a frame of the next mission
+	-- can come before its first look; it must not carry the old run's name.
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 10; frames(H, 1)
+	W.mission_file = "sm1-02"
+	fire(W, "On Mission About To End", {})
+	-- read before any frame: the next frame counts the new run, after which both rules agree
+	eq(H.run_name(), "sm1-02", "the engine's name once the run has ended")
+end)
+
+test("a_mission_left_without_a_level_close_still_ends_its_run", function(W)
+	-- QA SL-1, XA-1: a debriefing posted from the pause screen closes no level, so the end hook
+	-- never fires; and the next mission's first reading can be later than the old one's last.
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 1.0; frames(H, 1)
+	W.in_mission, W.state = false, "GS_STATE_DEBRIEF"; frames(H, 1)   -- the debriefing
+	W.mission_file = "sm1-02"; W.in_mission, W.state = true, "GS_STATE_GAME_PLAY"
+	W.mission_time = 1.8
+	frames(H, 1)
+	eq(H.run_epoch, 1, "the next mission is a new run")
+	eq(#H.read_events(0, 100, { "mission" }).events, 2, "with its own mission record")
+end)
+
+test("a_standalone_sees_the_next_mission_by_its_name_after_the_end", function(W)
+	-- A standalone runs no gameplay frames: only hooks look, and only the name tells.
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 30
+	fire(W, "On Message Received", { Name = "Hi", Message = "go", SenderString = "Command",
+	                                 Builtin = false })
+	fire(W, "On Mission About To End", {})
+	W.mission_file = "sm1-02"; W.mission_time = 40
+	fire(W, "On Message Received", { Name = "Hi", Message = "go", SenderString = "Command",
+	                                 Builtin = false })
+	eq(H.run_epoch, 1, "a new run")
+end)
+
+test("without_the_end_hook_a_new_mission_name_is_a_new_run", function(W)
+	-- A build without On Mission About To End: the name is all there is (issue #32 item 7).
+	local H = boot(W, { hooks = {} })
+	W.mission_time = 11; frames(H, 1)
+	W.mission_file = "sm1-02"; W.mission_time = 12; frames(H, 1)
+	eq(H.run_epoch, 1, "counted")
+	W.mission_time = 13; frames(H, 1)
+	eq(H.run_epoch, 1, "once")
 end)
 
 test("a_second_level_close_after_a_final_look_compares_nothing", function(W)

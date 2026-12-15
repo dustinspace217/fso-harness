@@ -19,8 +19,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import (bridge_install, channel, display, features, match, paths, platform, renderer,
-               sandbox, session, sound, update, xwin)
+from . import (bridge_install, channel, display, features, match, paths, platform, release,
+               renderer, sandbox, session, sound, update, xwin)
 from .cli import VERSION, register
 from .errors import (EXIT_ENGINE, EXIT_LAUNCH, EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_TIMEOUT,
                      EXIT_USAGE, HarnessError)
@@ -132,9 +132,26 @@ def _qtfred_mission_path(sess: session.Session) -> str:
     return str(fs2 / "data" / "missions" / sess.mission)
 
 
+def engine_command(sess: session.Session) -> list[str]:
+    """Return the start of the engine's command line: the binary, or for an unpacked release what
+    its AppRun would run (release.py).
+
+    env sets the library folder and execs the engine, so the process keeps its pid, as with the
+    script. WHY env and not the runner's environment: for a sandbox session that environment also
+    reaches prlimit, keyctl and bwrap on the host, and a build nobody vouched for could have its own
+    libraries loaded there (scope audit of issue #17). The script also keeps what the caller had in
+    LD_LIBRARY_PATH; in a sandbox there is nothing to keep (its environment starts empty).
+    """
+    if sess.lib_dir is None:
+        return [sess.binary]
+    kept = None if sess.network == "sandbox" else os.environ.get("LD_LIBRARY_PATH")
+    return ["/usr/bin/env", f"LD_LIBRARY_PATH={release.library_path(sess.lib_dir, kept)}",
+            sess.engine]
+
+
 def _qtfred_argv(sess: session.Session) -> list[str]:
     """Return qtFRED's command line. -noninteractive keeps warning boxes from blocking startup."""
-    argv = [sess.binary]
+    argv = engine_command(sess)
     if sess.mods:
         argv += ["-mod", ",".join(sess.mods)]
     if sess.mission:
@@ -147,7 +164,7 @@ def build_argv(sess: session.Session) -> list[str]:
     if sess.kind == "qtfred":
         return _qtfred_argv(sess)
     sw = sess.switches
-    argv = [sess.binary, "-mod", ",".join([paths.BRIDGE_MOD, *sess.mods])]
+    argv = [*engine_command(sess), "-mod", ",".join([paths.BRIDGE_MOD, *sess.mods])]
     if not sess.sound:
         argv.append("-nosound")
     if sess.role != "standalone":
@@ -697,8 +714,9 @@ def _check_extra_args(req: LaunchRequest) -> None:
                                "by --match/--role (fsoctl match create)")
         if flag.startswith(_OUTPUT_ARGS) and not in_shadow:
             raise HarnessError(EXIT_USAGE, f"extra engine argument {arg} is not allowed here",
-                               "it writes files into the working folder, which is the game "
-                               "folder; use api_docs or frame_stats, which run in a shadow folder")
+                               "it writes files into the working folder, which is the game folder"
+                               + ("" if req.network == "sandbox" else
+                                  "; use api_docs or frame_stats, which run in a shadow folder"))
 
 
 def _check_folders(req: LaunchRequest) -> None:
@@ -909,13 +927,10 @@ def _check_sandbox(req: LaunchRequest) -> None:
                            "room; for the MCP server, run mcp/register.sh again with it set")
     # The build's folder and FS2PATH are shown whole: neither may hold the user's home or sockets.
     sandbox.check_bound_folders(req.binary, str(paths.fs2path()))
-    if req.mods:
-        # A mod name the sandbox cannot bind (a link that leads out of FS2PATH, unless it is the
-        # name's top folder and leads into a folder the user listed;
-        # on Python 3.12 also a link loop or a folder it cannot stat) is refused here, with its
-        # hint, before any scope starts; the runner's call is the backstop (QA FR-3, FR2-3).
-        # The returned bind list is the runner's business, so it is dropped here (QA WP-5).
-        _ = sandbox.mod_targets(str(paths.fs2path()), req.mods)
+    # Every mod must be one the engine will find in there, and none may be a link to a place the
+    # user did not list. Refused here, with a hint, before any scope starts; the runner's own
+    # mod_targets is the backstop for the second (QA FR-3).
+    sandbox.check_mods_visible(str(Path(req.binary).resolve()), str(paths.fs2path()), req.mods)
     _warn_shared_sandbox_disk()
 
 
@@ -1165,12 +1180,14 @@ def _prepare(req: LaunchRequest,
     # Before new_session: bridge_install refuses a refresh while any harness scope runs, and this
     # session has no scope yet, so it never counts itself.
     refreshed = bridge_install.install(fs2)["updated"] if req.kind == "game" else False
+    engine, lib_dir = release.engine_of(req.binary)
     sess = session.new_session(kind=req.kind, binary=str(Path(req.binary).resolve()),
                                fs2path=str(fs2), mods=req.mods, mission=req.mission,
                                renderer=req.renderer, width=req.width, height=req.height,
                                display_server=server, display_note=note,
                                switches={**{k: getattr(req, k) for k in _SWITCH_NAMES},
-                                         **_repeat_switches(req)},
+                                         **_repeat_switches(req),
+                                         "engine": engine, "lib_dir": lib_dir},
                                allow_eval=req.allow_eval, extra_args=req.extra_args,
                                cwd=req.cwd, runtime_sec=req.runtime_sec, memory_max=memory_max,
                                match=req.match, role=req.role,
@@ -1226,7 +1243,10 @@ def _prepare(req: LaunchRequest,
                 s.sound_module = module
             sess = session.update(sess.id, keep_module)      # first: the except below needs it
             sound.write_device_prefs(session.prefs_dir(sess), sess.id)
-            sound.check_device_names(sess.binary, sess.id)
+            # A script that has to be run itself goes in as it is, and is refused: what its engine
+            # will load cannot be told from here.
+            sound.check_device_names(sess.engine if sess.lib_dir else sess.binary, sess.id,
+                                     sess.lib_dir, sess.cwd or sess.fs2path)
     except BaseException as e:      # incl. SystemExit/KeyboardInterrupt (fix-wave-2 R3)
         # No scope exists yet, so nothing calls stop for this session: unload its sink here.
         sink_error = (sound.remove_sink(sess.sound_module, sess.id)
@@ -1566,6 +1586,16 @@ def _warnings(req: LaunchRequest, found: dict) -> list[str]:
     return []
 
 
+def _run_by_its_script(sess: session.Session) -> list[str]:
+    """Return a warning when the engine is started by its script after all (release.engine_of): the
+    two things that then do not work say nothing, or nothing useful, when they fail."""
+    if sess.lib_dir or sess.engine == sess.binary:
+        return []
+    return [f"{sess.binary} is run as it is, because it is not a release's AppRun as shipped or "
+            "its path holds one of = : ; (then move the release): --sound is refused, and an "
+            "argument with a space may reach the engine in pieces"]
+
+
 def _dropped_seed(req: LaunchRequest, switches: dict) -> str | None:
     """Return a warning when the request carries a seed and the launch did not pass it (the
     build's scan found no -seed flag, see _repeat_switches), else None. Without it the reply only
@@ -1608,7 +1638,7 @@ def launch(req: LaunchRequest) -> dict:
         routing = None
         if sess.sound:
             routing = sound.verify_routing(sess.engine_pid or 0, sess.id)
-        warnings = _warnings(req, found)
+        warnings = _warnings(req, found) + _run_by_its_script(sess)
         dropped = _dropped_seed(req, sess.switches)
         if dropped:
             warnings.append(dropped)
@@ -1650,7 +1680,8 @@ def _repeatability(sess: session.Session) -> dict | None:
     if sess.kind != "game":
         return None
     return features.repeatability(sess.switches.get("seed"), sess.extra_args,
-                                  features.of(sess.binary), multiplayer=sess.role is not None)
+                                  features.of(sess.engine),
+                                  multiplayer=sess.role is not None)
 
 
 def run_to_exit(req: LaunchRequest, timeout: float) -> session.Session:
