@@ -367,7 +367,7 @@ function heartbeat()
 	write_atomic("ready.json", json.encode({
 		version = H.VERSION, frame = H.frames, state = H.state_name(), run_epoch = H.run_epoch,
 		run_frames = H.run_frames(),
-		mission_time = mn.getMissionTime(), mission = mn.getMissionFilename(),
+		mission_time = mn.getMissionTime(), mission = H.run_name(),
 		popup = H.popup or json.null, errors = H.errors, last_error = H.last_error or json.null,
 		switches = H.switch_status, telemetry_on = H.telem.on,
 		gameplay_frames = H.gameplay_frames, events_next = H.evlog.next,
@@ -437,8 +437,9 @@ local function frame_body(in_dialog)
 	-- flips of a multiplayer exit to PXO run no On Frame: gr_flip skips it in GAME_PLAY with the
 	-- mission off, 2d.cpp; read from source). This is
 	-- for a run left WITHOUT a level close (a debriefing posted from the pause screen), whose
-	-- mark would otherwise stand until some later mission's close.
-	if not mn.isInMission() then H.poll_mark.final = true end
+	-- mark would otherwise stand until some later mission's close. Such a run has ended, too: the
+	-- next mission's first frame is a new run whatever its name and clock (QA SL-1, XA-1).
+	if not mn.isInMission() then H.poll_mark.final, H.run_mark.ended = true, true end
 	if in_dialog then
 		H.popup = (hv.Text and tostring(hv.Text)) or "(popup without text)"
 	else
@@ -489,7 +490,7 @@ end
 
 H.handlers.basic_state = function()
 	return { state = H.state_name(), mission_time = mn.getMissionTime(),
-	         mission = mn.getMissionFilename() }
+	         mission = H.run_name() }
 end
 
 H.handlers.quit = function()
@@ -694,7 +695,7 @@ local function add_lists(out, args)
 end
 
 H.handlers.state = function(args)
-	local out = { state = H.state_name(), mission = mn.getMissionFilename(),
+	local out = { state = H.state_name(), mission = H.run_name(),
 	              mission_time = mn.getMissionTime(), paused = H.state_name() == "GS_STATE_GAME_PAUSED",
 	              popup = H.popup or json.null, ships = {}, goals = {}, events = {}, player = json.null }
 	if not mn.isInMission() then return out end
@@ -1126,35 +1127,55 @@ local function ship_local(ship, w, unit)
 	return { right = r2(x / n), up = r2(y / n), forward = r2(z / n) }
 end
 
--- Run epoch: goes up each time a new run of a mission starts (another mission file, or the same
--- one restarted, which makes its clock jump back). Contacts and telemetry rows remember the epoch
+-- Run epoch: goes up each time a new run of a mission starts: its clock jumped back (a restart),
+-- or another mission's name is seen after the old run ended (with no end hook in the build: the
+-- name alone). Contacts and telemetry rows remember the epoch
 -- they were recorded in, so after a restart `state` never shows the previous run's contact and
 -- telemetry never mixes two timelines (QA SLA-3, SF-4). One detector serves both, so they cannot
 -- disagree (QA Phase B). Called from the collision hook, every gameplay frame and each telemetry
 -- command; repeat calls within one frame change nothing.
 H.run_epoch = 0
-H.run_mark = { mission = nil, t = -1 }
+H.run_mark = { mission = nil, t = -1 }   -- mission: the run's own name, set when it begins
 H.run_start_frames = 0         -- H.gameplay_frames when the current run began
+
+-- The mission's name as replies and records give it: inside a mission, the run's own (a campaign
+-- names its next mission while the old one still runs, and the old run's contacts, trace, state
+-- and summary must not carry the next one's name; QA XA-3, XK-2, XK-3); outside, the engine's.
+function H.run_name()
+	local R = H.run_mark
+	-- not once the run has ended: then the engine's name is the next mission's (QA WP-2)
+	return (mn.isInMission() and not R.ended and R.mission) or mn.getMissionFilename()
+end
 
 -- Gameplay frames since the current run began: what a frame-aligned replay waits for, so a
 -- restart's earlier runs (whose frame counts differ between sessions) do not shift it (QA WP-6).
 function H.run_frames() return H.gameplay_frames - H.run_start_frames end
--- `on_frame`: called from a gameplay frame. R.ended (set at On Mission About To End) counts only
--- there: a restart made before the old run's clock passed the new run's first reading would
+-- `on_frame`: called from a gameplay frame. R.ended (set at On Mission About To End, or by a
+-- frame outside a mission) counts on its own only there: a restart made before the old run's clock passed the new run's first reading would
 -- otherwise go unnoticed (QA SL-10), and the first gameplay frame after the end is always the new
 -- run's, while a hook firing in between is not, so letting it count would bump the epoch twice.
+-- WHY another name counts only once the old run has ended, where the build has the end hook
+-- (issue #32, item 7): a campaign names the next mission while the old one still runs (a
+-- red-alert handoff, "skip this mission", the death popup's "previous mission"; read from the
+-- engine's source), and the old mission's last frames, deaths and goals were then filed under a
+-- run that had not begun. "Ended" is the hook (every level close) or a frame outside a mission
+-- (frame_body: a debriefing posted from the pause screen closes no level). The next run is then
+-- counted on the new mission's first gameplay frame, or on its first hook if that comes first (a
+-- standalone runs no gameplay frames, so there the name on a hook is what tells).
 function H.track_run(on_frame)
 	local m, t = mn.getMissionFilename(), mn.getMissionTime()
 	local R = H.run_mark
-	if m ~= R.mission or t < R.t - 0.001 or (R.ended and on_frame) then
+	local renamed = m ~= R.mission and (R.mission == nil or R.ended
+		or H.hooks_status["On Mission About To End"] ~= "installed")
+	if renamed or t < R.t - 0.001 or (R.ended and on_frame) then
 		if R.mission ~= nil then H.run_epoch = H.run_epoch + 1 end
 		H.run_start_frames = H.gameplay_frames   -- frames are counted per run for holds (WP-6)
 		-- whoever notices the new run first (a hook on its first simulated frame, or the frame)
 		-- uses up the mark, so the other cannot count the same run again (QA FR2-1)
-		R.ended = false
+		R.ended, R.mission = false, m
 		H.contact_cur, H.contact_prev, H.contact_frame = {}, {}, nil
 	end
-	R.mission, R.t = m, t
+	R.t = t
 	if on_frame then R.ended = false end
 end
 
@@ -1228,7 +1249,7 @@ local function on_ship_collision()
 	-- :193/380); without one the direction is null rather than invented (QA CR-7, SF-5a).
 	local point = hv.Hitpos
 	local c = {
-		frame = f, epoch = H.run_epoch, mission = mn.getMissionFilename(),
+		frame = f, epoch = H.run_epoch, mission = H.run_name(),
 		mission_time = r2(mn.getMissionTime()), other = ship and ship.Name or json.null,
 		other_kind = kind,
 		direction = (point and ship_local(me, sub3(point, me.Position), true)) or json.null,
@@ -1265,7 +1286,7 @@ end
 -- mission seconds old, else nil. Used by `state`.
 function H.recent_collision()
 	local c = H.last_collision
-	if not c or c.epoch ~= H.run_epoch or c.mission ~= mn.getMissionFilename() then return nil end
+	if not c or c.epoch ~= H.run_epoch then return nil end   -- an epoch is one run of one mission
 	-- mission_time is stored rounded to 0.01 s, so a contact from this very frame can read up to
 	-- 0.005 s in the future (cross-family XFA-6).
 	local age = mn.getMissionTime() - c.mission_time
@@ -1984,7 +2005,7 @@ local function poll_changes(final)
 	if P.epoch ~= H.run_epoch then
 		P.epoch, P.goals, P.events, P.event_at, P.baselined = H.run_epoch, {}, {}, 0, false
 		P.final = false
-		H.log_event("mission", { mission = mn.getMissionFilename(), epoch = H.run_epoch,
+		H.log_event("mission", { mission = H.run_name(), epoch = H.run_epoch,
 		                         seed = H.switches.seed or json.null })
 		H.termination = nil
 	end
@@ -2089,11 +2110,10 @@ end
 -- What it cannot tell apart: a campaign's red-alert handoff fails what is open, and its "skip
 -- this mission" marks everything complete, BEFORE the mission is stopped (redalert.cpp,
 -- missioncampaign.cpp; read, not run). A look taken on such an end logs that closeout as
--- changes. (In single player both usually name the next mission first, which H.track_run
--- takes for a new run, so no look is taken; a skip that offers a loop, or an end with no next
--- mission, names none, and the look runs.) Its records carry final_look = true for
--- that reason and because their time is the look's: they follow the run's mission_end record
--- and carry the mission's last clock reading.
+-- changes, and that is wanted (owner, 2026-12-14, issue #32 item 10: "log"). Its records carry
+-- final_look = true for that reason and because their time is the look's: they follow the
+-- run's mission_end record and carry the mission's last clock reading. (Before item 7 was
+-- fixed, a handoff that named the next mission first counted as a new run and got no look.)
 function H.final_look()
 	local P = H.poll_mark
 	if P.final or P.epoch ~= H.run_epoch then return end
@@ -2149,7 +2169,7 @@ function H.checkpoint(k)
 	for _, n in ipairs(names) do parts[#parts + 1] = n .. "=" .. per[n] end
 	for i = 1, #mn.Goals do parts[#parts + 1] = mn.Goals[i].Name .. "=" .. H.goal_text(mn.Goals[i]) end
 	return { k = k, t = now_t() or json.null, f = H.gameplay_frames, epoch = H.run_epoch,
-	         mission = mn.getMissionFilename(), n = #names, h = hash(table.concat(parts, ";")),
+	         mission = H.run_name(), n = #names, h = hash(table.concat(parts, ";")),
 	         ships = per }
 end
 
@@ -2406,7 +2426,7 @@ H.handlers.sitrep = function(args)
 		H.raise("not in a mission (state " .. H.state_name() .. ")", "wait for GS_STATE_GAME_PLAY")
 	end
 	local me = H.player_ship()
-	local out = { mission = mn.getMissionFilename(), mission_time = now_t() or json.null,
+	local out = { mission = H.run_name(), mission_time = now_t() or json.null,
 	              state = H.state_name(), player = json.null, threats = {}, incoming = {},
 	              goals = {}, recent = {} }
 	local radius = tonumber(args.radius) or 5000
@@ -2441,7 +2461,7 @@ H.handlers.summary = function()
 	end
 	local term = H.termination
 	if not term then term = mn.isInMission() and "running" or "not_in_mission" end
-	return { schema = 1, mission = mn.getMissionFilename(), seed = H.switches.seed or json.null,
+	return { schema = 1, mission = H.run_name(), seed = H.switches.seed or json.null,
 	         fixed_dt = json.null, max_sim_time = json.null,
 	         simulated_seconds = now_t() or json.null, time_limit_reached = false,
 	         termination = term, goals = goals, gameplay_frames = H.gameplay_frames,
