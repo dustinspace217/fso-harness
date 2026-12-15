@@ -24,7 +24,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import launcher, paths, platform, shadowdir
+from . import launcher, paths, platform, release, shadowdir
 from .cli import register
 from .errors import EXIT_ENGINE, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
@@ -91,13 +91,15 @@ def cache_dir(binary: str, mods: list[str]) -> Path:
 
     WHY all four (cross-family X-5): mods add sexps and Lua API through their tables and scripts,
     so a changed mod under the same name, or another game folder with same-named mods, must not
-    be served the old reference.
+    be served the old reference. For an unpacked release the engine is hashed, not its AppRun
+    script, which can be the same text in two releases (issue #17).
     """
     fs2 = paths.fs2path()
     key = json.dumps([str(fs2), mods, _mod_fingerprint(fs2, mods)])
     mods_hash = hashlib.sha256(key.encode()).hexdigest()[:8]
     base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    return base / "fso-harness" / "docs" / f"{_file_hash(Path(binary))}-{mods_hash}"
+    engine = Path(release.engine_of(binary)[0] or binary)
+    return base / "fso-harness" / "docs" / f"{_file_hash(engine)}-{mods_hash}"
 
 
 def _json_reason(text: str) -> str | None:

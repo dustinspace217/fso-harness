@@ -6,11 +6,12 @@ real audit log.
 no_update_check (autouse): fsoctl's update check is off (the switch, inherited by child
 processes) and urlopen is replaced by a stand-in that fails the test at teardown if it is reached.
 fresh_scope_cache (autouse): launcher's per-process scope cache starts empty in every test.
+no_real_runtime (autouse): the harness's own folders are under tmp_path except in the real tiers.
 no_listed_mod_folders (autouse): FSO_HARNESS_MOD_FOLDERS is unset except in the engine tier.
 no_real_pulse (autouse): sound._pactl raises PactlMissing and sound.check_device_names passes
 unless a test replaces them, and the sound lock lives in the test's temp folder, so no test
 loads, unloads or lists anything on the user's real sound server. Engine-tier tests included:
-only a test marked "sound" talks to the real server (none does yet).
+only a test marked "sound" talks to the real server (test_sound_live.py).
 no_host_ports (autouse): launcher.port_free answers "free" without binding anything (and launch does
 not wait for a game port no engine can own), so the unit
 tier never opens a socket on the host and parallel workers cannot race for one; tests of the
@@ -44,6 +45,7 @@ from fsoctl.errors import EXIT_LAUNCH
 # several cannot even be imported there (fcntl, resource, os.O_DIRECTORY).
 LINUX_ONLY_FILES = {
     "test_display.py": "the Linux display choice and the runner's Weston start (Weston, Xwayland)",
+    "test_sound_live.py": "the user's real PulseAudio/PipeWire server (opt-in tier: -m sound)",
     "test_weston_plumbing.py": "the Linux display choice through launcher and runner (signals)",
     "test_b_bridge_install.py": "holds the bridge lock with fcntl, standing in for another process",
     "test_b_crash.py": "the Linux crash report (coredumpctl and gdb)",
@@ -117,6 +119,18 @@ def pytest_collection_modifyitems(config, items):
                                                     "links (Windows: turn on Developer Mode)"))
 
 
+@pytest.fixture(autouse=True)
+def no_real_runtime(monkeypatch, request, tmp_path):
+    """Keep every unit test out of the user's real runtime root, state folder and sandbox prefs,
+    whether or not it asks for tmp_runtime. Born 2026-12-14: a test that made a session record
+    without it left 194 records among the user's own. Not the real tiers, whose own fixtures choose
+    the folders."""
+    if any(request.node.get_closest_marker(m) for m in ("engine", "qtfred", "vulkan", "sound")):
+        return
+    for var in ("RUNTIME", "STATE", "SANDBOX_ROOT"):
+        monkeypatch.setenv(f"FSO_HARNESS_{var}", str(tmp_path / f"unasked-{var.lower()}"))
+
+
 @pytest.fixture
 def tmp_runtime(tmp_path, monkeypatch):
     """Point the harness runtime root at a private temp dir for one test; return that dir.
@@ -178,7 +192,7 @@ def no_real_pulse(monkeypatch, request, tmp_path):
     def refuse(*args):
         raise sound.PactlMissing(EXIT_LAUNCH, "pactl is not installed (test stub)", "")
     monkeypatch.setattr(sound, "_pactl", refuse)
-    monkeypatch.setattr(sound, "check_device_names", lambda binary, sid: None)
+    monkeypatch.setattr(sound, "check_device_names", lambda binary, sid, lib_dir, cwd: None)
     monkeypatch.setattr(sound, "_runtime_dir", lambda: str(tmp_path))
 
 

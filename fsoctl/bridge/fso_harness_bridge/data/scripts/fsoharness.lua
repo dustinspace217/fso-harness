@@ -367,7 +367,7 @@ function heartbeat()
 	write_atomic("ready.json", json.encode({
 		version = H.VERSION, frame = H.frames, state = H.state_name(), run_epoch = H.run_epoch,
 		run_frames = H.run_frames(),
-		mission_time = mn.getMissionTime(), mission = mn.getMissionFilename(),
+		mission_time = mn.getMissionTime(), mission = H.run_name(),
 		popup = H.popup or json.null, errors = H.errors, last_error = H.last_error or json.null,
 		switches = H.switch_status, telemetry_on = H.telem.on,
 		gameplay_frames = H.gameplay_frames, events_next = H.evlog.next,
@@ -431,6 +431,15 @@ local function frame_body(in_dialog)
 		ok, err = pcall(H.observe_frame)
 		if not ok then H.note_error(err) end
 	end
+	-- A frame outside a mission: the goal and event lists are no longer the watched run's (a
+	-- debriefing has rewritten them, or another mission's are loaded), so no final look after
+	-- it. The real one is taken inside the engine's state change, before any frame (even the two
+	-- flips of a multiplayer exit to PXO run no On Frame: gr_flip skips it in GAME_PLAY with the
+	-- mission off, 2d.cpp; read from source). This is
+	-- for a run left WITHOUT a level close (a debriefing posted from the pause screen), whose
+	-- mark would otherwise stand until some later mission's close. Such a run has ended, too: the
+	-- next mission's first frame is a new run whatever its name and clock (QA SL-1, XA-1).
+	if not mn.isInMission() then H.poll_mark.final, H.run_mark.ended = true, true end
 	if in_dialog then
 		H.popup = (hv.Text and tostring(hv.Text)) or "(popup without text)"
 	else
@@ -481,7 +490,7 @@ end
 
 H.handlers.basic_state = function()
 	return { state = H.state_name(), mission_time = mn.getMissionTime(),
-	         mission = mn.getMissionFilename() }
+	         mission = H.run_name() }
 end
 
 H.handlers.quit = function()
@@ -686,7 +695,7 @@ local function add_lists(out, args)
 end
 
 H.handlers.state = function(args)
-	local out = { state = H.state_name(), mission = mn.getMissionFilename(),
+	local out = { state = H.state_name(), mission = H.run_name(),
 	              mission_time = mn.getMissionTime(), paused = H.state_name() == "GS_STATE_GAME_PAUSED",
 	              popup = H.popup or json.null, ships = {}, goals = {}, events = {}, player = json.null }
 	if not mn.isInMission() then return out end
@@ -716,8 +725,8 @@ H.handlers.sexp = function(args)
 	if H.runs_script(tostring(args.expr or "")) and not H.allow_eval then
 		H.raise("this sexp runs Lua, which is off for this session", "relaunch with --allow-eval")
 	end
-	-- Outside a mission the engine evaluates even ( true ) as false, so refuse rather than return
-	-- a silently wrong answer.
+	-- In the menus, before a mission is loaded, the engine evaluated even ( true ) as false
+	-- (probe-results section 16), so refuse rather than return a silently wrong answer.
 	if not mn.isInMission() then
 		H.raise("sexps need a running mission (state " .. H.state_name() .. ")",
 		        "launch with --mission, or wait until the state is GS_STATE_GAME_PLAY")
@@ -1118,35 +1127,55 @@ local function ship_local(ship, w, unit)
 	return { right = r2(x / n), up = r2(y / n), forward = r2(z / n) }
 end
 
--- Run epoch: goes up each time a new run of a mission starts (another mission file, or the same
--- one restarted, which makes its clock jump back). Contacts and telemetry rows remember the epoch
+-- Run epoch: goes up each time a new run of a mission starts: its clock jumped back (a restart),
+-- or another mission's name is seen after the old run ended (with no end hook in the build: the
+-- name alone). Contacts and telemetry rows remember the epoch
 -- they were recorded in, so after a restart `state` never shows the previous run's contact and
 -- telemetry never mixes two timelines (QA SLA-3, SF-4). One detector serves both, so they cannot
 -- disagree (QA Phase B). Called from the collision hook, every gameplay frame and each telemetry
 -- command; repeat calls within one frame change nothing.
 H.run_epoch = 0
-H.run_mark = { mission = nil, t = -1 }
+H.run_mark = { mission = nil, t = -1 }   -- mission: the run's own name, set when it begins
 H.run_start_frames = 0         -- H.gameplay_frames when the current run began
+
+-- The mission's name as replies and records give it: inside a mission, the run's own (a campaign
+-- names its next mission while the old one still runs, and the old run's contacts, trace, state
+-- and summary must not carry the next one's name; QA XA-3, XK-2, XK-3); outside, the engine's.
+function H.run_name()
+	local R = H.run_mark
+	-- not once the run has ended: then the engine's name is the next mission's (QA WP-2)
+	return (mn.isInMission() and not R.ended and R.mission) or mn.getMissionFilename()
+end
 
 -- Gameplay frames since the current run began: what a frame-aligned replay waits for, so a
 -- restart's earlier runs (whose frame counts differ between sessions) do not shift it (QA WP-6).
 function H.run_frames() return H.gameplay_frames - H.run_start_frames end
--- `on_frame`: called from a gameplay frame. R.ended (set at On Mission About To End) counts only
--- there: a restart made before the old run's clock passed the new run's first reading would
+-- `on_frame`: called from a gameplay frame. R.ended (set at On Mission About To End, or by a
+-- frame outside a mission) counts on its own only there: a restart made before the old run's clock passed the new run's first reading would
 -- otherwise go unnoticed (QA SL-10), and the first gameplay frame after the end is always the new
 -- run's, while a hook firing in between is not, so letting it count would bump the epoch twice.
+-- WHY another name counts only once the old run has ended, where the build has the end hook
+-- (issue #32, item 7): a campaign names the next mission while the old one still runs (a
+-- red-alert handoff, "skip this mission", the death popup's "previous mission"; read from the
+-- engine's source), and the old mission's last frames, deaths and goals were then filed under a
+-- run that had not begun. "Ended" is the hook (every level close) or a frame outside a mission
+-- (frame_body: a debriefing posted from the pause screen closes no level). The next run is then
+-- counted on the new mission's first gameplay frame, or on its first hook if that comes first (a
+-- standalone runs no gameplay frames, so there the name on a hook is what tells).
 function H.track_run(on_frame)
 	local m, t = mn.getMissionFilename(), mn.getMissionTime()
 	local R = H.run_mark
-	if m ~= R.mission or t < R.t - 0.001 or (R.ended and on_frame) then
+	local renamed = m ~= R.mission and (R.mission == nil or R.ended
+		or H.hooks_status["On Mission About To End"] ~= "installed")
+	if renamed or t < R.t - 0.001 or (R.ended and on_frame) then
 		if R.mission ~= nil then H.run_epoch = H.run_epoch + 1 end
 		H.run_start_frames = H.gameplay_frames   -- frames are counted per run for holds (WP-6)
 		-- whoever notices the new run first (a hook on its first simulated frame, or the frame)
 		-- uses up the mark, so the other cannot count the same run again (QA FR2-1)
-		R.ended = false
+		R.ended, R.mission = false, m
 		H.contact_cur, H.contact_prev, H.contact_frame = {}, {}, nil
 	end
-	R.mission, R.t = m, t
+	R.t = t
 	if on_frame then R.ended = false end
 end
 
@@ -1220,7 +1249,7 @@ local function on_ship_collision()
 	-- :193/380); without one the direction is null rather than invented (QA CR-7, SF-5a).
 	local point = hv.Hitpos
 	local c = {
-		frame = f, epoch = H.run_epoch, mission = mn.getMissionFilename(),
+		frame = f, epoch = H.run_epoch, mission = H.run_name(),
 		mission_time = r2(mn.getMissionTime()), other = ship and ship.Name or json.null,
 		other_kind = kind,
 		direction = (point and ship_local(me, sub3(point, me.Position), true)) or json.null,
@@ -1257,7 +1286,7 @@ end
 -- mission seconds old, else nil. Used by `state`.
 function H.recent_collision()
 	local c = H.last_collision
-	if not c or c.epoch ~= H.run_epoch or c.mission ~= mn.getMissionFilename() then return nil end
+	if not c or c.epoch ~= H.run_epoch then return nil end   -- an epoch is one run of one mission
 	-- mission_time is stored rounded to 0.01 s, so a contact from this very frame can read up to
 	-- 0.005 s in the future (cross-family XFA-6).
 	local age = mn.getMissionTime() - c.mission_time
@@ -1905,6 +1934,9 @@ H.HOOK_FNS = {
 		H.run_mark.ended = true
 		H.flush_evfile()
 	end,
+	-- The engine runs this after a state's own closing code, so after a mission was stopped
+	-- (unless another script overrides the hook: then nothing was closed, and no look is taken).
+	["On State End"] = function() H.final_look() end,
 }
 
 -- hook name -> "installed" | "not in this build" | "failed: ..." (bridge_info shows it)
@@ -1950,7 +1982,10 @@ H.POLL_EVERY_SEC = 1.0         -- goals and events are compared once per mission
 H.EVENT_POLL_MAX = 100         -- events compared in one pass after a run's first
 -- event_at: the last event index compared; the next pass goes on from there and round again.
 -- baselined: false until a run's first pass has looked at every event once.
-H.poll_mark = { epoch = nil, goals = {}, events = {}, event_at = 0, baselined = false }
+-- final: true once the run's last look (H.final_look) was taken, or called off by a frame
+-- outside the mission (frame_body).
+H.poll_mark = { epoch = nil, goals = {}, events = {}, event_at = 0, baselined = false,
+                final = false }
 
 -- The name and status of event i, read under one pcall. It raises for a name that cannot go
 -- into a sexp: empty, holding " ! ( ) or a control character, or holding "eval" in a session
@@ -1963,11 +1998,14 @@ local function event_look(i)
 	return looking_at, H.event_status(looking_at)
 end
 
-local function poll_changes()
+-- `final`: the run's last look (H.final_look), which compares every event like the first and
+-- marks its records final_look.
+local function poll_changes(final)
 	local P = H.poll_mark
 	if P.epoch ~= H.run_epoch then
 		P.epoch, P.goals, P.events, P.event_at, P.baselined = H.run_epoch, {}, {}, 0, false
-		H.log_event("mission", { mission = mn.getMissionFilename(), epoch = H.run_epoch,
+		P.final = false
+		H.log_event("mission", { mission = H.run_name(), epoch = H.run_epoch,
 		                         seed = H.switches.seed or json.null })
 		H.termination = nil
 	end
@@ -1986,7 +2024,7 @@ local function poll_changes()
 		local was = seen or "incomplete"
 		if was ~= st and (seen ~= nil or st == "complete" or st == "failed") then
 			H.log_event("goal", { name = g.Name, status = st, was = was,
-			                      first_look = seen == nil or nil })
+			                      first_look = seen == nil or nil, final_look = final or nil })
 		end
 		P.goals[i] = st
 	end
@@ -2008,16 +2046,17 @@ local function poll_changes()
 	-- the first EVENT_POLL_MAX (as once): the later events were never compared at all. What
 	-- the bound costs: a change is logged up to ceil(N / EVENT_POLL_MAX) PASSES after it
 	-- happened (a pass is one mission second that a frame lands in) and carries the time it
-	-- was seen; a status that flips and flips back between two looks, or changes in the last
-	-- passes before the mission ends, is not logged. Status is asked by NAME, and the engine's
-	-- lookup ignores case: of events sharing a name it answers for the first, so the statuses are
-	-- kept by the lowercased name (kept by the name as written, "Wave" and "wave" logged the
-	-- one change twice). The first pass costs two lookups and up to two sexp evaluations per
-	-- event, each a scan of the event list: measured on FSO 26.3, 0.03 s for 1,000 events and
-	-- 0.8 s for 5,000 (1.6 s in a debug build), once per run.
+	-- was seen; a status that flips and flips back between two looks is not logged, and a
+	-- change after the run's last pass is logged only by H.final_look. Status is asked by
+	-- NAME, and the engine's lookup ignores case: of events sharing a name it answers for the
+	-- first, so the statuses are kept by the lowercased name (kept by the name as written,
+	-- "Wave" and "wave" logged the one change twice). A pass over every event (a run's first,
+	-- and its final look) costs two lookups and up to two sexp evaluations per event, each a
+	-- scan of the event list: the first was measured on FSO 26.3 at 0.03 s for 1,000 events
+	-- and 0.8 s for 5,000 (1.6 s in a debug build).
 	local total = #mn.Events
 	local first = not P.baselined
-	local span = first and total or math.min(total, H.EVENT_POLL_MAX)
+	local span = (first or final) and total or math.min(total, H.EVENT_POLL_MAX)
 	local i, unread, who, why = P.event_at, 0, nil, nil
 	for _ = 1, span do
 		i = i % total + 1
@@ -2029,7 +2068,8 @@ local function poll_changes()
 			if was ~= st then
 				-- first_look: true only on a record made by an event's first look in a run
 				H.log_event("event", { name = name, status = st, was = was,
-				                       first_look = seen == nil or nil })
+				                       first_look = seen == nil or nil,
+				                       final_look = final or nil })
 			end
 			P.events[key] = st
 		elseif first then
@@ -2045,6 +2085,43 @@ local function poll_changes()
 		H.log_event("events_unwatched", { count = unread, name = who or json.null, reason = why })
 	end
 	P.event_at, P.baselined = i, true
+end
+
+-- A run's LAST look: goals and every event, compared once more when the mission has been
+-- stopped. WHY: passes run on gameplay frames, once a mission second, so a change after the
+-- last pass was never compared: the last second (in a mission of more than EVENT_POLL_MAX
+-- events, the last few), and everything from the player's death on, since the death states
+-- are not gameplay frames. The usual victim was the event that ends the mission. WHY from On
+-- State End and not from On Mission About To End: there the engine is still in the mission,
+-- where the -delay event sexps this bridge asks (H.event_status) answer "not yet" for an event
+-- that fired on the current frame, as an
+-- end-mission event has (probed on FSO 26.3: such an event read pending at About To End and
+-- true at On State End). WHY not on the next frame: by then a debriefing has failed every
+-- incomplete goal and marked every event not yet done false, a fired repeating one included
+-- (the probe saw the never-fired case; missiongoals.cpp the rest), which are not changes of
+-- the run. So: only after a level was closed (run_mark.ended), only with the mission stopped
+-- (the condition the probe measured; a level close does not always stop the mission, as a
+-- failed load and a standalone's reset call it bare, but no path was found that reaches On
+-- State End with the mission on, so this keeps the look to what was measured), only for a run whose first pass began (P.epoch is
+-- the run's from then on; a first pass that raised part-way makes this look the first), and
+-- once (P.final): a later state end in the same debriefing would log those rewrites.
+-- frame_body sets P.final on any frame outside a mission, for a run that was left without a
+-- level close.
+-- What it cannot tell apart: a campaign's red-alert handoff fails what is open, and its "skip
+-- this mission" marks everything complete, BEFORE the mission is stopped (redalert.cpp,
+-- missioncampaign.cpp; read, not run). A look taken on such an end logs that closeout as
+-- changes, and that is wanted (owner, 2026-12-14, issue #32 item 10: "log"). Its records carry
+-- final_look = true for that reason and because their time is the look's: they follow the
+-- run's mission_end record and carry the mission's last clock reading. (Before item 7 was
+-- fixed, a handoff that named the next mission first counted as a new run and got no look.)
+function H.final_look()
+	local P = H.poll_mark
+	if P.final or P.epoch ~= H.run_epoch then return end
+	if not H.run_mark.ended or mn.isInMission() then return end
+	P.final = true
+	local ok, err = pcall(poll_changes, true)
+	if not ok then H.note_error(err) end
+	H.flush_evfile()     -- now: another screen loads next, and a crash there must not lose these
 end
 
 -- Trace: one checkpoint per mission second; a checkpoint hashes every ship's position (0.1 m),
@@ -2092,7 +2169,7 @@ function H.checkpoint(k)
 	for _, n in ipairs(names) do parts[#parts + 1] = n .. "=" .. per[n] end
 	for i = 1, #mn.Goals do parts[#parts + 1] = mn.Goals[i].Name .. "=" .. H.goal_text(mn.Goals[i]) end
 	return { k = k, t = now_t() or json.null, f = H.gameplay_frames, epoch = H.run_epoch,
-	         mission = mn.getMissionFilename(), n = #names, h = hash(table.concat(parts, ";")),
+	         mission = H.run_name(), n = #names, h = hash(table.concat(parts, ";")),
 	         ships = per }
 end
 
@@ -2349,7 +2426,7 @@ H.handlers.sitrep = function(args)
 		H.raise("not in a mission (state " .. H.state_name() .. ")", "wait for GS_STATE_GAME_PLAY")
 	end
 	local me = H.player_ship()
-	local out = { mission = mn.getMissionFilename(), mission_time = now_t() or json.null,
+	local out = { mission = H.run_name(), mission_time = now_t() or json.null,
 	              state = H.state_name(), player = json.null, threats = {}, incoming = {},
 	              goals = {}, recent = {} }
 	local radius = tonumber(args.radius) or 5000
@@ -2384,7 +2461,7 @@ H.handlers.summary = function()
 	end
 	local term = H.termination
 	if not term then term = mn.isInMission() and "running" or "not_in_mission" end
-	return { schema = 1, mission = mn.getMissionFilename(), seed = H.switches.seed or json.null,
+	return { schema = 1, mission = H.run_name(), seed = H.switches.seed or json.null,
 	         fixed_dt = json.null, max_sim_time = json.null,
 	         simulated_seconds = now_t() or json.null, time_limit_reached = false,
 	         termination = term, goals = goals, gameplay_frames = H.gameplay_frames,

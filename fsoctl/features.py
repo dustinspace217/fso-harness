@@ -17,11 +17,10 @@ import hashlib
 import json
 import mmap
 import os
-import re
 import secrets
 from pathlib import Path
 
-from . import paths
+from . import paths, release
 
 # Flags the harness's repeatability report reads. -seed is on master; the others are FSO PR
 # #7897 (headless fixed-step runs), not merged when this was written (2026-12-05).
@@ -30,7 +29,7 @@ FLAGS = ("-seed", "-headless", "-fixed_dt", "-max_sim_time", "-sim_result")
 # H.install_hooks). On Ship Damage is FSO PR #7894, merged 2026-11-07 (49464c56f).
 HOOKS = ("On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
          "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
-         "On Mission About To End", "On Load Complete")
+         "On Mission About To End", "On Load Complete", "On State End")
 _CACHE = "engine-features.json"
 _FORMAT = "2"
 _CACHE_MAX_ENTRIES = 64        # builds remembered; the oldest entries go first
@@ -89,39 +88,13 @@ def _store(path: Path, entries: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
-_LAUNCHER_READ_MAX = 4096       # bytes of a launcher script read to find its engine
-_APPRUN_EXEC = re.compile(r'exec\s+"?\$\{?HERE\}?"?/(bin/fs2_open_[^\s"]+)')
-
-
-def engine_file(binary: Path) -> Path:
-    """Return the file to scan for `binary`: itself, or, when it is the launcher script of an
-    unpacked release (AppRun, which sets LD_LIBRARY_PATH and runs bin/fs2_open_* beside it), the
-    engine that script starts. The script holds none of the engine's strings, so scanning it
-    would find nothing. Used for the feature scan only: crash_report, --sound and the api_docs
-    cache still go by the launched path (their gaps for an AppRun session: fso-harness DEF-Q-05).
-    A script without that exec line, or whose named engine is not there, is returned as it is
-    (and then reads as unscanned): another wrapper may start some other engine."""
-    try:
-        with open(binary, "rb") as f:
-            head = f.read(_LAUNCHER_READ_MAX)
-        if not head.startswith(b"#!"):
-            return binary
-        m = _APPRUN_EXEC.search(head.decode("utf-8", errors="replace"))
-        engine = binary.resolve().parent / m.group(1) if m else None
-        if engine is not None and engine.is_file():
-            return engine
-    except OSError:
-        pass
-    return binary
-
-
 def of(binary: str) -> dict:
     """Return what the build at `binary` offers: {"flags": {...}, "hooks": [...]}.
 
     An unreadable binary gives no flags and no hooks (the launch's own binary check reports
     that case); the bridge then subscribes to nothing optional.
     """
-    b = engine_file(Path(binary))
+    b = Path(release.engine_of(binary)[0] or binary)     # AppRun holds none of these strings
     try:
         key = _key(b)
     except OSError:
@@ -172,9 +145,11 @@ def repeatability(seed: int | None, extra_args: list[str], feats: dict,
         notes.append("on engines without FSO PR #7893, -seed does not cover the AI's static "
                      "random table, table random ranges or a few shuffles")
     if feats.get("scanned") is False:
-        notes.append("the build could not be scanned (an AppImage keeps its engine compressed), so "
+        notes.append("the build could not be scanned (a script, or an AppImage, which keeps its "
+                     "engine compressed), so "
                      "its optional engine hooks are off: no deaths, arrivals, departures, messages "
-                     "or damage in events or as advance interrupts, Lua's math.random is not "
+                     "or damage in events or as advance interrupts, no final look at a mission's "
+                     "end, Lua's math.random is not "
                      "reseeded per mission, a restart early in a mission can go unnoticed, and "
                      "summary has no termination; a seed is passed only when you give one")
     elif not (flags.get("-headless") and flags.get("-fixed_dt")):

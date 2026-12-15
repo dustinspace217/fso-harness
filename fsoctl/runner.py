@@ -529,7 +529,7 @@ def main(sid: str) -> int:
                               sess.kind), server)
         _record_display(sess, server, display, display_procs, env)
         if sess.sound:
-            env.update(sound.engine_env(sess.id))
+            env = sound.session_env(env, sess.id)
         if sess.network == "sandbox":
             # Folder variables point inside the sandbox, whose own tmpfs folders hold them.
             sandbox.sandbox_env(env)

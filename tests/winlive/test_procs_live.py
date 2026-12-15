@@ -76,3 +76,20 @@ def test_a_lock_held_on_one_handle_is_refused_on_another(tmp_path):
         win_locks.unlock(first)
         assert win_locks.lock_exclusive(second) is True
         win_locks.unlock(second)
+
+
+def test_the_null_device_is_no_terminal_though_the_c_runtime_says_so():
+    # issue #26: fsoctl update took two streams on NUL for a person at a terminal
+    with open(os.devnull, "r+", encoding="utf-8") as null:
+        assert os.isatty(null.fileno()) and not win_procs.is_terminal(null.fileno())
+
+
+def test_a_console_is_a_terminal(tmp_path):
+    # in a console of its own, since the tests' output is redirected
+    answer = tmp_path / "answer"
+    child = ("import pathlib, sys; from fsoctl.platform import win_procs; "
+             f"pathlib.Path({str(answer)!r}).write_text(str([win_procs.is_terminal(s.fileno()) "
+             "for s in (sys.stdin, sys.stdout)]), encoding='utf-8')")
+    subprocess.run([sys.executable, "-c", child], creationflags=subprocess.CREATE_NEW_CONSOLE,
+                   timeout=60, check=True)
+    assert answer.read_text(encoding="utf-8") == "[True, True]"
