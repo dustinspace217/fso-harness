@@ -274,7 +274,8 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
     the machine's real network by default, as the stock game does (each gets its own UDP game
     port); network="private" puts the engine in its own loopback-only network instead;
     network="sandbox" adds a bwrap sandbox around the engine for untrusted builds (no home, game
-    data read-only, OpenGL only, sound refused). A match session always takes its match's network
+    data read-only, OpenGL only, sound refused; a mod folder that is a link out of FS2PATH is
+    refused unless the user listed where it leads). A match session always takes its match's network
     (chosen at match_create).
 
     pilot: "chooser" | "existing:NAME" (needs pilot_source: a folder holding that pilot's files)
