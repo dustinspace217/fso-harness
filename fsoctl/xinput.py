@@ -20,7 +20,7 @@ from pathlib import Path
 
 from . import launcher, platform, record, session, xwin
 from .cli import register
-from .errors import EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_USAGE, HarnessError
+from .errors import EXIT_ENGINE, EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_USAGE, HarnessError
 
 _CROP = re.compile(r"^(\d+)x(\d+)\+(\d+)\+(\d+)$")
 _KEY = re.compile(r"^[A-Za-z0-9_+]+$")
@@ -72,8 +72,12 @@ def _x(sess: session.Session, *args: str) -> str:
     """Run an X tool against the session display (never the user's) and return its stdout."""
     env = {**os.environ, "DISPLAY": sess.display or ""}
     env.pop("WAYLAND_DISPLAY", None)
-    r = subprocess.run(list(args), env=env, capture_output=True, text=True, timeout=_TIMEOUT,
-                       check=False)
+    try:
+        r = subprocess.run(list(args), env=env, capture_output=True, text=True, timeout=_TIMEOUT,
+                           check=False)
+    except subprocess.TimeoutExpired:
+        raise HarnessError(EXIT_ENGINE, f"{args[0]} gave no answer in {_TIMEOUT} s",
+                           "is the session still running? `fsoctl status <id>`") from None
     if r.returncode != 0:
         raise HarnessError(EXIT_NOT_FOUND, f"{args[0]} failed: {r.stderr.strip()[:200]}",
                            "is the session still running? `fsoctl status <id>`")

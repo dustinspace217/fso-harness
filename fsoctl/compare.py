@@ -20,7 +20,7 @@ from typing import Any
 
 from . import game, launcher, observe, platform, scenario, session
 from .cli import register
-from .errors import EXIT_LAUNCH, EXIT_USAGE, HarnessError
+from .errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
 from .platform import programs
 
@@ -125,8 +125,12 @@ def _magick() -> str:
 
 def diff_images(a_path: str, b_path: str, out_path: str) -> dict:
     """Compare two screenshots; return {"mean_abs_diff" (0..1), "diff_image"}."""
-    r = subprocess.run([_magick(), "compare", "-metric", "MAE", a_path, b_path, out_path],
-                       capture_output=True, text=True, timeout=_MAGICK_TIMEOUT, check=False)
+    try:
+        r = subprocess.run([_magick(), "compare", "-metric", "MAE", a_path, b_path, out_path],
+                           capture_output=True, text=True, timeout=_MAGICK_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        raise HarnessError(EXIT_ENGINE, f"magick compare gave no answer in {_MAGICK_TIMEOUT} s",
+                           f"the screenshots are {a_path} and {b_path}") from None
     if r.returncode not in (0, 1):   # 0 = same, 1 = different, 2 = error
         raise HarnessError(EXIT_LAUNCH, f"magick compare failed: {r.stderr.strip()[:200]}",
                            "screenshots must have the same size")
@@ -134,7 +138,8 @@ def diff_images(a_path: str, b_path: str, out_path: str) -> dict:
 
 
 def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
-    """Launch, run the scenario, stop; return {"id", "renderer", "snapshots"}."""
+    """Launch, run the scenario, stop; return {"id", "renderer", "display_server",
+    "repeatability", "warnings" (the launch's own), "snapshots"}."""
     # Linux: both runs on Xvfb unless the caller says otherwise, so a difference is the builds'
     # or renderers', not GPU against software; "auto" could pick Weston for one run and Xvfb for
     # the next (QA CR-1). Elsewhere there is no display to choose (XFA-1/XFK-1).
@@ -146,11 +151,15 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
         raise HarnessError(EXIT_USAGE, f"bad launch field: {e}", "use LaunchRequest fields") from e
     r = launcher.launch(req)
     try:
-        snaps = scenario.run(r["id"], steps)
-    finally:
-        launcher.stop(r["id"])
+        try:
+            snaps = scenario.run(r["id"], steps)
+        finally:
+            launcher.stop(r["id"])
+    except HarnessError as e:         # the stop's own failure included
+        e.with_launch(r)
+        raise
     return {"id": r["id"], "renderer": r["renderer"], "display_server": r.get("display_server"),
-            "repeatability": r.get("repeatability"),
+            "repeatability": r.get("repeatability"), "warnings": r.get("warnings") or [],
             "snapshots": snaps}
 
 
@@ -265,6 +274,34 @@ def _repeat_pair(a: dict, b: dict) -> dict:
     return out
 
 
+def _launch_warnings(runs: dict[str, dict]) -> list[str]:
+    """Return the launches' warnings, each with its run's name (the key) in front: the caller never
+    sees the launch replies, and "seed N was not passed" for one build alone explains a
+    difference."""
+    return [f"{name}: {text}" for name, run in runs.items() for text in run.get("warnings") or []]
+
+
+def _run_both(runs: dict[str, tuple[str, str]], launch: dict, steps: list,
+              tol: dict) -> tuple[dict, dict, dict]:
+    """Run the scenario for each of the two runs {name: (binary, renderer)}, in order, and diff
+    them; return both results and the diffs. An error's details say which run it ended ("run"; none
+    when both were through), and carry the warnings of every launch so far (issue #31)."""
+    done: dict[str, dict] = {}
+    try:
+        for name, (binary, renderer) in runs.items():
+            done[name] = _run_once(binary, launch, steps, renderer)
+        a, b = done.values()
+        return a, b, _diff_runs(a, b, tol)
+    except HarnessError as e:
+        failed = next((name for name in runs if name not in done), None)
+        if failed:
+            e.details["run"] = failed
+            done[failed] = {"warnings": e.details.pop("launch_warnings", None)}
+        if warned := _launch_warnings(done):
+            e.details["launch_warnings"] = warned
+        raise
+
+
 def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
             tol: dict | None = None) -> dict:
     """Run the scenario on build A, then build B; return per-snapshot state and image diffs.
@@ -276,13 +313,14 @@ def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
     scenario.validate(steps)
     _need_magick()
     launch = shared_seed(launch)
-    a = _run_once(binary_a, launch, steps, launch.get("renderer", "opengl"))
-    b = _run_once(binary_b, launch, steps, launch.get("renderer", "opengl"))
-    snaps = _diff_runs(a, b, tol)
+    renderer = launch.get("renderer", "opengl")
+    a, b, snaps = _run_both({"a": (binary_a, renderer), "b": (binary_b, renderer)}, launch, steps,
+                            tol)
     # Where the two runs' states first parted, from the bridge's per-second trace: a pointer
     # for reading the snapshot differences, not part of the verdict (two builds may differ).
     return {"a": a["id"], "b": b["id"], "snapshots": snaps, **_verdict(a, b, snaps, tol),
-            "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b)}
+            "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b),
+            "warnings": _launch_warnings({"a": a, "b": b})}
 
 
 def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = None) -> dict:
@@ -292,17 +330,18 @@ def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = 
     scenario.validate(steps)
     _need_magick()
     launch = shared_seed(launch)
-    a = _run_once(binary, launch, steps, "opengl")
-    b = _run_once(binary, launch, steps, "vulkan")
-    snaps = _diff_runs(a, b, tol)
+    a, b, snaps = _run_both({"opengl": (binary, "opengl"), "vulkan": (binary, "vulkan")}, launch,
+                            steps, tol)
     displays = [a.get("display_server"), b.get("display_server")]
     out = {"opengl": a["id"], "vulkan": b["id"], "renderers": [a["renderer"], b["renderer"]],
            "displays": displays, "snapshots": snaps,
-           "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b)}
+           "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b),
+           "warnings": _launch_warnings({"opengl": a, "vulkan": b})}
     if displays[0] != displays[1]:
         # QA XFA-6: a GPU-versus-software difference must not read as a renderer difference.
-        out["warnings"] = [f"the runs used different displays (opengl: {displays[0]}, vulkan: "
-                           f"{displays[1]}); give both the same --display"]
+        out["warnings"].insert(0, "the runs used different displays (opengl: "
+                               f"{displays[0]}, vulkan: {displays[1]}); give both the same "
+                               "--display")
     return out
 
 

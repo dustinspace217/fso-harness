@@ -134,10 +134,12 @@ def stage_mission(mission: str, mods: list[str]) -> str:
 
 def open(mission: str, mods: list[str] | None = None, binary: str | None = None,
          width: int = 1280, height: int = 720) -> dict:
-    """Copy a mission into the runtime folder and open the copy in qtFRED; return id + copy path.
+    """Copy a mission into the runtime folder and open the copy in qtFRED; return id + copy path
+    (and the source, the archives skipped, the launch's own warnings).
 
-    If anything fails after qtFRED was launched, the session is stopped and its id goes into the
-    error's details, so a failed open never leaves an editor running unseen (QA SL-9, CR-5).
+    If anything fails after qtFRED was launched, the session is stopped and its id and the
+    launch's warnings go into the error's details, so a failed open never leaves an editor running
+    unseen (QA SL-9, CR-5).
     """
     platform.needs_linux("the fred_open verb", "Plan C")
     mods = mods or []
@@ -159,9 +161,10 @@ def open(mission: str, mods: list[str] | None = None, binary: str | None = None,
     except BaseException as e:   # also SystemExit from fsoctl's SIGTERM handler (C8)
         launcher.stop(r["id"])
         if isinstance(e, HarnessError):
-            e.details.setdefault("id", r["id"])
+            e.with_launch(r)
         raise
-    return {"id": r["id"], "mission_copy": copy, "source": source, "skipped_archives": skipped}
+    return {"id": r["id"], "mission_copy": copy, "source": source, "skipped_archives": skipped,
+            "warnings": r.get("warnings") or []}
 
 
 def _visible_titles(sess: session.Session) -> list[str]:

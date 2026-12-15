@@ -36,7 +36,7 @@ def src(tmp_runtime, monkeypatch):
 
     new = _s()
     stopped, issued = [], []
-    monkeypatch.setattr(launcher, "launch", lambda req: {"id": new.id})
+    monkeypatch.setattr(launcher, "launch", lambda req: {"id": new.id, "warnings": ["software"]})
     monkeypatch.setattr(launcher, "stop", lambda sid: stopped.append(sid) or {"id": sid})
     monkeypatch.setattr(record, "_issue", lambda sid, kind, args: issued.append((sid, kind, args)))
     return {"src": s, "new": new, "stopped": stopped, "issued": issued}
@@ -58,7 +58,8 @@ def test_replay_error_stops_the_new_session_and_names_it(src, monkeypatch):
     monkeypatch.setattr(record, "_issue", refuse)
     with pytest.raises(HarnessError) as e:
         record.replay(src["src"].id, speed=1000)
-    assert e.value.code == EXIT_REFUSED and e.value.details["id"] == src["new"].id
+    assert e.value.code == EXIT_REFUSED and e.value.details == {
+        "id": src["new"].id, "launch_warnings": ["software"]}       # issue #31
     assert e.value.message and e.value.hint
     assert src["stopped"] == [src["new"].id]
 
@@ -69,7 +70,8 @@ def test_replay_unexpected_error_stops_the_new_session_too(src, monkeypatch):
     monkeypatch.setattr(record, "_issue", broken)
     with pytest.raises(HarnessError) as e:
         record.replay(src["src"].id, speed=1000)
-    assert e.value.code == EXIT_USAGE and e.value.details["id"] == src["new"].id
+    assert e.value.code == EXIT_USAGE and e.value.details == {
+        "id": src["new"].id, "launch_warnings": ["software"]}       # issue #31
     assert "KeyError" in e.value.message and e.value.hint
     assert src["stopped"] == [src["new"].id]
 
@@ -84,7 +86,8 @@ def test_replay_stop_failure_does_not_hide_the_original_error(src, monkeypatch):
     monkeypatch.setattr(launcher, "stop", stop_fails)
     with pytest.raises(HarnessError) as e:
         record.replay(src["src"].id, speed=1000)
-    assert e.value.code == EXIT_REFUSED and e.value.details["id"] == src["new"].id
+    assert e.value.code == EXIT_REFUSED and e.value.details == {
+        "id": src["new"].id, "launch_warnings": ["software"]}       # issue #31
     assert "stop failed" in e.value.hint
 
 

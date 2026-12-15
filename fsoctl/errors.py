@@ -33,6 +33,16 @@ class HarnessError(Exception):
         self.hint = hint
         self.details = details or {}   # extra facts, e.g. {"id": session} for a failed launch
 
+    def with_launch(self, launched: dict) -> "HarnessError":
+        """Return this error with the session it is about and what that launch warned of in its
+        details. For a verb that launches a session itself: its caller never sees the launch's
+        reply, and a failure is when the warnings matter most (issue #31).
+        Receives launcher.launch's reply. No warnings: no key."""
+        self.details = {**self.details, "id": launched["id"]}
+        if launched.get("warnings"):
+            self.details["launch_warnings"] = launched["warnings"]
+        return self
+
     def to_dict(self) -> dict:
         """Return the JSON shape used by --json output and the MCP wrapper."""
         out = {"ok": False, "code": self.code, "message": self.message, "hint": self.hint}

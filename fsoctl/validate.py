@@ -64,7 +64,8 @@ def validate(mods: list[str], mission: str | None = None, binary: str | None = N
     """Load the mods (and mission) and return counts, problems, popups, and whether it aborted.
 
     aborted=True comes with abort_reason {"kind": "engine_died" | "timeout", "message",
-    "last_state"}. On a release build the warning/error counts are null (Warning() is compiled
+    "last_state"}. launch_warnings are the harness's own about the launch ("warnings" is the
+    engine's count). On a release build the warning/error counts are null (Warning() is compiled
     out, so a 0 there would claim a clean load nobody checked).
     """
     exe = _binary(binary)
@@ -74,13 +75,17 @@ def validate(mods: list[str], mission: str | None = None, binary: str | None = N
                         ready_timeout=timeout)
     want = "GS_STATE_GAME_PLAY" if mission else "GS_STATE_MAIN_MENU"
     sid, reason, counts = None, None, {"warnings": None, "errors": None}
+    launched: dict = {}
     try:
-        sid = launcher.launch(req)["id"]
+        launched = launcher.launch(req)
+        sid = launched["id"]
         game.wait_for(sid, "state", want, timeout=timeout)
         counts = game.call(sid, "counts")
     except HarnessError as e:
         sid = sid or e.details.get("id")
         if e.code not in (EXIT_ENGINE, EXIT_TIMEOUT) or not sid:
+            if launched:
+                e.with_launch(launched)
             raise
         reason = _abort_reason(sid, e)   # the engine died or never got there: the finding
     finally:
@@ -89,9 +94,12 @@ def validate(mods: list[str], mission: str | None = None, binary: str | None = N
     if sid is None:   # unreachable: every path above sets sid or re-raises
         raise HarnessError(EXIT_ENGINE, "validate lost its session id", "report this as a bug")
     sess = session.load(sid)
+    # A launch that failed gave no reply; the one warning it had by then is on the record, and slow
+    # software drawing is a likely cause of a timeout.
+    warned = launched.get("warnings") or [w for w in (sess.display_note,) if w]
     result = {"id": sid, "aborted": reason is not None, "abort_reason": reason,
               "reached": None if reason else want, **counts, **_findings(sid),
-              "exit_info": sess.exit_info}
+              "exit_info": sess.exit_info, "launch_warnings": warned}
     if result["build"] == "release":
         result.update(warnings=None, errors=None, note=RELEASE_NOTE)
     return result

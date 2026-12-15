@@ -553,9 +553,10 @@ def replay(source_id: str, speed: float = 1.0, binary: str | None = None,
            renderer: str | None = None, align: str = "time") -> str:
     """Launch a new session like source_id (same seed) and re-issue the actions that succeeded
     there (same commands, not guaranteed same results). Failed actions are listed under
-    `skipped`. align: time (each gameplay action waits for its recorded mission time), frame
-    (its gameplay frame), wall (recorded wall-clock offsets only). Then diverge(source_id, new)
-    shows where the runs parted. Runs in the sandbox only when the recorded session did."""
+    `skipped`; `warnings` are the new launch's. align: time (each gameplay action waits for its
+    recorded mission time), frame (its gameplay frame), wall (recorded wall-clock offsets only).
+    Then diverge(source_id, new) shows where the runs parted. Runs in the sandbox only when the
+    recorded session did."""
     return _ctl("replay", f"--speed={speed}", *_opt("binary", binary),
                 *_opt("renderer", renderer), f"--align={align}", *_pos(source_id),
                 timeout=3600)
@@ -668,8 +669,8 @@ def scratch_mod(action: str, name: str | None = None, label: str | None = None) 
 def validate(mods: str = "", mission: str | None = None, binary: str | None = None,
              timeout: float = 240) -> str:
     """Load mods (and a mission) and report warnings, errors, problems and popups. aborted:true
-    comes with abort_reason (engine_died or timeout). Missing mod folders are refused.
-    Runs the build outside the sandbox."""
+    comes with abort_reason (engine_died or timeout). launch_warnings are the harness's own about
+    the launch. Missing mod folders are refused. Runs the build outside the sandbox."""
     # Two bounded waits of `timeout` each (launch readiness, then the target state), plus stop.
     return _ctl("validate", *_opt("mods", mods or None), *_opt("mission", mission),
                 *_opt("binary", binary), f"--timeout={timeout}", timeout=2 * timeout + 180)
@@ -749,7 +750,8 @@ def model_info(mods: str = "", filter: str | None = None, binary: str | None = N
 def frame_stats(mission: str, mods: str = "", seconds: float = 30.0,
                 binary: str | None = None, vulkan: bool = False) -> str:
     """Frame-time percentiles (engine profiler) for `seconds` of mission time; the whole run is
-    under whole_run. The window cut is approximate (see window_method). Runs the build
+    under whole_run. The window cut is approximate (see window_method). Read `warnings`: one says
+    when no GPU display could be had and the frames were drawn in software. Runs the build
     outside the sandbox."""
     # Launch + reach gameplay (2 x 240 s) + the window (seconds*10 + 60) + clean quit + margin.
     return _ctl("frame_stats", *_opt("mods", mods or None), f"--seconds={seconds}",
@@ -762,7 +764,8 @@ def compare(a: str, b: str, steps_file: str, launch: str = "{}", pos_tol: float 
             hull_tol: float = 1.0, image_tol: float = 0.01) -> str:
     """Run a scenario (JSON steps file) on builds a and b; diff state and screenshots. For a build
     you do not trust put "network": "sandbox" in launch; without it both run outside the sandbox.
-    identical_within_tolerance needs matching snapshots, goals/events and image difference."""
+    identical_within_tolerance needs matching snapshots, goals/events and image difference.
+    `warnings`: what each launch warned about, "a: " or "b: " in front."""
     return _ctl("compare", f"--a={a}", f"--b={b}", f"--steps={steps_file}", f"--launch={launch}",
                 f"--pos-tol={pos_tol}", f"--hull-tol={hull_tol}", f"--image-tol={image_tol}",
                 timeout=7200)
@@ -770,8 +773,8 @@ def compare(a: str, b: str, steps_file: str, launch: str = "{}", pos_tol: float 
 
 @mcp.tool()
 def renderer_compare(steps_file: str, launch: str = "{}", binary: str | None = None) -> str:
-    """Run a scenario on OpenGL then Vulkan; diff state and screenshots. Runs the build outside the
-    sandbox (which has no GPU for the Vulkan half)."""
+    """Run a scenario on OpenGL then Vulkan; diff state and screenshots. Read `warnings`. Runs the
+    build outside the sandbox (which has no GPU for the Vulkan half)."""
     return _ctl("renderer_compare", f"--steps={steps_file}", f"--launch={launch}",
                 *_opt("binary", binary), timeout=7200)
 

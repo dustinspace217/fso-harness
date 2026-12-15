@@ -4,7 +4,7 @@ import json
 import pytest
 
 from fsoctl import channel, game, launcher, logs, session, validate
-from fsoctl.errors import EXIT_ENGINE, EXIT_TIMEOUT, HarnessError
+from fsoctl.errors import EXIT_ENGINE, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
 
 
 @pytest.fixture
@@ -34,6 +34,13 @@ def _heartbeat(s, state: str) -> None:
     (d / "ready.json").write_text(json.dumps({"state": state}))
 
 
+def test_the_launchs_own_warnings_have_their_own_key(env, monkeypatch):
+    # issue #31; "warnings" is the engine's count, so the launch's go under another name.
+    sid = env["sess"].id
+    monkeypatch.setattr(launcher, "launch", lambda req: {"id": sid, "warnings": ["software"]})
+    assert validate.validate(["ModA"], binary="/bin/true")["launch_warnings"] == ["software"]
+
+
 def test_engine_death_during_launch_is_an_aborted_finding(env, monkeypatch):
     s = env["sess"]
     _heartbeat(s, "GS_STATE_INITIAL_PLAYER_SELECT")
@@ -45,10 +52,22 @@ def test_engine_death_during_launch_is_an_aborted_finding(env, monkeypatch):
     env["alive"] = False
     r = validate.validate(["ModA"], binary="/bin/true")
     assert r["aborted"] is True and r["reached"] is None and r["id"] == s.id
+    assert r["launch_warnings"] == []
     assert r["abort_reason"] == {"kind": "engine_died",
                                  "message": "engine exited before the bridge started",
                                  "last_state": "GS_STATE_INITIAL_PLAYER_SELECT"}
     assert env["stopped"] == [s.id]
+
+
+def test_a_failed_launch_still_says_that_it_drew_in_software(env, monkeypatch):
+    sid = env["sess"].id
+    session.update(sid, lambda s: setattr(s, "display_note", "Xvfb (software OpenGL): no GPU"))
+
+    def launch(req):
+        raise HarnessError(EXIT_TIMEOUT, "not ready", "", {"id": sid})
+    monkeypatch.setattr(launcher, "launch", launch)
+    r = validate.validate(["ModA"], binary="/bin/true")
+    assert r["aborted"] and r["launch_warnings"] == ["Xvfb (software OpenGL): no GPU"]
 
 
 def test_timeout_is_told_apart_from_engine_death(env, monkeypatch):
@@ -78,6 +97,17 @@ def test_readiness_timeout_inside_launch_stays_a_timeout(env, monkeypatch):
     r = validate.validate(["ModA"], binary="/bin/true")
     assert r["abort_reason"]["kind"] == "timeout"
     assert r["abort_reason"]["last_state"] is None   # no heartbeat was ever written
+
+
+def test_a_refusal_after_the_launch_keeps_what_the_launch_warned_about(env, monkeypatch):
+    # issue #31: only a dead engine and a timeout become findings; the rest is raised.
+    def refused(*args, **kw):
+        raise HarnessError(EXIT_USAGE, "no")
+    monkeypatch.setattr(game, "call", refused)
+    monkeypatch.setattr(launcher, "launch", lambda req: {"id": env["sess"].id, "warnings": ["w"]})
+    with pytest.raises(HarnessError) as e:
+        validate.validate(["ModA"], binary="/bin/true")
+    assert e.value.details == {"id": env["sess"].id, "launch_warnings": ["w"]}
 
 
 def test_release_build_reports_null_counts(env):
