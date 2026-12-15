@@ -245,11 +245,11 @@ for _name, _heading in PROMPTS.items():
 # Seconds a launch can spend BEFORE its readiness wait starts, plus a stop on failure: the
 # launch.lock wait (60 s), the bridge.lock wait (60 s), the scope start (10 s), a stop (~55 s:
 # runner wait 25 s + scope stop 20 s + kill wait 10 s), and for --sound the sink's creation and
-# checks (sound.LAUNCH_WORST_SEC, 50 s) and its unload (sound.REMOVE_WORST_SEC, 30 s), and the
+# checks (sound.LAUNCH_WORST_SEC, 70 s) and its unload (sound.REMOVE_WORST_SEC, 30 s), and the
 # update check before the launch (update.TOTAL_WAIT_SEC, 4 s, at most once a day).
 # Keep in step with launcher._LOCK_WAIT and bridge_install._LOCK_WAIT (tests/mcp_check.py
 # checks the sum). With a smaller margin a slow but healthy launch was cancelled by SIGTERM.
-LAUNCH_EXTRA_SEC = 60 + 60 + 10 + 55 + 40 + 30 + 50 + 4
+LAUNCH_EXTRA_SEC = 60 + 60 + 10 + 55 + 40 + 30 + 70 + 4
 
 
 @mcp.tool()
@@ -274,7 +274,8 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
     the machine's real network by default, as the stock game does (each gets its own UDP game
     port); network="private" puts the engine in its own loopback-only network instead;
     network="sandbox" adds a bwrap sandbox around the engine for untrusted builds (no home, game
-    data read-only, OpenGL only, sound refused). A match session always takes its match's network
+    data read-only, OpenGL only, sound refused; a mod folder that is a link out of FS2PATH is
+    refused unless the user listed where it leads). A match session always takes its match's network
     (chosen at match_create).
 
     pilot: "chooser" | "existing:NAME" (needs pilot_source: a folder holding that pilot's files)

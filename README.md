@@ -51,6 +51,8 @@ agent (MCP client)  or  you (shell)
 
 ## Requirements
 
+**Linux**
+
 - Linux with a systemd user session, Python 3.12+
 - `Xvfb`, `xdotool`, ImageMagick (`import`, `identify`, `magick compare`), `tesseract`,
   `gdb` + `coredumpctl` (crash reports), `cmake` (builds)
@@ -61,6 +63,14 @@ agent (MCP client)  or  you (shell)
 - An FSO build. For Vulkan: built with `-DFSO_BUILD_WITH_VULKAN=ON` (needs `libshaderc-devel`) and
   a GPU Vulkan driver; point `VK_ICD_FILENAMES` at its ICD file (the harness never picks one).
 - qtFRED for the editor tools. A debug engine build (`FSO_BIN_DEBUG`) for full validation and logs.
+
+**Windows** (game sessions only; [Windows](#windows) lists what works and what does not)
+
+- Windows 10 or 11, Python 3.12+
+- An FSO build and a FreeSpace 2 install. Nothing else needs installing.
+- Optional: Microsoft's Debugging Tools for Windows (`cdb`) for crash backtraces; CMake and
+  Visual Studio's Build Tools for `build`; ImageMagick (`magick`) for `compare` and
+  `renderer_compare`.
 
 ## Display
 
@@ -89,6 +99,15 @@ renderer string the display gives, e.g. your GPU's name, or `llvmpipe` for softw
 
 ## Setup
 
+Get the code first, on either system:
+
+```
+git clone https://github.com/dustinspace217/fso-harness
+cd fso-harness
+```
+
+**Linux** (bash):
+
 ```
 pip install -e .                 # or: uv tool install .   -> the fsoctl command
 export FS2PATH=/path/to/FS2      # the folder with root_fs2.vp
@@ -98,9 +117,70 @@ export QTFRED_BIN=/path/to/qtfred_26_1_0_x64_AVX2-DEBUG        # optional, for f
 
 bash mcp/setup.sh                # MCP server venv (mcp==2.0.0)
 bash mcp/register.sh             # registers it with Claude Code at user scope (your choice);
-                                 # stores the four variables above in the registration, because
+                                 # stores the variables that are set in the registration, because
                                  # Claude Code does not pass your shell's environment to the server
 ```
+
+**Windows** (PowerShell):
+
+```
+pip install -e .
+$env:FS2PATH = 'C:\Games\FS2'                                  # the folder with root_fs2.vp
+$env:FSO_BIN = 'C:\Games\FS2\fs2_open_26_2_0_x64_SSE2.exe'
+powershell -ExecutionPolicy Bypass -File mcp\setup.ps1          # MCP server venv (mcp==2.0.0)
+powershell -ExecutionPolicy Bypass -File mcp\register.ps1       # -WhatIf shows the command only
+```
+
+On both systems, start a new Claude Code session afterwards: a session loads its MCP servers when
+it starts. Then try the [Quick start](#quick-start).
+
+### Claude Desktop
+
+The register scripts set up Claude Code only. In Claude Desktop, run the steps above except
+`register`, then open **Settings > Developer > Edit Config** and add the server by hand. On Windows:
+
+```json
+{
+  "mcpServers": {
+    "fso-harness": {
+      "command": "C:\\fso-harness\\mcp\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\fso-harness\\mcp\\server.py"],
+      "env": {
+        "FS2PATH": "C:\\Games\\FS2",
+        "FSO_BIN": "C:\\Games\\FS2\\fs2_open_26_2_0_x64_SSE2.exe"
+      }
+    }
+  }
+}
+```
+
+- Change every path to yours, and keep each backslash doubled: a single one either makes the file
+  invalid or silently turns into another character.
+- If the file already lists servers, add the `fso-harness` block beside them.
+- On Linux the command is `/path/to/fso-harness/mcp/.venv/bin/python` and the argument
+  `/path/to/fso-harness/mcp/server.py`.
+- Quit Claude Desktop completely and start it again; it reads the file only when it starts.
+
+If the server does not connect, Claude Desktop's log for it (`%APPDATA%\Claude\logs`, or
+`~/.config/Claude/logs` on Linux; the file is `mcp-server-fso-harness.log`) says why. "can't open
+file ... No such file or directory" means the path in `args` is wrong.
+
+### Installing with an AI agent
+
+You can hand the setup to a coding agent: give it this repository's address and ask it to install
+the harness by following this README. It will need three things from you, because it cannot work
+them out on its own:
+
+- **Where FreeSpace 2 is installed** (the folder with `root_fs2.vp`) and **which engine build to
+  use.** A Knossos install keeps both under its library folder (`FS2/` and `bin/FSO-<version>/`).
+- **Your go-ahead to register the MCP server.** The register script adds it to Claude Code for
+  every project of yours, and stores the paths above in that registration.
+- **On Linux, the system packages** in Requirements. Installing them needs your password, so run
+  that one command yourself.
+
+On Windows, expect one Windows Firewall question the first time an engine starts (see
+[Windows](#windows)), and note that `register.ps1` has so far only been run in its show-only mode
+(`-WhatIf`) on the test machine: if it fails for you, the command it prints can be run by hand.
 
 ### Mod folders and engine builds
 
@@ -108,8 +188,17 @@ bash mcp/register.sh             # registers it with Claude Code at user scope (
 (`MVPS-4.7.3`), or a folder inside one written with `/` on every system
 (`trollferno-1.0.0/trollferno`), which is where a Knossos/Nebula package keeps its `data`.
 Refused everywhere: `..`, a leading or trailing `/`, `//`, `\`, `:`, a comma inside a name, and
-names made only of dots and spaces. In `--network sandbox` only the top folder of a name may be
-a link out of FS2PATH; a link further down that leads out of FS2PATH is refused.
+names made only of dots and spaces.
+
+In `--network sandbox` a mod folder that is a link out of FS2PATH is refused, because a downloaded
+mod archive can carry links and the engine would be shown whatever they point at. If you keep mods
+elsewhere and link them in yourself, list the folders that hold them in `FSO_HARNESS_MOD_FOLDERS`
+(absolute paths, `:` between them, so a path with a `:` in it cannot be listed). If you use Claude
+Code, run `mcp/register.sh` again with it set, and with your other variables, since it replaces the
+registration. Everything under a listed folder can be shown to the engine, so list folders that
+hold only mods, or one mod's own folder, by their real names: an entry that is itself a link, or
+that holds your home folder, `/tmp` or `/run/user`, is refused. Only
+the top folder of a name may be such a link; one further down that leads out of FS2PATH is always refused.
 
 An engine build is not a mod. A Knossos library keeps builds in its `bin` folder (a package
 with executables and no `data` folder); point `FSO_BIN` (or `--binary`) at the build's
@@ -161,9 +250,10 @@ stays behind in the clone, `refs/fso-harness/release`, pointing at the last rele
 `fsoctl update` is for a person. It is not an MCP tool, and when it is not run at a terminal (a
 cron job, most agent shells, or its output piped somewhere) it refuses unless given `--yes`. That
 stops an agent from running it by reflex; it is not a lock, since anything that can run commands
-can pass the flag. An agent should pass it only when you asked it to update. Not available on
-macOS yet, and not for a copy installed with `uv tool install .` (update the clone and install
-again). By hand, the same thing is:
+can pass the flag. An agent should pass it only when you asked it to update. On Windows a scheduled
+task that does not redirect its input and output can pass as a terminal, since it may get a console
+of its own. Not available on macOS yet, and not for a copy installed with `uv tool install .`
+(update the clone and install again). By hand, the same thing is:
 
 ```
 cd /path/to/fso-harness          # stop harness sessions first
@@ -220,18 +310,8 @@ hidden desktop and screenshots use Windows' own interfaces from Python's standar
 window, no taskbar button, no change of focus. `launch --visible` puts the game window on
 your desktop instead (run in the test machine: launch, screenshot, stop).
 
-**Setup** (PowerShell):
-
-```
-pip install -e .
-$env:FS2PATH = 'C:\Games\FS2'                                  # the folder with root_fs2.vp
-$env:FSO_BIN = 'C:\Games\FS2\fs2_open_26_2_0_x64_SSE2.exe'
-powershell -ExecutionPolicy Bypass -File mcp\setup.ps1          # MCP server venv (mcp==2.0.0)
-powershell -ExecutionPolicy Bypass -File mcp\register.ps1       # -WhatIf shows the command only
-```
-
-`register.ps1` stores the variables in the registration, as `register.sh` does. Optional
-extras: Microsoft's Debugging Tools for Windows (`cdb`) for crash backtraces; CMake and
+**Setup** is in [Setup](#setup), with the Linux steps. `register.ps1` stores the variables in
+the registration, as `register.sh` does. Optional extras: Microsoft's Debugging Tools for Windows (`cdb`) for crash backtraces; CMake and
 Visual Studio's Build Tools for `build` (`--config Release` names the configuration; a
 cmake that is not on PATH is taken from the build folder's own record); Developer Mode for
 the three verbs that need to create links.
@@ -465,14 +545,17 @@ from engine.log and names the opt-out.
 `launch --network sandbox` is for engine builds you do not trust (a pull request by someone
 else): the private network plus a bubblewrap (`bwrap`) sandbox around the engine
 (`fsoctl/sandbox.py`). Inside, the engine sees `/usr` read-only, its own Xvfb socket and no other
-X socket, and its binary's folder, FS2PATH and the named mods read-only at their usual paths. Its
+X socket, and its binary's folder, FS2PATH and the named mods read-only at their usual paths.
+Everything in the binary's folder is shown, so give a build you do not trust a folder of its own
+(one that holds your home folder, or is `/tmp` itself, is refused); for mods linked into FS2PATH see
+[Mod folders](#mod-folders-and-engine-builds). Its
 prefs folder is the one host folder it can write, mounted at `/fso-harness/prefs` and kept on
 disk (`~/.cache/fso-harness/sandbox-runs/<id>/prefs`, override with `FSO_HARNESS_SANDBOX_ROOT`),
 not on your `/run/user` tmpfs; its HOME,
 XDG runtime folder, cache and `/tmp` are size-capped tmpfs that exist only inside. The root is
 read-only, and `/run` (the session bus, the sound server), `/sys`, your home, the GPU and input
 devices, the run folder's `session.json` and logs, and the shared Mesa cache do not exist there
-(`/home` and `/mnt` only hold the path down to FS2PATH or the build when those lie there). Its environment holds only the display and folder variables the harness sets, and it cannot
+(`/home` and `/mnt` only hold the path down to those folders when they lie there). Its environment holds only the display and folder variables the harness sets, and it cannot
 reach your kernel keys: a seccomp filter makes every key syscall (`add_key`, `request_key`,
 `keyctl`) fail, `/proc/keys` is unreadable, and it starts in a fresh session keyring. bwrap stays
 in the session's scope, so the memory and runtime caps and `stop` work as usual; the harness's
@@ -483,7 +566,7 @@ debugger for a sandboxed build (gdb would parse its binary and core on the host)
 reports the signal, exit code and log. Requires `bwrap`, `prlimit` and `keyctl` (Fedora: `dnf install bubblewrap util-linux keyutils`).
 
 What the sandbox does not cover:
-- No seccomp filter: a kernel bug reachable from an unprivileged user namespace is out of scope.
+- The seccomp filter refuses only the calls named here: a kernel bug reachable from an unprivileged user namespace is out of scope.
 - Xvfb runs on the host, outside the sandbox; the engine talks to it over its X socket.
 - How much the engine can write: no single file past 256 MiB and at most 512 files open at once
   (limits on everything in the sandbox, its stdout log included), and no `fallocate`, io_uring
@@ -537,7 +620,11 @@ engine's playback and capture devices, and before starting the engine checks tha
 own OpenAL lists both names (a miss refuses the launch). Its streams carry
 `node.dont-reconnect` and `node.dont-fallback`: if the sink disappears the engine goes silent
 rather than to the default output, and a stream naming a missing sink fails instead of starting
-on it. After the engine is up the launch checks that every stream of the engine is on its sink;
+on it. Everything else the session starts that plays or records (a speech daemon, an ALSA
+program) is steered to the same sink and its monitor by environment variables, and variables
+from your shell that would send it elsewhere (`PIPEWIRE_NODE`, `ALSA_CONFIG_PATH`,
+`SPEECHD_ADDRESS` and a few more, `sound.ENGINE_ENV_DROP`) are removed. After the engine is
+up the launch checks that every stream of the engine is on its sink;
 a stream elsewhere, or none at all, stops the session and fails the launch. `stop` unloads the
 sink after the engine is gone; `cleanup` unloads this runtime root's sinks whose session is gone,
 leaves other roots' sinks alone, and keeps (and reports in `kept_sinks`) any whose monitor a
@@ -546,14 +633,18 @@ disappears onto the desktop's audio unless the recorder sets the same two proper
 (`PULSE_PROP="node.dont-reconnect=true node.dont-fallback=true"`; ffmpeg then needs a kill path,
 it can block and ignore SIGTERM). Needs `pactl` 16+ (pulseaudio-utils).
 
-Limits: the routing check runs once, at launch. If a named device is listed but cannot be
-opened, FSO still moves on to the next device, the default: for playback the launch's routing
-check catches that; for capture (FSO opens and closes it once at startup) nothing does, so the
-microphone could be opened for that moment.
-And the Pulse socket is a full client connection as your user: the engine could record any
-source or load server modules. It always could reach the socket by its absolute path (the
-private runtime folder prevents accidental use, not deliberate use); `--sound` hands it the
-address. Acceptable for a local test harness, not a sandbox.
+Limits: the routing check runs once, at launch, and looks at the engine's playback only. If a
+named device is listed but cannot be opened, FSO moves on to the next device, the default. With
+OpenAL's PipeWire backend (the first choice) the default leads to the session's sink and its
+monitor as well; with the Pulse backend the default is the same two by `PULSE_SINK` and
+`PULSE_SOURCE`, but a device FSO opens by name is not, and for capture nothing checks it.
+And the Pulse and PipeWire sockets are full client connections as your user: the engine could
+record any source, link any two devices or load server modules. It always could reach the
+sockets by their absolute paths (the private runtime folder prevents accidental use, not
+deliberate use); `--sound` hands it the addresses. Acceptable for a local test harness, not a
+sandbox. Rules in your own WirePlumber or pipewire-pulse configuration (`stream.rules`,
+`pulse.rules`) can still move a matching stream; the launch's check would catch that for playback,
+after the sound had played, and nothing catches it for capture.
 
 Limits of this version: one server (standalone or host) and one mission-carrying session per
 match; a host launched with `--mission` starts its mission at once, so a client cannot join it
