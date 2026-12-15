@@ -69,20 +69,20 @@ def parse(csv_text: str, skip: int = 0) -> dict:
     return summarise(durations(csv_text)[skip:])
 
 
-def _windowed(sid: str, frames_ns: list[int], c0: dict, c1: dict) -> dict:
+def _windowed(frames_ns: list[int], c0: dict, c1: dict) -> dict:
     """Cut the rows between two clock readings' gameplay_frames and summarise them; raise
-    EXIT_ENGINE (with the session id) when the counts are missing or run past the CSV."""
+    EXIT_ENGINE when the counts are missing or run past the CSV."""
     f0, f1 = c0.get("gameplay_frames"), c1.get("gameplay_frames")
     if not isinstance(f0, int) or not isinstance(f1, int):
         raise HarnessError(EXIT_ENGINE, "the bridge clock gave no gameplay_frames count",
                            "the installed bridge may be older than this harness; relaunch so "
-                           "it is refreshed", {"id": sid})
+                           "it is refreshed")
     if f1 > len(frames_ns):
         raise HarnessError(EXIT_ENGINE,
                            f"the measured window (gameplay frames {f0}-{f1}) ends after the last "
                            f"recorded frame ({len(frames_ns)} rows)",
                            "the engine may not have exited cleanly; see whole_run in a rerun or "
-                           "report this", {"id": sid})
+                           "report this")
     return summarise(frames_ns[f0:f1])
 
 
@@ -92,6 +92,8 @@ def frame_stats(mods: list[str], mission: str, seconds: float = 30.0, binary: st
 
     The top-level stats cover only the measured window; whole_run summarises every frame.
     exit_info / clean_exit say whether the engine quit cleanly (an unclean exit can cut the CSV).
+    warnings are the launch's own: one says when the frames were drawn in software because no GPU
+    display could be had, which makes the times say nothing about the GPU.
     """
     exe = binary or os.environ.get("FSO_BIN")
     if not exe:
@@ -102,14 +104,24 @@ def frame_stats(mods: list[str], mission: str, seconds: float = 30.0, binary: st
                         pilot_mode="create", skip_movies=True, dismiss_popups=True,
                         skip_command_briefing=True, skip_briefing=True, cwd=str(shadow),
                         extra_args=["-profile_write_file"])
-    sid = launcher.launch(req)["id"]
+    launched = launcher.launch(req)
+    try:
+        return {"renderer": renderer, **_measure(launched["id"], seconds, shadow),
+                "warnings": launched.get("warnings") or []}
+    except HarnessError as e:
+        e.with_launch(launched)
+        raise
+
+
+def _measure(sid: str, seconds: float, shadow: Path) -> dict:
+    """Let session `sid` play `seconds` of mission time, stop it, and return frame_stats' reply
+    without the launch's part. shadow: its working folder, where the engine writes the CSV."""
     try:
         game.wait_for(sid, "state", "GS_STATE_GAME_PLAY", timeout=240)
         c0 = game.call(sid, "clock")
         if c0.get("mission_time") is None:
             raise HarnessError(EXIT_ENGINE, "the bridge clock gave no mission_time",
-                               "the mission must be running while frame_stats measures",
-                               {"id": sid})
+                               "the mission must be running while frame_stats measures")
         game.wait_for(sid, "mission_time", c0["mission_time"] + seconds,
                       timeout=seconds * 10 + 60)
         c1 = game.call(sid, "clock")
@@ -118,11 +130,10 @@ def frame_stats(mods: list[str], mission: str, seconds: float = 30.0, binary: st
         launcher.stop(sid)
     csv = Path(shadow) / "profiling.csv"
     if not csv.exists():
-        raise HarnessError(EXIT_ENGINE, "profiling.csv was not written", "see `fsoctl log`",
-                           {"id": sid})
+        raise HarnessError(EXIT_ENGINE, "profiling.csv was not written", "see `fsoctl log`")
     frames_ns = durations(csv.read_text(encoding="utf-8"))
     info = session.load(sid).exit_info
-    return {"id": sid, "renderer": renderer, **_windowed(sid, frames_ns, c0, c1),
+    return {"id": sid, **_windowed(frames_ns, c0, c1),
             "window_method": WINDOW_METHOD, "window": {"start": c0, "end": c1},
             "whole_run": summarise(frames_ns), "exit_info": info,
             "clean_exit": bool(info) and info.get("returncode") == 0, "csv": str(csv)}

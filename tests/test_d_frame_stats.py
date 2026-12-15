@@ -41,7 +41,7 @@ def run(tmp_path, tmp_runtime, monkeypatch):
     def launch(req):
         (Path(req.cwd) / "profiling.csv").write_text("")   # the engine opens it at start
         box["cwd"] = Path(req.cwd)
-        return {"id": s.id}
+        return {"id": s.id, **box.get("launch", {})}
 
     def call(sid, cmd, args=None, timeout=10.0):
         box["calls"].append(cmd)
@@ -66,6 +66,19 @@ def run(tmp_path, tmp_runtime, monkeypatch):
 def _clock(mission_time, overall, frames):
     return {"frametime_overall": overall, "mission_time": mission_time,
             "gameplay_frames": frames}
+
+
+@pytest.mark.symlinks
+def test_a_launch_that_drew_in_software_is_not_silent(run):
+    # issue #31: the fallback to Xvfb was said only in the launch's warnings, which were dropped,
+    # and the times read as the GPU's.
+    run["launch"] = {"warnings": ["display: Xvfb, software OpenGL"]}
+    run["clocks"] = [_clock(0.2, 30.2, 20), _clock(1.7, 31.7, 50)]
+    r = frame_stats.frame_stats([], "m.fs2", seconds=1.5, binary="/bin/true")
+    assert r["warnings"] == ["display: Xvfb, software OpenGL"]
+    del run["launch"]
+    run["clocks"] = [_clock(0.2, 30.2, 20), _clock(1.7, 31.7, 50)]
+    assert frame_stats.frame_stats([], "m.fs2", seconds=1.5, binary="/bin/true")["warnings"] == []
 
 
 @pytest.mark.symlinks
@@ -118,7 +131,8 @@ def test_no_mission_time_fails_loudly(run):
 def test_window_past_the_recorded_frames_fails_loudly(run):
     # The profile holds 80 frames; a window claimed to end at frame 120 cannot be cut from it.
     run["clocks"] = [_clock(7.5, 37.5, 90), _clock(9.0, 39.0, 120)]
+    run["launch"] = {"warnings": ["software"]}
     with pytest.raises(HarnessError) as e:
         frame_stats.frame_stats([], "m.fs2", seconds=1.5, binary="/bin/true")
     assert e.value.code == EXIT_ENGINE and "window" in e.value.message
-    assert e.value.details.get("id")
+    assert e.value.details.get("id") and e.value.details["launch_warnings"] == ["software"]

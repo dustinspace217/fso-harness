@@ -171,7 +171,7 @@ def test_a_build_whose_strings_are_hidden_is_reported_as_unscanned():
 def test_a_requested_seed_that_is_not_passed_is_named_in_the_warnings():
     # the reply would otherwise only show seed null, like a launch that asked for none
     req = LaunchRequest(binary="x", seed=7)
-    assert "--seed 7 was not passed" in launcher._dropped_seed(req, {"seed": None})
+    assert "seed 7 was not passed" in launcher._dropped_seed(req, {"seed": None})
     assert launcher._dropped_seed(req, {"seed": 7}) is None                  # it was passed
     assert launcher._dropped_seed(LaunchRequest(binary="x"), {"seed": None}) is None    # none asked
     assert launcher._dropped_seed(LaunchRequest(binary="x", seed=0), {"seed": None}) is None

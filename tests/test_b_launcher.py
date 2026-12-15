@@ -334,8 +334,8 @@ def test_launch_reports_refresh_bridge_errors_and_unknown_renderer(tmp_runtime, 
 
 def test_a_launch_made_for_another_verb_neither_asks_github_nor_uses_up_the_notice(
         tmp_runtime, fs2, scopes, monkeypatch):
-    # validate, compare, replay and the rest call launcher.launch and show nobody its warnings:
-    # with the check switched ON and a newer release waiting, launch() itself must not ask
+    # validate, compare, replay and the rest call launcher.launch for their own purposes: with the
+    # check switched ON and a newer release waiting, launch() itself must not ask
     hb = {"state": "GS_STATE_MAIN_MENU", "errors": 0, "last_error": None, "switches": {}}
     monkeypatch.setattr(channel.Channel, "wait_ready", lambda self, timeout, alive: hb)
     monkeypatch.setattr(launcher.procs, "loaded_libraries", lambda pid: "")
@@ -359,7 +359,7 @@ def test_launch_names_a_requested_seed_it_did_not_pass(tmp_runtime, fs2, scopes,
         "flags": flags, "hooks": ["On Mission About To End"], "scanned": True})
     r = launcher.launch(LaunchRequest(binary="/bin/true", seed=7))
     assert session.load(r["id"]).switches["seed"] is None
-    assert any(w.startswith("--seed 7 was not passed") for w in r["warnings"])
+    assert any(w.startswith("seed 7 was not passed") for w in r["warnings"])
 
 
 def test_qtfred_readiness_timeout_is_a_timeout(tmp_runtime, monkeypatch):

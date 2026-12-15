@@ -1,8 +1,10 @@
 """Group D fix-wave tests for compare's verdict (QA SF-12, TA-9)."""
+import subprocess
+
 import pytest
 
-from fsoctl import compare, features, scenario, session
-from fsoctl.errors import EXIT_LAUNCH, HarnessError
+from fsoctl import compare, features, scenario, session, xinput
+from fsoctl.errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_TIMEOUT, HarnessError
 
 
 def _state(goals=("G",), events=("E",), truncated=False):
@@ -241,32 +243,112 @@ def test_compare_runs_default_to_xvfb(monkeypatch):
     monkeypatch.setattr(compare.platform, "NAME", "linux")       # the pin is Linux-only
     monkeypatch.setattr(compare.launcher, "launch",
                         lambda req: seen.append(req.display) or {"id": "s1", "renderer": "opengl",
-                                                                 "display_server": "xvfb"})
+                                                                 "display_server": "xvfb",
+                                                                 "warnings": ["w"]})
     monkeypatch.setattr(compare.scenario, "run", lambda sid, steps: {"t": "snap"})
     monkeypatch.setattr(compare.launcher, "stop", lambda sid: None)
     assert compare._run_once("/a", {}, [], "opengl") == {
         "id": "s1", "renderer": "opengl", "display_server": "xvfb", "repeatability": None,
-        "snapshots": {"t": "snap"}}
+        "warnings": ["w"], "snapshots": {"t": "snap"}}
     compare._run_once("/a", {"display": "auto"}, [], "opengl")
     monkeypatch.setattr(compare.platform, "NAME", "windows")     # QA XFA-1/XFK-1
     compare._run_once("/a", {}, [], "opengl")
     assert seen == ["xvfb", "auto", "auto"]
 
 
+def test_a_failed_run_still_says_what_its_launch_warned_about(monkeypatch):
+    # issue #31: the warnings went down with the reply, though they help most then.
+    def fails(sid, steps):
+        raise HarnessError(EXIT_TIMEOUT, "goal not met", "wait longer", {"last": 3})
+    stopped, told = [], iter([["seed 7 was not passed"], []])
+    monkeypatch.setattr(compare.launcher, "launch", lambda req: {"id": "s1", "renderer": "opengl",
+                                                                 "warnings": next(told)})
+    monkeypatch.setattr(compare.scenario, "run", fails)
+    monkeypatch.setattr(compare.launcher, "stop", stopped.append)
+    for want in ({"launch_warnings": ["seed 7 was not passed"]}, {}):
+        with pytest.raises(HarnessError, match="goal not met") as e:
+            compare._run_once("/a", {}, [], "opengl")
+        assert e.value.details == {"last": 3, "id": "s1", **want}
+    assert stopped == ["s1", "s1"]
+
+
+def test_a_failed_comparison_names_the_run_and_keeps_the_other_ones_warnings(fake_runs,
+                                                                             monkeypatch):
+    # QA FW-1: when the second run failed, what the first one's launch had said was lost.
+    through = compare._run_once
+
+    def once(binary, launch, steps, renderer):
+        if renderer == "vulkan" or binary == "/b":
+            raise HarnessError(EXIT_TIMEOUT, "goal not met",
+                               details={"id": "s2", "launch_warnings": ["software"]})
+        return {**_run("s1", t=_state()), "warnings": ["seed 7 was not passed"]}
+    monkeypatch.setattr(compare, "_run_once", once)
+    with pytest.raises(HarnessError) as e:
+        compare.compare("/a", "/b", {}, [{"snapshot": "t"}])
+    assert e.value.details == {"id": "s2", "run": "b", "launch_warnings": [
+        "a: seed 7 was not passed", "b: software"]}
+    with pytest.raises(HarnessError) as e:
+        compare.renderer_compare("/a", {}, [{"snapshot": "t"}])
+    assert e.value.details["run"] == "vulkan"
+    assert e.value.details["launch_warnings"][0] == "opengl: seed 7 was not passed"
+    with pytest.raises(HarnessError) as e:
+        compare.compare("/b", "/a", {}, [{"snapshot": "t"}])
+    assert e.value.details == {"id": "s2", "run": "a", "launch_warnings": ["a: software"]}
+
+    def broken(*a):
+        raise HarnessError(EXIT_LAUNCH, "magick compare failed")
+    monkeypatch.setattr(compare, "diff_images", broken)
+    for warned, want in ((["w"], {"launch_warnings": ["a: w", "b: w"]}), ([], {})):
+        fake_runs({"t": _state()}, {"t": _state()})                           # both runs through
+        monkeypatch.setattr(compare, "_run_once",
+                            lambda *a, warned=warned: {**through(*a), "warnings": warned})
+        with pytest.raises(HarnessError, match="magick compare failed") as e:
+            _compare()
+        assert e.value.details == want
+
+
+def test_a_stop_that_fails_names_the_session_and_its_warnings(monkeypatch):
+    def stuck(sid):
+        raise HarnessError(EXIT_TIMEOUT, "still running")
+    monkeypatch.setattr(compare.launcher, "launch", lambda req: {"id": "s1", "renderer": "opengl",
+                                                                 "warnings": ["w"]})
+    monkeypatch.setattr(compare.scenario, "run", lambda sid, steps: {})
+    monkeypatch.setattr(compare.launcher, "stop", stuck)
+    with pytest.raises(HarnessError, match="still running") as e:
+        compare._run_once("/a", {}, [], "opengl")
+    assert e.value.details == {"id": "s1", "launch_warnings": ["w"]}
+
+
+def test_a_helper_program_that_hangs_is_a_harness_error(tmp_runtime, monkeypatch):
+    # QA FX-1: a bare TimeoutExpired went past every place that adds the session and its warnings.
+    def hangs(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, 5)
+    monkeypatch.setattr(subprocess, "run", hangs)
+    monkeypatch.setattr(compare, "_magick", lambda: "magick")
+    with pytest.raises(HarnessError, match="magick compare gave no answer in") as e:
+        compare.diff_images("a.png", "b.png", "d.png")
+    assert e.value.code == EXIT_ENGINE and "a.png and b.png" in e.value.hint
+    sess = session.new_session(kind="game", binary="/b", fs2path="/tmp", mods=[], mission=None,
+                               renderer="opengl", width=1, height=1, switches={},
+                               allow_eval=False, extra_args=[])
+    with pytest.raises(HarnessError, match="xdotool gave no answer in") as e:
+        xinput._x(sess, "xdotool", "key", "a")
+    assert e.value.code == EXIT_ENGINE
+
+
 def test_renderer_compare_reports_different_displays(fake_runs):
     # QA XFA-6: renderer_compare never read the displays.
     fake_runs({"t": _state()}, {"t": _state()})
     r = compare.renderer_compare("/a", {}, [{"snapshot": "t"}])
-    assert r["displays"] == [None, None] and "warnings" not in r
-
+    assert r["displays"] == [None, None] and r["warnings"] == []
 
 
 def test_renderer_compare_warns_when_the_displays_differ(tmp_runtime, monkeypatch):
     sb = session.new_session(kind="game", binary="/bin/true", fs2path="/tmp", mods=[],
                              mission=None, renderer="vulkan", width=1, height=1, switches={},
                              allow_eval=False, extra_args=[])
-    runs = [{**_run("sa000000", t=_state()), "display_server": "xvfb"},
-            {**_run(sb.id, t=_state()), "display_server": "weston"}]
+    runs = [{**_run("sa000000", t=_state()), "display_server": "xvfb", "warnings": ["w"]},
+            {**_run(sb.id, t=_state()), "display_server": "weston", "warnings": ["no seed"]}]
     calls = []
     monkeypatch.setattr(compare, "_run_once", lambda *a: calls.append(a) or runs.pop(0))
     monkeypatch.setattr(compare.programs, "find", lambda name: f"/usr/bin/{name}")
@@ -275,7 +357,7 @@ def test_renderer_compare_warns_when_the_displays_differ(tmp_runtime, monkeypatc
     steps = [{"snapshot": "t"}]
     r = compare.renderer_compare("/a", {"mods": "M"}, steps)
     assert r["warnings"] == ["the runs used different displays (opengl: xvfb, vulkan: weston); "
-                             "give both the same --display"]
+                             "give both the same --display", "opengl: w", "vulkan: no seed"]
     # Both runs share one seed (compare.shared_seed), so the seed is not the difference.
     seed = calls[0][1]["seed"]
     assert calls == [("/a", {"mods": "M", "seed": seed}, steps, "opengl"),
@@ -295,6 +377,16 @@ def test_compare_gives_both_builds_one_seed_and_reports_the_trace(fake_runs, mon
     assert isinstance(a.get("seed"), int) and a["seed"] >= 1 and a["seed"] == b["seed"]
     assert r["trace"] == {"diverged": False} and traced == [("sa000000", traced[0][1])]
     assert traced[0][1] not in (None, "sa000000")             # the second run's id, not dropped
+
+
+def test_compare_passes_on_what_each_launch_warned_about(fake_runs, monkeypatch):
+    # issue #31: a seed that one build did not take showed only as repeatability "unseeded".
+    fake_runs({"t": _state()}, {"t": _state()})
+    assert _compare()["warnings"] == []
+    once, told = compare._run_once, iter((["seed 7 was not passed", "two"], ["three"]))
+    monkeypatch.setattr(compare, "_run_once", lambda *a: {**once(*a), "warnings": next(told)})
+    fake_runs({"t": _state()}, {"t": _state()})
+    assert _compare()["warnings"] == ["a: seed 7 was not passed", "a: two", "b: three"]
 
 
 def test_compare_reports_both_runs_repeatability_and_warns_when_they_differ(fake_runs):

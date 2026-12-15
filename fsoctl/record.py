@@ -388,7 +388,7 @@ def _runnable(entries: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
     return keep, skipped, uncertain
 
 
-def _abort(new: str, err: BaseException) -> BaseException:
+def _abort(launched: dict, err: BaseException) -> BaseException:
     """Stop the replay's own session after a failure; return the exception to raise, naming it.
 
     WHY (QA SL-9, TA-8): without this the launched engine kept running, holding a session slot
@@ -398,7 +398,7 @@ def _abort(new: str, err: BaseException) -> BaseException:
     process still exits the way the signal asked.
     """
     from . import launcher  # noqa: PLC0415 - launcher imports channel imports record
-    stop_note = ""
+    new, stop_note = launched["id"], ""
     try:
         launcher.stop(new)
     except HarnessError as e:
@@ -406,12 +406,11 @@ def _abort(new: str, err: BaseException) -> BaseException:
     if not isinstance(err, Exception):
         return err
     if isinstance(err, HarnessError):
-        err.details = {**err.details, "id": new}
         err.hint = (err.hint or "") + stop_note
-        return err
+        return err.with_launch(launched)
     return HarnessError(EXIT_USAGE, f"replay stopped: {type(err).__name__}: {err}",
-                        "the journal entry may be malformed; see `fsoctl journal`" + stop_note,
-                        details={"id": new})
+                        "the journal entry may be malformed; see `fsoctl journal`" + stop_note
+                        ).with_launch(launched)
 
 
 def check_align(align: str) -> str:
@@ -428,9 +427,10 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,
     align (ALIGNS): "time" or "frame" hold each entry that carries a gameplay stamp until the
     recorded mission time or frame (the bridge holds it; the wall-clock wait is skipped for it);
     entries without one, and every entry under "wall", wait for their wall-clock offset.
-    Returns {"id", "replayed", "held", "align", "skipped", "uncertain", "note"} (see _runnable).
-    On any failure after the launch the new session is stopped and the error carries its id in
-    details.
+    Returns {"id", "replayed", "held", "align", "skipped", "uncertain", "note"} (see _runnable),
+    with "repeatability", "released_late" and the new launch's own "warnings".
+    On any failure after the launch the new session is stopped and the error carries its id, and
+    the launch's warnings as "launch_warnings", in details.
     """
     from . import launcher  # noqa: PLC0415 - launcher imports channel imports record
     check_align(align)
@@ -451,13 +451,14 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,
             _wait_state(sess, entry.get("state"))
             _issue_held(new, entry, held)
     except BaseException as e:   # every failure AND cancellation stops the session (R3); re-raised
-        err = _abort(new, e)
+        err = _abort(launched, e)
         if err is e:
             raise
         raise err from e
     return {"id": new, "replayed": len(entries), "held": held_n, "align": align,
             "skipped": skipped, "uncertain": uncertain,
             "repeatability": launched.get("repeatability"),
+            "warnings": launched.get("warnings") or [],
             "released_late": _released_late(new) if held_n else [], "note": REPLAY_NOTE}
 
 

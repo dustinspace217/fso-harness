@@ -923,7 +923,8 @@ def _check_sandbox(req: LaunchRequest) -> None:
         # The watchdog would end the session at its first check (QA CR3-1); say why up front.
         raise HarnessError(EXIT_REFUSED, f"the sandbox disk has {free} bytes free, under the "
                            f"{floor}-byte floor", "free disk space, or point "
-                           "FSO_HARNESS_SANDBOX_ROOT at a disk with room")
+                           "FSO_HARNESS_SANDBOX_ROOT at a folder of its own on a disk with "
+                           "room; for the MCP server, run mcp/register.sh again with it set")
     # The build's folder and FS2PATH are shown whole: neither may hold the user's home or sockets.
     sandbox.check_bound_folders(req.binary, str(paths.fs2path()))
     # Every mod must be one the engine will find in there, and none may be a link to a place the
@@ -1598,13 +1599,12 @@ def _run_by_its_script(sess: session.Session) -> list[str]:
 def _dropped_seed(req: LaunchRequest, switches: dict) -> str | None:
     """Return a warning when the request carries a seed and the launch did not pass it (the
     build's scan found no -seed flag, see _repeat_switches), else None. Without it the reply only
-    shows seed null, which reads like a launch that asked for none. Only a direct launch shows
-    its warnings; compare and replay report repeatability instead."""
+    shows seed null, which reads like a launch that asked for none."""
     # resolve_seed is the one place that says which launches take a seed at all (not qtFRED, not
     # a netgame, not --seed 0), so the exemptions cannot drift apart. It is only reached with a
     # seed in the request, where it draws nothing at random.
     if req.seed and resolve_seed(req) == req.seed and not switches.get("seed"):
-        return (f"--seed {req.seed} was not passed: no -seed flag was found in this build, so "
+        return (f"seed {req.seed} was not passed: no -seed flag was found in this build, so "
                 "this run is unseeded")
     return None
 
@@ -2419,8 +2419,8 @@ def _cli_launch(args: argparse.Namespace) -> dict:
     # The update notice is asked for HERE, before a session exists, and only for `fsoctl launch`:
     # the check can wait on the network, and a cancel during that wait must have nothing to leak
     # (inside launch() it would come after the engine is up, outside launch's own cleanup); and
-    # the verbs that launch for their own purposes (validate, compare, replay ...) show nobody
-    # their warnings, so they must neither ask GitHub nor use up the day's one notice.
+    # the verbs that launch for their own purposes (validate, compare, replay ...) must neither ask
+    # GitHub nor use up the day's one notice, which belongs to a launch someone asked for.
     notice = update.launch_notice(VERSION)
     reply = launch(req)
     if notice and update.mark_shown():      # file work only; unrecorded = not shown, never repeated

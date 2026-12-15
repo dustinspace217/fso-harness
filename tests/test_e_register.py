@@ -9,6 +9,7 @@ every tool would fail unless registration captured them with `-e` (review findin
 `claude` is replaced on PATH by a script that records its arguments, so nothing is registered.
 """
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -34,8 +35,7 @@ def fake_claude(tmp_path):
 
 def _run(path_dir: Path, env_extra: dict) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items()
-           if k not in ("FS2PATH", "FSO_BIN", "FSO_BIN_DEBUG", "QTFRED_BIN",
-                        "FSO_HARNESS_NO_UPDATE_CHECK", "FSO_HARNESS_MOD_FOLDERS")}
+           if k not in ("FS2PATH", "FSO_BIN", *OPTIONAL)}
     env["PATH"] = f"{path_dir}:{env['PATH']}"
     env.update(env_extra)
     return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True,
@@ -65,6 +65,33 @@ def test_register_carries_the_update_checks_off_switch(fake_claude):
     assert _run(path_dir, need).returncode == 0
     stored = log.read_text().splitlines()
     assert not any(a.startswith("FSO_HARNESS_NO_UPDATE_CHECK") for a in stored)
+
+
+OPTIONAL = ("FSO_BIN_DEBUG", "QTFRED_BIN", "FSO_HARNESS_MAX_SESSIONS", "FSO_HARNESS_RUNTIME",
+            "FSO_HARNESS_NO_UPDATE_CHECK", "FSO_HARNESS_MAX_MATCHES", "FSO_HARNESS_SANDBOX_ROOT",
+            "FSO_HARNESS_MOD_FOLDERS", "VK_ICD_FILENAMES")
+
+
+@pytest.mark.parametrize("name", OPTIONAL)
+def test_register_stores_each_optional_variable_when_it_is_set(fake_claude, name):
+    # issue #31: messages tell the user to set some of these, and the server never saw them.
+    log, path_dir = fake_claude
+    need = {"FS2PATH": "/games/FS2", "FSO_BIN": "/opt/fso/fs2_open"}
+    r = _run(path_dir, {**need, name: "/big disk/x"})
+    assert r.returncode == 0, r.stderr
+    stored = [a for a in log.read_text().splitlines() if "=" in a]
+    assert stored == ["FS2PATH=/games/FS2", "FSO_BIN=/opt/fso/fs2_open", f"{name}=/big disk/x"]
+    assert f"{name}=/big disk/x" in r.stdout
+
+
+def test_both_register_scripts_store_what_the_other_does():
+    ps1 = (REPO / "mcp" / "register.ps1").read_text(encoding="utf-8")
+    listed = re.search(r"foreach \(\$name in (.*?)\) \{", ps1, re.S)
+    assert listed
+    only_linux = {"FSO_HARNESS_MAX_MATCHES", "FSO_HARNESS_SANDBOX_ROOT", "FSO_HARNESS_MOD_FOLDERS",
+                  "VK_ICD_FILENAMES"}
+    assert set(re.findall(r"'(\w+)'", listed.group(1))) == \
+        {"FS2PATH", "FSO_BIN", *OPTIONAL} - only_linux
 
 
 def test_register_carries_the_listed_mod_folders(fake_claude):
