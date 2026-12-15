@@ -274,7 +274,7 @@ function M.install()
 	local known_hooks = {}
 	for _, n in ipairs({ "On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
 	                     "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
-	                     "On Mission About To End", "On Load Complete" }) do
+	                     "On Mission About To End", "On Load Complete", "On State End" }) do
 		known_hooks[n] = true
 	end
 	-- The real `engine` library is userdata, not a table (probed on a 26.3 build): a bridge check
