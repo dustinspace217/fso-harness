@@ -1126,8 +1126,8 @@ local function ship_local(ship, w, unit)
 	return { right = r2(x / n), up = r2(y / n), forward = r2(z / n) }
 end
 
--- Run epoch: goes up each time a new run of a mission starts (another mission file, or the same
--- one restarted, which makes its clock jump back). Contacts and telemetry rows remember the epoch
+-- Run epoch: goes up each time a new run of a mission starts (the old one ended, or its clock
+-- jumped back: a restart). Contacts and telemetry rows remember the epoch
 -- they were recorded in, so after a restart `state` never shows the previous run's contact and
 -- telemetry never mixes two timelines (QA SLA-3, SF-4). One detector serves both, so they cannot
 -- disagree (QA Phase B). Called from the collision hook, every gameplay frame and each telemetry
@@ -1143,10 +1143,19 @@ function H.run_frames() return H.gameplay_frames - H.run_start_frames end
 -- there: a restart made before the old run's clock passed the new run's first reading would
 -- otherwise go unnoticed (QA SL-10), and the first gameplay frame after the end is always the new
 -- run's, while a hook firing in between is not, so letting it count would bump the epoch twice.
+-- WHY a new mission file name alone does not count where the build has the end hook (issue #32,
+-- item 7): a campaign names the next mission while the old one still runs (a red-alert handoff,
+-- "skip this mission", the death popup's "previous mission"; read from the engine's source), and
+-- the old mission's last frames, deaths and goals were then filed under a run that had not begun.
+-- Every level close fires the hook, and a new mission's clock starts again from zero, so a run is
+-- missed only by a load with neither, which no path in the source was found to take. A build
+-- without the hook keeps the name as its signal.
 function H.track_run(on_frame)
 	local m, t = mn.getMissionFilename(), mn.getMissionTime()
 	local R = H.run_mark
-	if m ~= R.mission or t < R.t - 0.001 or (R.ended and on_frame) then
+	local renamed = m ~= R.mission
+		and (R.mission == nil or H.hooks_status["On Mission About To End"] ~= "installed")
+	if renamed or t < R.t - 0.001 or (R.ended and on_frame) then
 		if R.mission ~= nil then H.run_epoch = H.run_epoch + 1 end
 		H.run_start_frames = H.gameplay_frames   -- frames are counted per run for holds (WP-6)
 		-- whoever notices the new run first (a hook on its first simulated frame, or the frame)
@@ -2089,11 +2098,10 @@ end
 -- What it cannot tell apart: a campaign's red-alert handoff fails what is open, and its "skip
 -- this mission" marks everything complete, BEFORE the mission is stopped (redalert.cpp,
 -- missioncampaign.cpp; read, not run). A look taken on such an end logs that closeout as
--- changes. (In single player both usually name the next mission first, which H.track_run
--- takes for a new run, so no look is taken; a skip that offers a loop, or an end with no next
--- mission, names none, and the look runs.) Its records carry final_look = true for
--- that reason and because their time is the look's: they follow the run's mission_end record
--- and carry the mission's last clock reading.
+-- changes, and that is wanted (owner, 2026-12-14, issue #32 item 10: "log"). Its records carry
+-- final_look = true for that reason and because their time is the look's: they follow the
+-- run's mission_end record and carry the mission's last clock reading. (Before item 7 was
+-- fixed, a handoff that named the next mission first counted as a new run and got no look.)
 function H.final_look()
 	local P = H.poll_mark
 	if P.final or P.epoch ~= H.run_epoch then return end

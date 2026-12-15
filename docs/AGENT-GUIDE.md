@@ -128,10 +128,9 @@ mission; anything after the player's death, when the looks stop, read from the e
 and not run) is logged right after the `mission_end` record, marked `final_look: true`, with the
 mission's last clock reading and not the time of the change. In a campaign, a red-alert handoff
 fails what is still open and "skip this mission" completes everything before the mission is
-closed: a final look taken then logs that closeout too, under the same mark (read from the
-engine's source, not run; in single player those two ends usually get no final look, because the
-campaign names the next mission first; a skip that offers a loop, or one with no next mission,
-does). An `advance` the end stopped says `mission_end` and shows such a record as its
+closed: the final look logs that closeout too, under the same mark (read from the engine's
+source, not run). A new run begins when a mission ends or its clock goes back, not when the
+campaign names the next mission while the old one still runs. An `advance` the end stopped says `mission_end` and shows such a record as its
 `interrupt` when it was waiting for one. The final look needs the build's On State End and On
 Mission About To End hooks (`bridge_info`) and a mission the engine closed: a session stopped
 while paused (or from a screen over the paused mission), or a mission left from the pause screen

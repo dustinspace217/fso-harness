@@ -2103,19 +2103,36 @@ test("a_final_look_is_taken_after_pause_popup_and_death_frames_in_the_mission", 
 	eq(changes(H), "END E2:pending>true:final", "the look still runs at the end")
 end)
 
-test("an_end_that_names_the_next_mission_first_gets_no_final_look", function(W)
-	-- A campaign red alert or skip names the next mission before the level is closed: the
-	-- About To End hook then sees a new run, and the closeout is not looked at.
+test("an_end_that_names_the_next_mission_first_is_still_the_same_run", function(W)
+	-- Issue #32 items 7 and 10: a campaign red alert or skip names the next mission before the
+	-- level is closed. That is no new run (its frames and deaths stay in the old one), and the
+	-- closeout is logged by the final look, marked as such (owner: "log").
 	local on = {}
 	long_mission(W, 3, on)
 	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
 	W.mission_time = 11; frames(H, 1)
+	W.mission_file = "sm1-02"                  -- named while the old mission still runs
+	W.mission_time = 12; frames(H, 1)
+	eq(H.run_epoch, 0, "a name alone is no new run")
+	eq(#H.read_events(0, 100, { "mission" }).events, 1, "and gets no mission record")
 	on.E1, on.E2, on.E3 = true, true, true     -- the closeout
-	W.mission_file = "sm1-02"
 	end_the_mission(W)
-	eq(#H.read_events(0, 1000, { "event", "goal" }).events, 0, "nothing logged as a change")
-	eq(changes(H), "END", "the end itself is logged")
+	local e = H.read_events(0, 1000, { "event" }).events
+	eq(#e, 3, "the closeout is logged")
+	eq(e[1].final_look, true, "marked as the final look's")
 	eq(H.errors, 0, "and nothing raised on the way")
+	W.in_mission = true; W.mission_time = 0.05; frames(H, 1)   -- the next mission's first frame
+	eq(H.run_epoch, 1, "is the new run")
+end)
+
+test("without_the_end_hook_a_new_mission_name_is_a_new_run", function(W)
+	-- A build without On Mission About To End: the name is all there is (issue #32 item 7).
+	local H = boot(W, { hooks = {} })
+	W.mission_time = 11; frames(H, 1)
+	W.mission_file = "sm1-02"; W.mission_time = 12; frames(H, 1)
+	eq(H.run_epoch, 1, "counted")
+	W.mission_time = 13; frames(H, 1)
+	eq(H.run_epoch, 1, "once")
 end)
 
 test("a_second_level_close_after_a_final_look_compares_nothing", function(W)
