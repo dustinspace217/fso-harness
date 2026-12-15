@@ -279,11 +279,10 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
     home folder and the like (~/.ssh still passes), and "looks like a mod" (so does any folder
     holding a `data` folder).
     A name that breaks either rule is refused (EXIT_LAUNCH), not skipped: skipped, the engine
-    would run without the mod and say nothing (cross-family XFA-1). (A link that leads nowhere
-    is still skipped.) The launch calls this before
-    any scope starts (launcher._check_sandbox), the runner again when it builds the bwrap
-    command. A link below
-    the top folder that stays inside FS2PATH is allowed: FS2PATH is bound whole, so it reaches
+    would run without the mod and say nothing (cross-family XFA-1). A mod that is
+    not there at all is check_mods_visible's business. The launch calls this before any scope starts
+    (launcher._check_sandbox), the runner again when it builds the bwrap command. A link below the
+    top folder that stays inside FS2PATH is allowed: FS2PATH is bound whole, so it reaches
     nothing new (QA FR-2). Hints never suggest another network (QA CR-2), nor say how to list
     the folder: their reader is usually an agent, which cannot know who made the link (SA-1).
     """
@@ -316,8 +315,9 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
             folders = mod_folders()
             if not any(target.is_relative_to(folder) for folder in folders):
                 gone = [str(f) for f in folders if not os.path.isdir(f)]
-                raise HarnessError(EXIT_LAUNCH, f"mod {name!r} leads through a link to {target}, "
-                                   f"outside FS2PATH and the folders listed in {MOD_FOLDERS_VAR}"
+                raise HarnessError(EXIT_LAUNCH, f"mod {name!r} leads through a link to "
+                                   f"{_shown(str(target))}, outside FS2PATH and the folders "
+                                   f"listed in {MOD_FOLDERS_VAR}"
                                    + (f" (listed, but not there: {', '.join(gone)})" if gone
                                       else ""), _LINK_HINT)
             out.add(str(target))
@@ -334,6 +334,125 @@ def check_bound_folders(binary: str, fs2path: str) -> None:
     _check_may_show(Path(fs2path).resolve(), "FS2PATH")
 
 
+def _fold(name: str) -> bytes:
+    """Return a file name for comparing without regard to case the way the engine does: A to Z only
+    (its stricmp is strcasecmp in the C locale)."""
+    return os.fsencode(name).lower()           # bytes.lower() changes ASCII letters only
+
+
+def _as_the_engine_finds_it(fs2path: str, name: str) -> str:
+    """Return mod `name` spelled as its folder is, the way the engine looks for it: exactly, then
+    folder by folder without regard to upper and lower case (cmdline.cpp, handle_unix_modlist); what
+    is not found stays as it was given. Refuses (EXIT_LAUNCH) a name that fits several folders: the
+    engine takes the first one the disk lists, which cannot be told from here."""
+    if os.path.isdir(os.path.join(fs2path, name)):
+        return name
+    at, parts = fs2path, name.split("/")
+    for n, part in enumerate(parts):
+        try:
+            found = sorted(d for d in os.listdir(at) if _fold(d) == _fold(part)
+                           and os.path.isdir(os.path.join(at, d)))
+        except OSError:
+            found = []
+        if len(found) > 1:
+            raise HarnessError(EXIT_LAUNCH, f"mod {name!r} fits several folders that differ in "
+                               f"upper and lower case only: {', '.join(_shown(d) for d in found)}",
+                               "write the name exactly as its folder is")
+        if not found:
+            break
+        parts[n], at = found[0], os.path.join(at, found[0])
+    return "/".join(parts)
+
+
+def _game_binds(binary: str, fs2path: str, mods: list[str]) -> list[str]:
+    """Return the mount arguments for what the engine reads: its own folder, the game folder and the
+    mods linked in from outside it, read-only at their host paths."""
+    named = [_as_the_engine_finds_it(fs2path, m) for m in ",".join(mods).split(",") if m]
+    folders = [str(Path(binary).parent), fs2path, *mod_targets(fs2path, named)]
+    return [arg for folder in folders for arg in ("--ro-bind", folder, folder)]
+
+
+# Prints each of its arguments that is not there, NUL after each (a name may hold a newline).
+_MISSING = 'for p; do [ -e "$p" ] || printf "%s\\0" "$p"; done'
+
+
+def _not_inside(binary: str, fs2path: str, mods: list[str], wanted: list[str]) -> set[str]:
+    """Return the paths of `wanted` that do not exist behind the mounts the engine gets. Raises
+    EXIT_LAUNCH when no sandbox can be made. Runs the system's own shell in it, nothing of the
+    build's or a mod's."""
+    argv = [BWRAP, *_FLAGS, *_SYSTEM, *_game_binds(binary, fs2path, mods), "--",
+            "/usr/bin/sh", "-c", _MISSING, "sh", *wanted]
+    try:
+        r = subprocess.run(argv, capture_output=True, timeout=START_TIMEOUT, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise HarnessError(EXIT_LAUNCH, f"cannot make a sandbox: {e}",
+                           "run `bwrap --ro-bind / / true` to see what is wrong") from None
+    if r.returncode != 0:
+        why = r.stderr.decode(errors="replace").strip()[-300:]
+        raise HarnessError(EXIT_LAUNCH, f"cannot make a sandbox: {why}",
+                           "check that unprivileged user namespaces are allowed")
+    return set(os.fsdecode(r.stdout).split("\0")) - {""}
+
+
+def _shown(path: str) -> str:
+    """Return a path for a message: quoted, control characters escaped, cut. A link's target is text
+    that came with a mod archive, and the reader is usually an agent (QA WP-3)."""
+    return repr(path if len(path) <= 200 else path[:200] + "...")
+
+
+def check_mods_visible(binary: str, fs2path: str, mods: list[str]) -> None:
+    """Refuse (EXIT_LAUNCH) a named mod the engine would not find inside the sandbox, or whose own
+    links (its `data`, a .vp file) lead nowhere there: it would run without them and say nothing
+    (issue #48). Raises mod_targets' refusals too.
+
+    WHY ask bwrap and not work it out: inside, only the mounted folders exist, so a link anywhere
+    on the way that goes by another name for one of them (/alias/Mod, /alias -> /library) leads
+    nowhere, though the host follows it. A walk over the links in Python was tried first and missed
+    two layouts that its reviewers found; behind the engine's own mounts the kernel answers.
+    Looked at: the mod folder, and its own `data` and .vp files where they are links, which is what
+    the engine reads a mod from. Not links deeper in it.
+    """
+    wanted: dict[str, str] = {}                # path -> the mod it belongs to
+    folders = set()                            # the paths in it that are the mods' own folders
+    for given in [m for m in ",".join(mods).split(",") if m]:
+        path = os.path.join(fs2path, _as_the_engine_finds_it(fs2path, given))
+        if not os.path.isdir(path):
+            to = os.path.realpath(path)
+            led = os.path.lexists(path) and to != os.path.abspath(path)
+            raise HarnessError(EXIT_LAUNCH, f"mod {given!r} is not a folder in FS2PATH"
+                               + (f" (it leads to {_shown(to)}, which is not there)" if led
+                                  else ""),
+                               "its disk may not be mounted; ask the user before changing the link"
+                               if led else "check the name")
+        try:
+            links = [e for e in (os.path.join(path, d) for d in os.listdir(path)
+                                 if _fold(d) == b"data" or _fold(d).endswith(b".vp"))
+                     if os.path.islink(e) and os.path.exists(e)]
+        except OSError as e:
+            raise HarnessError(EXIT_LAUNCH, f"mod {given!r} cannot be read: {e.strerror}",
+                               "check the folder's permissions") from None
+        wanted |= dict.fromkeys([path, *links], given)
+        folders.add(path)
+    if not wanted:
+        return
+    missing = _not_inside(binary, fs2path, mods, list(wanted))
+    lost = next((p for p in wanted if p in missing), None)     # a mod's folder before its links
+    if lost is None:
+        return
+    game, real = os.path.realpath(fs2path), os.path.realpath(lost)
+    in_game = Path(real).is_relative_to(game)
+    if in_game and game != os.path.abspath(fs2path):
+        hint = f"set FS2PATH to its real path, {_shown(game)}"
+    elif in_game or lost in folders:
+        hint = f"its real path is {_shown(real)}: ask the user to make the link name that"
+    else:
+        hint = (f"it is a link to {_shown(real)}, which the sandbox does not show: ask the user to "
+                "put the files in the mod's folder")
+    raise HarnessError(EXIT_LAUNCH, f"mod {wanted[lost]!r}: {_shown(lost)} is there, but not "
+                       "inside the sandbox: a link on the way to it goes by a name the sandbox "
+                       "does not have", hint)
+
+
 def _binds(sess: session.Session) -> list[str]:
     """Return the session-specific mount arguments: the size-capped tmpfs folders, the X socket,
     the binary's folder and the game data (read-only, at their host paths, so the engine's
@@ -345,11 +464,7 @@ def _binds(sess: session.Session) -> list[str]:
         out += ["--size", str(size), *perms, "--tmpfs", path]
     check_bound_folders(sess.binary, sess.fs2path)
     sock = x_socket(sess.display or "")
-    out += ["--ro-bind", sock, sock,
-            "--ro-bind", str(Path(sess.binary).parent), str(Path(sess.binary).parent),
-            "--ro-bind", sess.fs2path, sess.fs2path]
-    for target in mod_targets(sess.fs2path, sess.mods):
-        out += ["--ro-bind", target, target]
+    out += ["--ro-bind", sock, sock, *_game_binds(sess.binary, sess.fs2path, sess.mods)]
     if sess.cwd:
         # A shadow working folder (shadowdir.py) holds links into FS2PATH; read-only like it.
         out += ["--ro-bind", sess.cwd, sess.cwd]

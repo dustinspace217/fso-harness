@@ -300,6 +300,26 @@ def test_verb_without_cache_sends_and_says_skipped(evalsess, monkeypatch):
     assert reply["lua_check"] == "skipped: no api_docs cache for this build" and len(sent) == 1
 
 
+def test_verb_never_points_a_sandbox_session_at_api_docs(evalsess, monkeypatch):
+    # Issue #49: "no api_docs cache" read as advice to run api_docs, which starts the untrusted
+    # build outside the sandbox.
+    s, sent = evalsess
+    s.network = "sandbox"
+    monkeypatch.setattr(game, "_require_game", lambda sid: s)
+    monkeypatch.setattr(docs, "cached_reference", lambda binary, mods: None)
+    assert game.lua(s.id, "return 1")["lua_check"] == (
+        "skipped: no API reference for this build (api_docs would run it outside the sandbox)")
+    assert len(sent) == 1
+
+
+def test_a_reference_that_exists_is_used_in_a_sandbox_session_too(evalsess, with_cache,
+                                                                  monkeypatch):
+    s, _ = evalsess
+    s.network = "sandbox"
+    monkeypatch.setattr(game, "_require_game", lambda sid: s)
+    assert game.lua(s.id, "return mn.getMissionTime()")["lua_check"] == "passed"
+
+
 def test_verb_lookup_failure_sends_and_says_why(evalsess, monkeypatch):
     s, sent = evalsess
     monkeypatch.delenv("FS2PATH", raising=False)

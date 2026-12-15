@@ -140,6 +140,10 @@ def lua(sid: str, code: str) -> dict:
         ref = docs.cached_reference(sess.binary, sess.mods)
         found, unchecked = lua_check.check(code, ref / "scripting.json") if ref else ([], [])
         status = "passed" if ref else "skipped: no api_docs cache for this build"
+        if not ref and sess.network == "sandbox":
+            # Never point at api_docs here: it runs the build it is given outside the sandbox.
+            status = ("skipped: no API reference for this build (api_docs would run it outside the "
+                      "sandbox)")
     except Exception as e:   # deliberate fail-open (see above); the reply carries the reason
         found, unchecked, status = [], [], f"skipped: check error: {e}"
     if found:

@@ -200,6 +200,11 @@ hold only mods, or one mod's own folder, by their real names: an entry that is i
 that holds your home folder, `/tmp` or `/run/user`, is refused. Only
 the top folder of a name may be such a link; one further down that leads out of FS2PATH is always refused.
 
+A named mod that the engine would not find inside the sandbox is refused too, and so is one whose
+`data` folder or `.vp` files are links that lead nowhere there. Inside, only FS2PATH and each linked
+mod's real folder exist, so a link must get there by those names: let it name the mod's real folder.
+Links deeper in a mod (`data/tables`, say) are not checked.
+
 An engine build is not a mod. A Knossos library keeps builds in its `bin` folder (a package
 with executables and no `data` folder); point `FSO_BIN` (or `--binary`) at the build's
 executable instead, an engine fork such as Open FreeSpace included.
@@ -566,6 +571,13 @@ debugger for a sandboxed build (gdb would parse its binary and core on the host)
 reports the signal, exit code and log. Requires `bwrap`, `prlimit` and `keyctl` (Fedora: `dnf install bubblewrap util-linux keyutils`).
 
 What the sandbox does not cover:
+- Which verbs run a build inside it: `launch` with `--network sandbox`; `compare` with
+  `"network": "sandbox"` in its launch fields (`renderer_compare` too, but its Vulkan run is then
+  refused); `replay`, when the recorded session ran in it. `api_docs`, `validate`, `frame_stats`,
+  `model_info` and `fred_open` always run the build they are given as you, outside it, and `build`
+  runs the source tree's own build scripts as you. Use none of those on a build or a tree you do not
+  trust. (`lua` in a sandbox session is therefore sent unchecked, unless the build's API reference
+  exists already.)
 - The seccomp filter refuses only the calls named here: a kernel bug reachable from an unprivileged user namespace is out of scope.
 - Xvfb runs on the host, outside the sandbox; the engine talks to it over its X socket.
 - How much the engine can write: no single file past 256 MiB and at most 512 files open at once
