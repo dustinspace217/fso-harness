@@ -2137,7 +2137,21 @@ test("during_a_handoff_replies_and_contacts_keep_the_old_runs_name", function(W)
 	eq(s.mission, "sm1-01", "state names the run")
 	eq(s.player.collision.other, "Kappa", "a contact after the naming is shown")
 	eq(H.last_new_collision.mission, "sm1-01", "and filed under the run")
+	frames(H, H.HEARTBEAT_EVERY)               -- a heartbeat written after the naming (QA WP-1)
 	eq(heartbeat(W).mission, "sm1-01", "the heartbeat names the run")
+	eq(call(W, H, 2, "sitrep").result.mission, "sm1-01", "sitrep too")
+	eq(call(W, H, 3, "summary").result.mission, "sm1-01", "and summary")
+end)
+
+test("once_the_run_has_ended_replies_name_the_engines_mission", function(W)
+	-- QA WP-2: after About To End, with the mission flag still on, a frame of the next mission
+	-- can come before its first look; it must not carry the old run's name.
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 10; frames(H, 1)
+	W.mission_file = "sm1-02"
+	fire(W, "On Mission About To End", {})
+	-- read before any frame: the next frame counts the new run, after which both rules agree
+	eq(H.run_name(), "sm1-02", "the engine's name once the run has ended")
 end)
 
 test("a_mission_left_without_a_level_close_still_ends_its_run", function(W)
@@ -2145,8 +2159,9 @@ test("a_mission_left_without_a_level_close_still_ends_its_run", function(W)
 	-- never fires; and the next mission's first reading can be later than the old one's last.
 	local H = boot(W, { hooks = ALL_HOOKS })
 	W.mission_time = 1.0; frames(H, 1)
-	W.in_mission = false; frames(H, 1)          -- the debriefing
-	W.mission_file = "sm1-02"; W.in_mission = true; W.mission_time = 1.8
+	W.in_mission, W.state = false, "GS_STATE_DEBRIEF"; frames(H, 1)   -- the debriefing
+	W.mission_file = "sm1-02"; W.in_mission, W.state = true, "GS_STATE_GAME_PLAY"
+	W.mission_time = 1.8
 	frames(H, 1)
 	eq(H.run_epoch, 1, "the next mission is a new run")
 	eq(#H.read_events(0, 100, { "mission" }).events, 2, "with its own mission record")

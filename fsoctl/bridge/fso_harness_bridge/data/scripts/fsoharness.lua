@@ -1143,14 +1143,15 @@ H.run_start_frames = 0         -- H.gameplay_frames when the current run began
 -- and summary must not carry the next one's name; QA XA-3, XK-2, XK-3); outside, the engine's.
 function H.run_name()
 	local R = H.run_mark
-	return (mn.isInMission() and R.mission) or mn.getMissionFilename()
+	-- not once the run has ended: then the engine's name is the next mission's (QA WP-2)
+	return (mn.isInMission() and not R.ended and R.mission) or mn.getMissionFilename()
 end
 
 -- Gameplay frames since the current run began: what a frame-aligned replay waits for, so a
 -- restart's earlier runs (whose frame counts differ between sessions) do not shift it (QA WP-6).
 function H.run_frames() return H.gameplay_frames - H.run_start_frames end
--- `on_frame`: called from a gameplay frame. R.ended (set at On Mission About To End) counts only
--- there: a restart made before the old run's clock passed the new run's first reading would
+-- `on_frame`: called from a gameplay frame. R.ended (set at On Mission About To End, or by a
+-- frame outside a mission) counts on its own only there: a restart made before the old run's clock passed the new run's first reading would
 -- otherwise go unnoticed (QA SL-10), and the first gameplay frame after the end is always the new
 -- run's, while a hook firing in between is not, so letting it count would bump the epoch twice.
 -- WHY another name counts only once the old run has ended, where the build has the end hook
@@ -1285,7 +1286,7 @@ end
 -- mission seconds old, else nil. Used by `state`.
 function H.recent_collision()
 	local c = H.last_collision
-	if not c or c.epoch ~= H.run_epoch or c.mission ~= H.run_name() then return nil end
+	if not c or c.epoch ~= H.run_epoch then return nil end   -- an epoch is one run of one mission
 	-- mission_time is stored rounded to 0.01 s, so a contact from this very frame can read up to
 	-- 0.005 s in the future (cross-family XFA-6).
 	local age = mn.getMissionTime() - c.mission_time
