@@ -172,6 +172,7 @@ def kernel32():
     for fn, result, arguments in (
             (k.OpenProcess, HANDLE, [DWORD, BOOL, DWORD]),
             (k.CloseHandle, BOOL, [HANDLE]),
+            (k.GetConsoleMode, BOOL, [HANDLE, ctypes.POINTER(DWORD)]),
             (k.WaitForSingleObject, DWORD, [HANDLE, DWORD]),
             (k.GetExitCodeProcess, BOOL, [HANDLE, ctypes.POINTER(DWORD)]),
             (k.GetProcessTimes, BOOL, [HANDLE, times, times, times, times]),
