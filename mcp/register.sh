@@ -6,7 +6,8 @@
 # stdio MCP server with its own process environment (read from the 2.1.296 binary), not with
 # the shell you registered from. A session started from a desktop launcher or a service has no
 # FS2PATH or FSO_BIN, and every tool would then fail with "FS2PATH is not set". Re-run this
-# script after moving the game folder or the binaries; the old registration is replaced.
+# script after moving the game folder or the binaries; the old registration is replaced, so every
+# optional variable below has to be set again on each run.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -x "${HERE}/.venv/bin/python" ] || { echo "run ${HERE}/setup.sh first"; exit 1; }
@@ -23,6 +24,9 @@ envargs=(-e "FS2PATH=${FS2PATH}" -e "FSO_BIN=${FSO_BIN}")
 [ -n "${FSO_BIN_DEBUG:-}" ] && envargs+=(-e "FSO_BIN_DEBUG=${FSO_BIN_DEBUG}")
 [ -n "${QTFRED_BIN:-}" ] && envargs+=(-e "QTFRED_BIN=${QTFRED_BIN}")
 [ -n "${FSO_HARNESS_MAX_SESSIONS:-}" ] && envargs+=(-e "FSO_HARNESS_MAX_SESSIONS=${FSO_HARNESS_MAX_SESSIONS}")
+# The folders a sandbox session may follow a linked mod into (README, "Mod folders"). register.ps1
+# has no twin for it: Windows has no sandbox.
+[ -n "${FSO_HARNESS_MOD_FOLDERS:-}" ] && envargs+=(-e "FSO_HARNESS_MOD_FOLDERS=${FSO_HARNESS_MOD_FOLDERS}")
 # The update check's off switch: set in a shell only, it would not reach a server Claude Code starts.
 [ -n "${FSO_HARNESS_NO_UPDATE_CHECK:-}" ] && envargs+=(-e "FSO_HARNESS_NO_UPDATE_CHECK=${FSO_HARNESS_NO_UPDATE_CHECK}")
 
@@ -33,5 +37,6 @@ claude mcp remove --scope user fso-harness >/dev/null 2>&1 || true
 claude mcp add --scope user fso-harness "${envargs[@]}" -- "${HERE}/.venv/bin/python" "${HERE}/server.py"
 echo "registered with FS2PATH=${FS2PATH} FSO_BIN=${FSO_BIN}" \
 	"${FSO_BIN_DEBUG:+FSO_BIN_DEBUG=${FSO_BIN_DEBUG}} ${QTFRED_BIN:+QTFRED_BIN=${QTFRED_BIN}}" \
+	"${FSO_HARNESS_MOD_FOLDERS:+FSO_HARNESS_MOD_FOLDERS=${FSO_HARNESS_MOD_FOLDERS}}" \
 	"${FSO_HARNESS_NO_UPDATE_CHECK:+FSO_HARNESS_NO_UPDATE_CHECK=${FSO_HARNESS_NO_UPDATE_CHECK}}"
 echo "Restart Claude Code to pick it up; check with: claude mcp list"

@@ -6,6 +6,7 @@ real audit log.
 no_update_check (autouse): fsoctl's update check is off (the switch, inherited by child
 processes) and urlopen is replaced by a stand-in that fails the test at teardown if it is reached.
 fresh_scope_cache (autouse): launcher's per-process scope cache starts empty in every test.
+no_listed_mod_folders (autouse): FSO_HARNESS_MOD_FOLDERS is unset except in the engine tier.
 no_real_pulse (autouse): sound._pactl raises PactlMissing and sound.check_device_names passes
 unless a test replaces them, and the sound lock lives in the test's temp folder, so no test
 loads, unloads or lists anything on the user's real sound server. Engine-tier tests included:
@@ -157,6 +158,15 @@ def fresh_scope_cache():
     """Clear launcher's in-process scope cache before every test (QA TA2-10), so one test's
     cached "scope active" answer can never reach another test."""
     launcher._scope_seen.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_listed_mod_folders(monkeypatch, request):
+    """Start every test with no listed mod folders (sandbox.mod_folders), as a new user has. Not
+    the engine tier: FSO_TEST_MODS may name a mod the developer links in from a listed folder."""
+    if request.node.get_closest_marker("engine"):
+        return
+    monkeypatch.delenv("FSO_HARNESS_MOD_FOLDERS", raising=False)
 
 
 @pytest.fixture(autouse=True)
