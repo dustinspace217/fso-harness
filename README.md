@@ -620,7 +620,11 @@ engine's playback and capture devices, and before starting the engine checks tha
 own OpenAL lists both names (a miss refuses the launch). Its streams carry
 `node.dont-reconnect` and `node.dont-fallback`: if the sink disappears the engine goes silent
 rather than to the default output, and a stream naming a missing sink fails instead of starting
-on it. After the engine is up the launch checks that every stream of the engine is on its sink;
+on it. Everything else the session starts that plays or records (a speech daemon, an ALSA
+program) is steered to the same sink and its monitor by environment variables, and variables
+from your shell that would send it elsewhere (`PIPEWIRE_NODE`, `ALSA_CONFIG_PATH`,
+`SPEECHD_ADDRESS` and a few more, `sound.ENGINE_ENV_DROP`) are removed. After the engine is
+up the launch checks that every stream of the engine is on its sink;
 a stream elsewhere, or none at all, stops the session and fails the launch. `stop` unloads the
 sink after the engine is gone; `cleanup` unloads this runtime root's sinks whose session is gone,
 leaves other roots' sinks alone, and keeps (and reports in `kept_sinks`) any whose monitor a
@@ -629,14 +633,18 @@ disappears onto the desktop's audio unless the recorder sets the same two proper
 (`PULSE_PROP="node.dont-reconnect=true node.dont-fallback=true"`; ffmpeg then needs a kill path,
 it can block and ignore SIGTERM). Needs `pactl` 16+ (pulseaudio-utils).
 
-Limits: the routing check runs once, at launch. If a named device is listed but cannot be
-opened, FSO still moves on to the next device, the default: for playback the launch's routing
-check catches that; for capture (FSO opens and closes it once at startup) nothing does, so the
-microphone could be opened for that moment.
-And the Pulse socket is a full client connection as your user: the engine could record any
-source or load server modules. It always could reach the socket by its absolute path (the
-private runtime folder prevents accidental use, not deliberate use); `--sound` hands it the
-address. Acceptable for a local test harness, not a sandbox.
+Limits: the routing check runs once, at launch, and looks at the engine's playback only. If a
+named device is listed but cannot be opened, FSO moves on to the next device, the default. With
+OpenAL's PipeWire backend (the first choice) the default leads to the session's sink and its
+monitor as well; with the Pulse backend the default is the same two by `PULSE_SINK` and
+`PULSE_SOURCE`, but a device FSO opens by name is not, and for capture nothing checks it.
+And the Pulse and PipeWire sockets are full client connections as your user: the engine could
+record any source, link any two devices or load server modules. It always could reach the
+sockets by their absolute paths (the private runtime folder prevents accidental use, not
+deliberate use); `--sound` hands it the addresses. Acceptable for a local test harness, not a
+sandbox. Rules in your own WirePlumber or pipewire-pulse configuration (`stream.rules`,
+`pulse.rules`) can still move a matching stream; the launch's check would catch that for playback,
+after the sound had played, and nothing catches it for capture.
 
 Limits of this version: one server (standalone or host) and one mission-carrying session per
 match; a host launched with `--mission` starts its mission at once, so a client cannot join it

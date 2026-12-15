@@ -10,7 +10,7 @@ no_listed_mod_folders (autouse): FSO_HARNESS_MOD_FOLDERS is unset except in the 
 no_real_pulse (autouse): sound._pactl raises PactlMissing and sound.check_device_names passes
 unless a test replaces them, and the sound lock lives in the test's temp folder, so no test
 loads, unloads or lists anything on the user's real sound server. Engine-tier tests included:
-only a test marked "sound" talks to the real server (none does yet).
+only a test marked "sound" talks to the real server (test_sound_live.py).
 no_host_ports (autouse): launcher.port_free answers "free" without binding anything (and launch does
 not wait for a game port no engine can own), so the unit
 tier never opens a socket on the host and parallel workers cannot race for one; tests of the
@@ -44,6 +44,7 @@ from fsoctl.errors import EXIT_LAUNCH
 # several cannot even be imported there (fcntl, resource, os.O_DIRECTORY).
 LINUX_ONLY_FILES = {
     "test_display.py": "the Linux display choice and the runner's Weston start (Weston, Xwayland)",
+    "test_sound_live.py": "the user's real PulseAudio/PipeWire server (opt-in tier: -m sound)",
     "test_weston_plumbing.py": "the Linux display choice through launcher and runner (signals)",
     "test_b_bridge_install.py": "holds the bridge lock with fcntl, standing in for another process",
     "test_b_crash.py": "the Linux crash report (coredumpctl and gdb)",
