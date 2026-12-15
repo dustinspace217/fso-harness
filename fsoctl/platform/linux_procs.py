@@ -13,6 +13,11 @@ from pathlib import Path
 _SS_PID = re.compile(r"pid=(\d+),")
 
 
+def is_terminal(fd: int) -> bool:
+    """Whether open file number `fd` is a terminal."""
+    return os.isatty(fd)
+
+
 def pid_alive(pid: int) -> bool:
     """True while a process with this pid exists (signal 0 probes without signalling)."""
     try:
