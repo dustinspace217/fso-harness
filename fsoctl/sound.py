@@ -6,10 +6,11 @@ and whose monitor source a recorder can capture (`ffmpeg -f pulse -i <sink>.moni
 session's audio only. The sink name is fsoh_<root tag>_<session id>; the tag (from the runtime
 root) lets `cleanup` tell this root's sinks from another root's on the one shared server.
 
-WHY a null sink on the user's server and not a private sound server: the engine needs a Pulse
-server to talk to, and a second server per session is far more machinery than one module load
-that the server removes again on unload. The session keeps its private runtime folder (envsetup:
-no desktop D-Bus); the Pulse socket's path is given to it in PULSE_SERVER.
+WHY a null sink on the user's server and not a private sound server: the engine needs the user's
+PipeWire (or Pulse) server to talk to, and a second server per session is far more machinery than
+one module load that the server removes again on unload. The session keeps its private runtime
+folder (envsetup: no desktop D-Bus); the Pulse and PipeWire sockets' paths are given to it in
+PULSE_SERVER and PIPEWIRE_REMOTE.
 
 WHY write_device_prefs: FSO does not open OpenAL's default device; it opens playback and capture
 devices BY NAME, sorting the configured device first, then the server's default (sound/openal.cpp
@@ -17,8 +18,19 @@ find_playback_device, find_capture_device), so PULSE_SINK alone is ignored. Seen
 first --sound session opened the user's USB output, and every --sound launch opened and closed
 the default capture device (the desk mic). Naming the null sink and its monitor in the engine's
 own settings makes it open those. PULSE_SINK stays for anything that opens the default (the
-speech daemon the engine starts inside its own scope). ALSOFT_DRIVERS=pulse keeps OpenAL Soft on
-the Pulse backend, whose device names are the sink descriptions written here.
+speech daemon the engine starts inside its own scope). ALSOFT_DRIVERS=pipewire,pulse keeps OpenAL
+Soft on those two backends, whose device names are the sink descriptions written here (both list
+"<sink>" and "Monitor of <sink>", probed 2026-12-11). Any other backend (ALSA, OSS) is never
+tried, so a device-name miss stays a refused launch instead of a fallback.
+
+WHY pipewire first: on Fedora 45 (glibc 2.44, systemd 262) OpenAL Soft's Pulse backend does not
+start. Probed 2026-12-11: OpenAL Soft (1.23.1 bundled with FSO, 1.24.2 system) logs "Failed to
+load libpulse.so.0" and lists no devices, so every --sound launch was refused; yet dlopen of
+libpulse succeeds and only leaves "libsystemd.so.0: undefined symbol: keyctl" in dlerror()
+(libsystemd's weak references to symbols this glibc does not export). That OpenAL treats the
+leftover dlerror() as a failure is the likely mechanism, inferred, not read in its source. The
+PipeWire backend loads and lists the sink. Pulse stays second for a machine running plain
+PulseAudio.
 
 WHY node.dont-reconnect and node.dont-fallback (PULSE_PROP): when a sink disappears, PipeWire
 moves its streams to the default sink (the speakers); with dont-reconnect the engine's stream is
@@ -28,6 +40,30 @@ linked to the default at once (probed: a client naming a missing sink played on 
 dont-fallback makes it fail to open instead. dont-reconnect also makes moving a stream
 impossible, so verify_routing cannot repair a stream on the wrong sink: it fails the launch, and
 the launch is abandoned.
+
+WHY the pin (target.object, stream.capture.sink and node.dont-move in PIPEWIRE_PROPS): the PipeWire
+socket reaches every process the engine starts, not only OpenAL, and a stream that names no
+target goes to the default sink. Probed 2026-12-11 (QA AT-1): `aplay -D default` run with the
+engine's variables played on the user's default sink. PIPEWIRE_PROPS is applied to every native
+stream in the session (OpenAL's, pipewire-alsa's), so pinning the
+target there sends playback to the session sink and capture to its monitor (stream.capture.sink)
+whatever device the program asked for. Probed: aplay and arecord on "default", OpenAL's default
+and named devices (bundled 1.23.1 and system 1.24.2), and pw-play given its own --target all
+landed on the session sink or its monitor; with the sink unloaded they failed or went silent.
+node.dont-move keeps WirePlumber from replacing the target from its metadata (QA XA-4); it is in
+STREAM_PROPS, so Pulse-protocol streams get it through PULSE_PROP too (probed 2026-12-14 with
+paplay: all three properties on the stream).
+Pulse-protocol clients never read PIPEWIRE_PROPS: PULSE_SINK and PULSE_SOURCE steer their
+defaults instead.
+
+WHY ENGINE_ENV_DROP: variables inherited from the user's shell that would send the session's
+audio elsewhere: PIPEWIRE_NODE (beat the device OpenAL asked for, probed; with the pin it loses on
+PipeWire 1.6 but not on 0.3, QA XA-2), PIPEWIRE_CONFIG_NAME/DIR (a client config can carry stream
+rules), PIPEWIRE_AUTOCONNECT (off, a stream is never linked and the launch fails for a reason in
+the user's shell), ALSA_CONFIG_PATH and ALSA_CONFIG_DIR (can repoint ALSA's default),
+ALSOFT_PULSE_DEFAULT and ALSOFT_CONF (OpenAL Soft reads both, the second naming a config file that
+can set its default device; both libraries checked with `strings`, QA WP-4), and SPEECHD_ADDRESS
+(FSO's speech would go to the desktop's own speech daemon, outside every guard; QA XA-1/XK-1).
 """
 import hashlib
 import json
@@ -43,11 +79,18 @@ from .errors import EXIT_LAUNCH, HarnessError
 PREFIX = "fsoh_"
 _PACTL_TIMEOUT = 10
 _LOCK_WAIT = 10.0
-# Worst cases the MCP server's time budgets include (tests/mcp_check.py checks the sums):
-# Every harness audio client gets these (engine via engine_env, the recorder via its script).
-STREAM_PROPS = "node.dont-reconnect=true node.dont-fallback=true"
+# Every harness audio client gets these (engine via engine_env; a recorder sets them itself, see
+# README "Sound").
+STREAM_PROPS = "node.dont-reconnect=true node.dont-fallback=true node.dont-move=true"
+# Inherited variables removed from a --sound session's environment (module docstring).
+ENGINE_ENV_DROP = ("PIPEWIRE_NODE", "PIPEWIRE_CONFIG_NAME", "PIPEWIRE_CONFIG_DIR",
+                   "PIPEWIRE_AUTOCONNECT", "ALSA_CONFIG_PATH", "ALSA_CONFIG_DIR",
+                   "ALSOFT_PULSE_DEFAULT", "ALSOFT_CONF", "SPEECHD_ADDRESS")
+# Worst cases the MCP server's time budgets include (tests/mcp_check.py checks the sums).
 REMOVE_WORST_SEC = _LOCK_WAIT + 2 * _PACTL_TIMEOUT          # remove_sink: lock, list, unload
-LAUNCH_WORST_SEC = _LOCK_WAIT + 4 * _PACTL_TIMEOUT    # create_sink, device-name check, verify (2)
+# create_sink (1), device-name check (ldd + the names child: 2), verify (sinks, sink-inputs,
+# clients: 3)
+LAUNCH_WORST_SEC = _LOCK_WAIT + 6 * _PACTL_TIMEOUT
 
 
 class PactlMissing(HarnessError):
@@ -67,6 +110,16 @@ def server_address() -> str:
     the network.
     """
     return f"unix:{_runtime_dir()}/pulse/native"
+
+
+def pipewire_address() -> str:
+    """Return the local PipeWire socket path, for the engine's PIPEWIRE_REMOTE.
+
+    WHY: same as server_address. The engine's XDG_RUNTIME_DIR is private, so libpipewire would
+    not find the socket on its own; the fixed local path keeps an inherited PIPEWIRE_REMOTE from
+    pointing the engine at some other server.
+    """
+    return f"{_runtime_dir()}/pipewire-0"
 
 
 def root_tag() -> str:
@@ -198,7 +251,10 @@ def check_device_names(binary: str, sid: str) -> None:
     lib = _openal_lib(binary)
     script = Path(__file__).with_name("openal_names.py")
     with tempfile.TemporaryDirectory(prefix="fsoh-openal-") as home:
-        env = dict(os.environ, **engine_env(sid), HOME=home, XDG_CONFIG_HOME=home)
+        # The runtime folder is a private one here too, so the check also shows that the two
+        # socket paths in engine_env work without it (QA CR-8).
+        env = session_env(dict(os.environ), sid)
+        env.update(HOME=home, XDG_CONFIG_HOME=home, XDG_RUNTIME_DIR=home)
         try:
             out = subprocess.run([sys.executable, "-I", str(script), lib], env=env,
                                  capture_output=True, text=True, check=False,
@@ -257,13 +313,31 @@ def remove_sink(module: int, sid: str) -> str | None:
 def engine_env(sid: str) -> dict:
     """Return the variables that route the engine's audio to the session's sink.
 
-    PULSE_SERVER names the socket because the engine's XDG_RUNTIME_DIR is private and no longer
-    leads to it; PULSE_PROP keeps the engine's streams off the default sink (module docstring).
+    PULSE_SERVER and PIPEWIRE_REMOTE name the sockets because the engine's XDG_RUNTIME_DIR is
+    private and no longer leads to them. PULSE_* steer clients that speak the Pulse protocol,
+    PIPEWIRE_PROPS the native ones (module docstring). PIPEWIRE_PROPS is SPA-JSON, PipeWire's
+    relaxed JSON; the target is quoted, which holds because a sink name never contains a
+    quote (it is built from a hex tag and a session id).
     """
+    sink = sink_name(sid)
     return {"PULSE_SERVER": server_address(),
-            "PULSE_SINK": sink_name(sid),
-            "ALSOFT_DRIVERS": "pulse",
-            "PULSE_PROP": STREAM_PROPS}
+            "PULSE_SINK": sink,
+            "PULSE_SOURCE": f"{sink}.monitor",
+            "PIPEWIRE_REMOTE": pipewire_address(),
+            "ALSOFT_DRIVERS": "pipewire,pulse",
+            "PULSE_PROP": STREAM_PROPS,
+            "PIPEWIRE_PROPS": (f'{{ {STREAM_PROPS} '
+                               f'stream.capture.sink=true target.object="{sink}" }}')}
+
+
+def session_env(env: dict, sid: str) -> dict:
+    """Return a copy of `env` for a --sound session: without ENGINE_ENV_DROP, with engine_env.
+
+    Used for the engine (runner) and for the device-name check, so both see the same devices.
+    """
+    out = {k: v for k, v in env.items() if k not in ENGINE_ENV_DROP}
+    out.update(engine_env(sid))
+    return out
 
 
 def _sinks() -> dict[int, str]:
@@ -272,13 +346,45 @@ def _sinks() -> dict[int, str]:
             if "index" in s}
 
 
+def _client_pids() -> dict[str, str]:
+    """Return {client index as a string: its pid as a string} for every client of the server.
+
+    The pid is pipewire.sec.pid only: PipeWire's docs (pw_keys, PW_KEY_SEC_PID) say the protocol
+    sets it from trusted sources as a read-only property, while a client's application.process.id
+    is whatever the client says. A client without sec.pid is left out, so its streams match no
+    engine; when the engine has no other stream, the routing check then fails closed.
+    """
+    out = {}
+    for c in _pactl_json("list", "clients"):
+        props = c.get("properties") or {}
+        pid = props.get("pipewire.sec.pid")
+        if "index" in c and pid is not None:
+            out[str(c["index"])] = str(pid)
+    return out
+
+
 def streams_of(pid: int) -> list[dict]:
-    """Return the playback streams of process `pid`: [{"index", "sink"}], sink as a name."""
+    """Return the playback streams of process `pid`: [{"index", "sink"}], sink as a name.
+
+    WHY the client lookup: a stream from OpenAL's Pulse backend carries application.process.id
+    itself, but a native PipeWire stream (OpenAL's PipeWire backend) carries no pid; its pid is
+    on the client that owns it (seen 2026-12-11: the engine's stream had none, so every --sound
+    launch failed "opened no audio stream" while the stream sat on the right sink).
+    WHY the stream's own pid first and not sec.pid for all: a Pulse-protocol client's sec.pid is
+    pipewire-pulse's, the server it talks through (probed 2026-12-11 with paplay), so sec.pid
+    first would attribute every Pulse-backend engine stream to that server and refuse the launch.
+    """
     names = _sinks()
+    clients = None                          # fetched once, only if some stream needs it
     found = []
     for si in _pactl_json("list", "sink-inputs"):
         props = si.get("properties") or {}
-        if str(props.get("application.process.id")) == str(pid) and "index" in si:
+        owner = props.get("application.process.id")
+        if owner is None:
+            if clients is None:
+                clients = _client_pids()
+            owner = clients.get(str(si.get("client")))
+        if str(owner) == str(pid) and "index" in si:
             sink = si.get("sink")
             found.append({"index": si["index"], "sink": names.get(sink, str(sink))})
     return found

@@ -69,7 +69,7 @@ def test_register_carries_the_update_checks_off_switch(fake_claude):
 
 OPTIONAL = ("FSO_BIN_DEBUG", "QTFRED_BIN", "FSO_HARNESS_MAX_SESSIONS", "FSO_HARNESS_RUNTIME",
             "FSO_HARNESS_NO_UPDATE_CHECK", "FSO_HARNESS_MAX_MATCHES", "FSO_HARNESS_SANDBOX_ROOT",
-            "VK_ICD_FILENAMES")
+            "FSO_HARNESS_MOD_FOLDERS", "VK_ICD_FILENAMES")
 
 
 @pytest.mark.parametrize("name", OPTIONAL)
@@ -88,9 +88,22 @@ def test_both_register_scripts_store_what_the_other_does():
     ps1 = (REPO / "mcp" / "register.ps1").read_text(encoding="utf-8")
     listed = re.search(r"foreach \(\$name in (.*?)\) \{", ps1, re.S)
     assert listed
-    only_linux = {"FSO_HARNESS_MAX_MATCHES", "FSO_HARNESS_SANDBOX_ROOT", "VK_ICD_FILENAMES"}
+    only_linux = {"FSO_HARNESS_MAX_MATCHES", "FSO_HARNESS_SANDBOX_ROOT", "FSO_HARNESS_MOD_FOLDERS",
+                  "VK_ICD_FILENAMES"}
     assert set(re.findall(r"'(\w+)'", listed.group(1))) == \
         {"FS2PATH", "FSO_BIN", *OPTIONAL} - only_linux
+
+
+def test_register_carries_the_listed_mod_folders(fake_claude):
+    # Same reason: unset in the server, a sandbox launch with a mod linked in from outside FS2PATH
+    # is refused.
+    log, path_dir = fake_claude
+    need = {"FS2PATH": "/games/FS2", "FSO_BIN": "/opt/fso/fs2_open"}
+    r = _run(path_dir, {**need, "FSO_HARNESS_MOD_FOLDERS": "/games/library:/games/my mods"})
+    assert r.returncode == 0, r.stderr
+    assert "FSO_HARNESS_MOD_FOLDERS=/games/library:/games/my mods" in log.read_text().splitlines()
+    assert _run(path_dir, need).returncode == 0
+    assert "FSO_HARNESS_MOD_FOLDERS" not in log.read_text()               # unset stays unset
 
 
 def test_register_refuses_without_the_two_required_variables(fake_claude):

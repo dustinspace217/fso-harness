@@ -23,6 +23,16 @@ def _open(pid: int, access: int):
     return win_api.kernel32().OpenProcess(access, False, pid) or None
 
 
+def is_terminal(fd: int) -> bool:
+    """Whether open file number `fd` is a console.
+
+    WHY not os.isatty: the C runtime says True for every character device, NUL included (measured
+    in the VM, 2026-12-14). Only a console has a console mode."""
+    import msvcrt  # noqa: PLC0415 - Windows-only module
+    mode = win_api.DWORD()
+    return bool(win_api.kernel32().GetConsoleMode(msvcrt.get_osfhandle(fd), ctypes.byref(mode)))
+
+
 def pid_alive(pid: int) -> bool:
     """True while process pid has not ended.
 
