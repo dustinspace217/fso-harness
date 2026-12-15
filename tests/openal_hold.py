@@ -3,7 +3,8 @@
 Run by test_sound_live.py in a child process: python3 -I openal_hold.py <libopenal> <playback
 device name, or - for the default> <capture device name, or - for none> <seconds>
 Prints "ready <pid>" once everything is open, or what failed. Plays only silence and throws away
-what it captures. Capture is FSO's own format (sound/openal.cpp: 22,050 Hz mono, 8 bit).
+what it captures. Capture uses FSO's rate and format (sound/openal.cpp: 22,050 Hz mono, 8 bit),
+with a buffer half the size of FSO's.
 """
 import ctypes
 import os

@@ -6,7 +6,10 @@ Everything else about --sound is tested with pactl faked (test_sound.py), which 
 PipeWire honours the variables sound.session_env sets. These tests play silence into a session
 sink of their own and unload it again. None opens the DEFAULT capture device: were the pin broken
 that would open the user's microphone, so default capture is not covered here (it was not run in
-the 2026-12-11 probes either; ALSA's default capture was, and landed on the monitor).
+the 2026-12-11 probes either; ALSA's default capture was, and landed on the monitor). One leg comes
+close: the first test unloads the sink under a capture stream, and were node.dont-reconnect lost,
+that stream would move to the microphone for the second the test then waits (its samples are
+thrown away).
 """
 import json
 import os
@@ -21,7 +24,7 @@ import pytest
 
 from fsoctl import sound
 
-pytestmark = [pytest.mark.sound, pytest.mark.linux]
+pytestmark = pytest.mark.sound
 HOLD = Path(__file__).with_name("openal_hold.py")
 SID = "s0fe1ab2c"
 _WAIT = 10.0                 # seconds a child has to say "ready", or a stream to appear
@@ -33,10 +36,19 @@ def _pulse(*args):
 
 
 @pytest.fixture
-def sink(tmp_runtime):
+def sink(tmp_runtime, monkeypatch):
     """A session's null sink on the real server; unloaded afterwards whatever happened. Skips on
-    a machine without a sound server."""
+    a machine without a sound server.
+
+    WHY a fixed root tag: a run killed mid-test (bounded-run, Ctrl+C) leaves its sink behind, and
+    with tmp_runtime's tag no `cleanup` would ever match it: it would stay in the desktop's list of
+    outputs until the sound server restarts (QA FR-3). With one tag for these tests, the next run
+    unloads what the last one left."""
+    monkeypatch.setattr(sound, "root_tag", lambda: "lvtest")
     try:
+        orphans, _ = sound.orphan_sinks(set())
+        for module, name in orphans:
+            sound.remove_sink(module, name.rsplit("_", 1)[1])
         module = sound.create_sink(SID)
     except sound.HarnessError as e:
         pytest.skip(f"no sound server to test against: {e.message}")
@@ -117,9 +129,17 @@ def _silence(path: Path) -> str:
     return str(path)
 
 
+def _linked(pid, kinds=("sink-inputs",)):
+    """Wait until every stream of the process has a device, and there is at least one: WirePlumber
+    links streams after they appear (QA AT-6, FR-1)."""
+    return _until(lambda: all((s := _streams(pid, k)) and all(x["device"] for x in s)
+                              for k in kinds))
+
+
 def test_the_devices_fso_names_are_the_session_sink_and_it_never_falls_back(sink, engine_like):
     name = sound.sink_name(SID)
     p = _hold(engine_like, name, sound.capture_name(SID))
+    assert _linked(p.pid, ("sink-inputs", "source-outputs"))
     assert sound.verify_routing(p.pid, SID) == {"sink": name, "streams": 1}
     (play,), (mic,) = _streams(p.pid), _streams(p.pid, "source-outputs")
     assert (play["device"], mic["device"]) == (name, name + ".monitor")
@@ -135,10 +155,23 @@ def test_the_devices_fso_names_are_the_session_sink_and_it_never_falls_back(sink
         assert [s["device"] for s in _streams(p.pid, kind) if s["device"]] == []
 
 
+def test_a_device_named_by_the_program_is_the_session_sink_too(sink, engine_like):
+    # FSO opens every listed playback device by name at start (sound/openal.cpp, its EFX check);
+    # the pin must hold for another sink's name too (QA WP-2, XA-3).
+    other = sound.create_sink("s0fe1ab2e")
+    try:
+        p = _hold(engine_like, sound.sink_name("s0fe1ab2e"), "-")
+        assert _linked(p.pid)
+        assert [s["device"] for s in _streams(p.pid)] == [sound.sink_name(SID)]
+    finally:
+        sound.remove_sink(other, "s0fe1ab2e")
+
+
 def test_the_default_playback_device_is_the_session_sink_too(sink, engine_like):
     # FSO opens the default device for its version check before it reads the configured name
     # (sound/openal.cpp), and falls back to it on a miss.
     p = _hold(engine_like, "-", "-")
+    assert _linked(p.pid)
     assert [s["device"] for s in _streams(p.pid)] == [sound.sink_name(SID)]
 
 
@@ -149,8 +182,12 @@ def test_an_alsa_child_of_the_engine_plays_into_the_session_sink_or_not_at_all(s
     # user's default output. An inherited PIPEWIRE_NODE must not redirect it either.
     argv = ["aplay", "-q", "-D", "default", _silence(tmp_path / "silence.wav")]
     p = engine_like(argv, PIPEWIRE_NODE="some-other-sink")
-    assert _until(lambda: _streams(p.pid))
+    assert _linked(p.pid)
     assert [s["device"] for s in _streams(p.pid)] == [sound.sink_name(SID)]
     p.kill()
     sound._pactl("unload-module", str(sink))
-    assert engine_like(argv).wait(timeout=_WAIT) != 0
+    late = engine_like(argv)
+    try:          # fails, or plays nowhere (QA WP-3): either way on no device
+        assert late.wait(timeout=_WAIT) != 0
+    except subprocess.TimeoutExpired:
+        assert [s["device"] for s in _streams(late.pid) if s["device"]] == []

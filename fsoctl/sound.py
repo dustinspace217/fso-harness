@@ -6,11 +6,11 @@ and whose monitor source a recorder can capture (`ffmpeg -f pulse -i <sink>.moni
 session's audio only. The sink name is fsoh_<root tag>_<session id>; the tag (from the runtime
 root) lets `cleanup` tell this root's sinks from another root's on the one shared server.
 
-WHY a null sink on the user's server and not a private sound server: the engine needs a Pulse
-server to talk to, and a second server per session is far more machinery than one module load
-that the server removes again on unload. The session keeps its private runtime folder (envsetup:
-no desktop D-Bus); the Pulse and PipeWire sockets' paths are given to it in PULSE_SERVER and
-PIPEWIRE_REMOTE.
+WHY a null sink on the user's server and not a private sound server: the engine needs the user's
+PipeWire (or Pulse) server to talk to, and a second server per session is far more machinery than
+one module load that the server removes again on unload. The session keeps its private runtime
+folder (envsetup: no desktop D-Bus); the Pulse and PipeWire sockets' paths are given to it in
+PULSE_SERVER and PIPEWIRE_REMOTE.
 
 WHY write_device_prefs: FSO does not open OpenAL's default device; it opens playback and capture
 devices BY NAME, sorting the configured device first, then the server's default (sound/openal.cpp
@@ -45,19 +45,24 @@ WHY the pin (target.object, stream.capture.sink and node.dont-move in PIPEWIRE_P
 socket reaches every process the engine starts, not only OpenAL, and a stream that names no
 target goes to the default sink. Probed 2026-12-11 (QA AT-1): `aplay -D default` run with the
 engine's variables played on the user's default sink. PIPEWIRE_PROPS is applied to every native
-stream in the session (OpenAL's, pipewire-alsa's, a native speech daemon's), so pinning the
+stream in the session (OpenAL's, pipewire-alsa's), so pinning the
 target there sends playback to the session sink and capture to its monitor (stream.capture.sink)
 whatever device the program asked for. Probed: aplay and arecord on "default", OpenAL's default
 and named devices (bundled 1.23.1 and system 1.24.2), and pw-play given its own --target all
 landed on the session sink or its monitor; with the sink unloaded they failed or went silent.
-node.dont-move keeps WirePlumber from replacing the target from its metadata (QA XA-4).
+node.dont-move keeps WirePlumber from replacing the target from its metadata (QA XA-4); it is in
+STREAM_PROPS, so Pulse-protocol streams get it through PULSE_PROP too (probed 2026-12-14 with
+paplay: all three properties on the stream).
 Pulse-protocol clients never read PIPEWIRE_PROPS: PULSE_SINK and PULSE_SOURCE steer their
 defaults instead.
 
 WHY ENGINE_ENV_DROP: variables inherited from the user's shell that would send the session's
 audio elsewhere: PIPEWIRE_NODE (beat the device OpenAL asked for, probed; with the pin it loses on
 PipeWire 1.6 but not on 0.3, QA XA-2), PIPEWIRE_CONFIG_NAME/DIR (a client config can carry stream
-rules), PIPEWIRE_AUTOCONNECT, ALSA_CONFIG_PATH (can repoint ALSA's default), and SPEECHD_ADDRESS
+rules), PIPEWIRE_AUTOCONNECT (off, a stream is never linked and the launch fails for a reason in
+the user's shell), ALSA_CONFIG_PATH and ALSA_CONFIG_DIR (can repoint ALSA's default),
+ALSOFT_PULSE_DEFAULT and ALSOFT_CONF (OpenAL Soft reads both, the second naming a config file that
+can set its default device; both libraries checked with `strings`, QA WP-4), and SPEECHD_ADDRESS
 (FSO's speech would go to the desktop's own speech daemon, outside every guard; QA XA-1/XK-1).
 """
 import hashlib
@@ -76,10 +81,11 @@ _PACTL_TIMEOUT = 10
 _LOCK_WAIT = 10.0
 # Every harness audio client gets these (engine via engine_env; a recorder sets them itself, see
 # README "Sound").
-STREAM_PROPS = "node.dont-reconnect=true node.dont-fallback=true"
+STREAM_PROPS = "node.dont-reconnect=true node.dont-fallback=true node.dont-move=true"
 # Inherited variables removed from a --sound session's environment (module docstring).
 ENGINE_ENV_DROP = ("PIPEWIRE_NODE", "PIPEWIRE_CONFIG_NAME", "PIPEWIRE_CONFIG_DIR",
-                   "PIPEWIRE_AUTOCONNECT", "ALSA_CONFIG_PATH", "SPEECHD_ADDRESS")
+                   "PIPEWIRE_AUTOCONNECT", "ALSA_CONFIG_PATH", "ALSA_CONFIG_DIR",
+                   "ALSOFT_PULSE_DEFAULT", "ALSOFT_CONF", "SPEECHD_ADDRESS")
 # Worst cases the MCP server's time budgets include (tests/mcp_check.py checks the sums).
 REMOVE_WORST_SEC = _LOCK_WAIT + 2 * _PACTL_TIMEOUT          # remove_sink: lock, list, unload
 # create_sink (1), device-name check (ldd + the names child: 2), verify (sinks, sink-inputs,
@@ -310,7 +316,8 @@ def engine_env(sid: str) -> dict:
     PULSE_SERVER and PIPEWIRE_REMOTE name the sockets because the engine's XDG_RUNTIME_DIR is
     private and no longer leads to them. PULSE_* steer clients that speak the Pulse protocol,
     PIPEWIRE_PROPS the native ones (module docstring). PIPEWIRE_PROPS is SPA-JSON, PipeWire's
-    relaxed JSON; the target is quoted so no character of the name can end it early.
+    relaxed JSON; the target is quoted, which holds because a sink name never contains a
+    quote (it is built from a hex tag and a session id).
     """
     sink = sink_name(sid)
     return {"PULSE_SERVER": server_address(),
@@ -319,7 +326,7 @@ def engine_env(sid: str) -> dict:
             "PIPEWIRE_REMOTE": pipewire_address(),
             "ALSOFT_DRIVERS": "pipewire,pulse",
             "PULSE_PROP": STREAM_PROPS,
-            "PIPEWIRE_PROPS": (f'{{ {STREAM_PROPS} node.dont-move=true '
+            "PIPEWIRE_PROPS": (f'{{ {STREAM_PROPS} '
                                f'stream.capture.sink=true target.object="{sink}" }}')}
 
 

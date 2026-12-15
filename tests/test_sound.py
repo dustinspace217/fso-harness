@@ -116,7 +116,7 @@ def test_engine_env_uses_the_real_runtime_socket_and_never_reconnects(tmp_runtim
     # Only the two backends whose device names the harness writes; with ALSA or OSS in the list, a
     # backend that fails in the engine after the check passed could fall back to their default.
     assert env["ALSOFT_DRIVERS"] == "pipewire,pulse"
-    want = {"node.dont-reconnect=true", "node.dont-fallback=true"}
+    want = {"node.dont-reconnect=true", "node.dont-fallback=true", "node.dont-move=true"}
     assert set(env["PULSE_PROP"].split()) == want
     assert env["PULSE_SOURCE"] == sound.sink_name("s1") + ".monitor"     # else: the microphone
     # PIPEWIRE_PROPS is SPA-JSON, and the pin is this session's own sink: an ALSA child of the
@@ -124,13 +124,14 @@ def test_engine_env_uses_the_real_runtime_socket_and_never_reconnects(tmp_runtim
     for sid in ("s1", "s2"):
         pw = sound.engine_env(sid)["PIPEWIRE_PROPS"].strip()
         assert pw.startswith("{") and pw.endswith("}")
-        assert set(pw[1:-1].split()) == want | {"node.dont-move=true", "stream.capture.sink=true",
+        assert set(pw[1:-1].split()) == want | {"stream.capture.sink=true",
                                                 f'target.object="{sound.sink_name(sid)}"'}
 
 
 def test_session_env_drops_what_would_redirect_the_audio_and_changes_no_input(tmp_runtime):
     base = {"PATH": "/usr/bin", "PULSE_SINK": "speakers", "PIPEWIRE_NODE": "speakers",
             "PIPEWIRE_CONFIG_NAME": "x", "PIPEWIRE_CONFIG_DIR": "/x", "PIPEWIRE_AUTOCONNECT": "1",
+            "ALSOFT_PULSE_DEFAULT": "x", "ALSOFT_CONF": "/x",
             "ALSA_CONFIG_PATH": "/x/asound.conf", "SPEECHD_ADDRESS": "unix_socket:/x"}
     before = dict(base)
     assert sound.session_env(base, "s1") == {"PATH": "/usr/bin", **sound.engine_env("s1")}

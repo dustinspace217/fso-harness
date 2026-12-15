@@ -122,8 +122,8 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   Fedora 45), and the PipeWire socket reaches every child of the engine, so PIPEWIRE_PROPS also
   PINS the target to the session sink and ENGINE_ENV_DROP removes inherited variables that
   redirect audio; never hand out PIPEWIRE_REMOTE without both (QA 2026-12-11 AT-1: an ALSA child
-  played on the user's speakers). verify_routing after ready fails CLOSED (no moves: dont-reconnect makes
-  them impossible). Sink load/unload under the user-wide sound_lock (NOT launch.lock: _abandon
+  played on the user's speakers). verify_routing after ready fails CLOSED (no moves:
+  dont-reconnect makes them impossible). Sink load/unload under the user-wide sound_lock (NOT launch.lock: _abandon
   calls stop under it); unload only after checking the index still names this session's sink
   (PipeWire reuses a freed index at once). cleanup touches only its own root's sinks. Tests:
   conftest stubs the sound server for EVERY test; only a `sound`-marked test may reach it.
