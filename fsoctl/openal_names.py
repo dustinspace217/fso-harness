@@ -5,8 +5,8 @@ Usage (run by sound.check_device_names in a child process, never imported):
 Prints {"playback": [names], "capture": [names]}. Opens no device, so no stream is created.
 
 WHY a child process: loading the engine's OpenAL into fsoctl would tie fsoctl to that library
-for the rest of its life, and the child gets the engine's sound environment (PULSE_SERVER,
-ALSOFT_DRIVERS) without changing fsoctl's own.
+for the rest of its life, and the child gets the engine's sound environment
+(sound.session_env) without changing fsoctl's own.
 """
 import ctypes
 import json

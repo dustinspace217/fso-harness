@@ -41,12 +41,13 @@ import argparse
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from . import platform, update
 from .cli import VERSION, register
 from .errors import EXIT_FAILED, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
-from .platform import programs, scope
+from .platform import procs, programs, scope
 
 REPO = Path(__file__).resolve().parent.parent      # the clone this copy runs from
 # Where releases are fetched from: the same repository update.RELEASES_URL asks about. A fixed
@@ -110,23 +111,43 @@ def _git(git: str, *args: str, timeout: float = _LOCAL_TIMEOUT_SEC) -> subproces
     password prompt nobody can answer (a program the user's own git configuration names, such
     as ssh, can still ask in its own way). Raises EXIT_TIMEOUT when git does not finish in
     `timeout` seconds and EXIT_FAILED when it cannot be started.
+
+    WHY files and not pipes: after a timeout on Windows, subprocess.run waits for every process
+    that holds the pipes, and Git for Windows' git.exe is a wrapper around the real git. Measured
+    in the VM (2026-12-14): a 1 s limit returned after 15 s with pipes, when the helper ended,
+    and after 1 s with files. Nothing ends the helpers, and on Windows the real git is one, so
+    after a timeout it may still be at work: the hint says to wait for it.
     """
     env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECTS}
     env["GIT_TERMINAL_PROMPT"] = "0"
     try:
-        return subprocess.run([git, "-C", str(REPO), *_GIT_OPTIONS, *args], env=env,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout, check=False)
-    except subprocess.TimeoutExpired as e:
-        raise HarnessError(EXIT_TIMEOUT, f"git {args[0]} did not finish in {timeout:.0f}s",
-                           f"run `git status` in {REPO}. If it was the merge: no changes "
-                           "listed and the release as the last commit means the update is done "
-                           '(README "Updating" says what is left to do); changed files you did '
-                           "not edit mean it stopped part-way, which running `fsoctl update` "
-                           "again does not repair: restore them with git first") from e
-    except OSError as e:
-        raise HarnessError(EXIT_FAILED, f"git {args[0]} could not be started: {e}",
-                           "that step changed nothing") from e
+        with (tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out,
+              tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err):
+            try:
+                done = subprocess.run([git, "-C", str(REPO), *_GIT_OPTIONS, *args], env=env,
+                                      stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                      timeout=timeout, check=False)
+            except subprocess.TimeoutExpired as e:
+                raise HarnessError(EXIT_TIMEOUT, f"git {args[0]} did not finish in {timeout:.0f}s",
+                                   "git may still be running: wait until it has ended (a `git "
+                                   "fsmonitor--daemon` stays), then run `git status` in "
+                                   f"{REPO}. If it was the merge: no changes listed and the "
+                                   "release as the last commit means the update is done (README "
+                                   '"Updating" says what is left to do); changed files you did '
+                                   "not edit mean it stopped part-way, which running `fsoctl "
+                                   "update` again does not repair: restore them with git "
+                                   "first") from e
+            except OSError as e:
+                raise HarnessError(EXIT_FAILED, f"git {args[0]} could not be started: {e}",
+                                   "that step changed nothing") from e
+            for f in (out, err):
+                f.seek(0)
+            done.stdout, done.stderr = out.read(), err.read()
+            return done
+    except OSError as e:          # the files, not git: it may have done its work
+        raise HarnessError(EXIT_FAILED, f"the output of git {args[0]} could not be kept: {e}",
+                           f"is the temporary folder full? `git status` in {REPO} says what "
+                           "state the clone is in") from e
 
 
 def _said(done: subprocess.CompletedProcess) -> str:
@@ -139,12 +160,13 @@ def _at_terminal() -> bool:
     """True when stdin AND stdout are both terminals.
 
     WHY both: what an agent's shell hands a command as stdin differs by system (a pipe, the null
-    device), and whether a null device counts as a terminal is the C runtime's call, not ours.
-    A shell that captures the command's output reads it through a pipe, which is a terminal
-    nowhere. The price: `fsoctl update | tee log` at a real terminal needs --yes.
+    device). A shell that captures the command's output reads it through a pipe, which is a
+    terminal nowhere. The price: `fsoctl update | tee log` at a real terminal needs --yes.
+    isatty() alone is not enough: on Windows the null device says yes (procs.is_terminal).
     """
     try:
-        return all(s is not None and s.isatty() for s in (sys.stdin, sys.stdout))
+        return all(s is not None and s.isatty() and procs.is_terminal(s.fileno())
+                   for s in (sys.stdin, sys.stdout))
     except (AttributeError, ValueError, OSError):   # a stand-in with no isatty; a closed stream
         return False
 

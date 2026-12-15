@@ -9,16 +9,17 @@ shared Mesa cache). The nightly review launches engines built from other people'
 folder's docs/plans/2026-11-13-nightly-sandbox.md, stage b).
 
 What the engine sees (sandbox.argv): /usr read-only; its own Xvfb socket and no other X socket;
-its binary's folder, FS2PATH and the named mods read-only, at their host paths; the session's
-prefs folder read-write at INSIDE/prefs (the only folder the host can see it write); HOME,
-XDG_RUNTIME_DIR, the cache and /tmp as size-capped tmpfs that exist only inside and vanish with
-it; a one-user /etc/passwd and /etc/group the runner writes (write_identity); its own /proc and
-a minimal /dev. The root is read-only. Nothing else of the host exists inside: no /run or
-/sys, no /home or /mnt beyond the path down to FS2PATH or the binary's folder when those lie
-there, and the run folder's session.json, journal and logs are not there (tests/
-test_sandbox.py, hostile stand-in, on both a temporary and the real runtime folder). No kernel
-key is reachable: key syscalls fail (seccomp_filter, a seccomp program), /proc/keys is
-unreadable, and the sandbox starts in a fresh session keyring (KEYCTL).
+its binary's folder, FS2PATH and the named mods read-only, at their host paths (none of them may
+hold the user's home or sockets, and a mod linked from outside FS2PATH must lie in a folder the
+user listed: check_bound_folders, mod_targets); the session's prefs folder read-write at
+INSIDE/prefs (the only folder the host can see it write); HOME, XDG_RUNTIME_DIR, the cache and /tmp
+as size-capped tmpfs that exist only inside and vanish with it; a one-user /etc/passwd and
+/etc/group the runner writes (write_identity); its own /proc and a minimal /dev. The root is
+read-only. Nothing else of the host exists inside: no /run or /sys, no /home or /mnt beyond the
+path down to those folders when they lie there, and the run folder's session.json, journal and logs
+are not there (tests/test_sandbox.py, hostile stand-in, on both a temporary and the real runtime
+folder). No kernel key is reachable: key syscalls fail (seccomp_filter, a seccomp program),
+/proc/keys is unreadable, and the sandbox starts in a fresh session keyring (KEYCTL).
 
 WHY prefs is at a fixed inside path and not at its host path (QA 2026-11-13 CR-6, Phase B c):
 the inside view should not depend on where the host keeps it. The harness reads and writes
@@ -41,10 +42,11 @@ the runtime limit keep working unchanged. A rootless podman container moves into
 outside the scope. Only the ENGINE is wrapped: the runner, Xvfb, the bridge files, screenshots and
 input stay on the host, exactly as for a private session.
 
-Not covered (design, "Risks and out of scope"): bwrap applies no seccomp filter, so a kernel bug
-reachable through the user-namespace or syscall surface, or an X server bug reachable through the
-session's Xvfb socket, is outside what this protects. No GPU is bound, so the sandbox is OpenGL
-only (Mesa's software renderer); the launcher refuses Vulkan here (Dustin's ruling P3).
+Not covered (design, "Risks and out of scope"): the seccomp filter refuses a few named calls only
+(SECCOMP_RULES), so a kernel bug reachable through the user-namespace or syscall surface, or an X
+server bug reachable through the session's Xvfb socket, is outside what this protects. No GPU is
+bound, so the sandbox is OpenGL only (Mesa's software renderer); the launcher refuses Vulkan here
+(Dustin's ruling P3).
 """
 import contextlib
 import errno
@@ -65,6 +67,9 @@ from .errors import EXIT_LAUNCH, HarnessError
 from .platform import safefs
 
 BWRAP = "bwrap"
+MOD_FOLDERS_VAR = "FSO_HARNESS_MOD_FOLDERS"     # see mod_folders
+_LINK_HINT = ("the link may have come with a downloaded mod: ask the user whether they made it, "
+              "and do not work around this yourself (README, \"Mod folders and engine builds\")")
 PRLIMIT = "prlimit"             # util-linux; wraps bwrap with the per-file size limit
 # keyutils; `keyctl session - CMD` runs CMD in a new anonymous session keyring. WHY: bwrap's new
 # user namespace does not cut the kernel keyrings; probed 2026-11-13, a process inside plain bwrap
@@ -190,6 +195,75 @@ def x_socket(display: str) -> str:
     return f"/tmp/.X11-unix/X{num}"
 
 
+def _private_places() -> list[tuple[Path, str]]:
+    """Return (real path, what it is) for what no folder shown to the sandbox may hold.
+
+    The home folder is $HOME's and the account's own, which differ in a job given a scratch HOME
+    (QA WP-4); either may be missing (a service, a container) and is then left out. The socket
+    folders: the sandbox has its own /tmp and no /run, and a bind of the host's would put them
+    back (QA WP-1, probed 2026-12-14: with /tmp bound, every X socket of the machine was there).
+    """
+    import pwd  # noqa: PLC0415 - Linux only, and Windows imports this module (never runs it)
+    places = [(os.environ.get("HOME", ""), "your home folder"),
+              ("/tmp/.X11-unix", "the desktop's X sockets"),
+              (f"/run/user/{os.getuid()}", "your session's sockets")]
+    with contextlib.suppress(KeyError):         # an account with no passwd entry (a container)
+        places.append((pwd.getpwuid(os.getuid()).pw_dir, "your home folder"))
+    # realpath, not Path.resolve(): it never raises, a link loop included (QA XK-1).
+    return [(Path(os.path.realpath(p)), name) for p, name in places if p]
+
+
+def _check_may_show(folder: Path, what: str) -> None:
+    """Refuse (EXIT_LAUNCH) a folder the sandbox may be asked to show that holds a private place.
+
+    Receives a real path and what it is, for the message. So /, /tmp, /run/user, the home folder
+    and what holds it are refused. WHY only these: a folder below home may be the one the user
+    means, the whole home folder never is, and one careless path gets there (a build unpacked
+    straight into ~ or /tmp, or a list entry "$LIBRARY/" with LIBRARY unset, which is "/"). QA
+    SA-2, SA-4, AT-1, AT-2.
+    """
+    for place, name in _private_places():
+        if place.is_relative_to(folder):
+            raise HarnessError(EXIT_LAUNCH, f"{what} is {folder}, which holds {name}: the sandbox "
+                               "must not be able to show an engine that",
+                               "use a folder of its own, with nothing private in it")
+
+
+def mod_folders() -> list[Path]:
+    """Return the folders outside FS2PATH that a mod may be linked from, as real paths.
+
+    Read from FSO_HARNESS_MOD_FOLDERS: absolute paths separated like PATH (":"). Unset means
+    none; an empty entry is skipped. An entry that is not absolute, is itself
+    a link, cannot be resolved or holds a private place is refused by name (EXIT_LAUNCH), not left
+    out: left out, the user would be told that a folder they did list is not listed (QA CR-2,
+    SA-6, AT-3). One that does not exist is kept, since an unmounted disk must not block the other
+    folders; mod_targets names it when it refuses a link (QA WP-5).
+    """
+    out = []
+    for entry in os.environ.get(MOD_FOLDERS_VAR, "").split(os.pathsep):
+        if not entry:
+            continue
+        what = f"{MOD_FOLDERS_VAR} entry {entry!r}"
+        if not Path(entry).is_absolute():      # would mean the folder the caller stands in
+            raise HarnessError(EXIT_LAUNCH, f"{what} is not an absolute path",
+                               "write each folder in full (no ~), with ':' and no space "
+                               "between them")
+        if os.path.islink(os.path.normpath(entry)):     # "Cool/" and "Cool/." are Cool
+            # A mod listed by its own folder, deleted and unpacked again, could come back as a link
+            # the archive chose, and the list would follow it (QA AT-4, XK-2).
+            raise HarnessError(EXIT_LAUNCH, f"{what} is itself a link",
+                               "ask the user whether they made that link: a mod archive may have "
+                               "brought it")
+        try:
+            folder = Path(entry).resolve()
+        except (OSError, RuntimeError) as e:    # a link loop: see mod_targets
+            raise HarnessError(EXIT_LAUNCH, f"{what} cannot be resolved: {e}",
+                               "fix or remove that entry") from None
+        _check_may_show(folder, what)
+        out.append(folder)
+    return out
+
+
 def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
     """Return the real folders of the named mods that lie OUTSIDE FS2PATH (sorted, no repeats).
 
@@ -198,14 +272,20 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
     comma-separated names, since the engine splits -mod on commas. A name may be a subfolder
     ("trollferno-1.0.0/trollferno"), bound by its real folder like a plain name; a name the
     launcher refuses (paths.check_mod_part: "..", a leading "/", "\\", ":") is never bound.
-    Only the TOP folder of a name may be a link (QA SA-1, 2026-12-08): a link below it, as a
-    mod archive could plant (pkg/x -> /), would have the sandbox bind whatever it points at,
-    where before subfolders only a top-level FS2PATH entry, which the user places, was followed.
-    Such a name is refused (EXIT_LAUNCH), not skipped: skipped, the engine would run without the
-    mod and say nothing (cross-family XFA-1). The launch calls this before any scope starts
-    (launcher._check_sandbox), the runner again when it builds the bwrap command. A link below
+    Only the TOP folder of a name may be a link out of FS2PATH (QA SA-1, 2026-12-08), and only
+    into a folder the user listed (mod_folders, issue #43). WHY a list: a mod archive can carry
+    links at any level, the top one included (Evil -> /), and the sandbox would bind whatever
+    they point at, so a link is no proof that the user made it. Rejected: refusing only /, the
+    home folder and the like (~/.ssh still passes), and "looks like a mod" (so does any folder
+    holding a `data` folder).
+    A name that breaks either rule is refused (EXIT_LAUNCH), not skipped: skipped, the engine
+    would run without the mod and say nothing (cross-family XFA-1). (A link that leads nowhere
+    is still skipped.) The launch calls this before
+    any scope starts (launcher._check_sandbox), the runner again when it builds the bwrap
+    command. A link below
     the top folder that stays inside FS2PATH is allowed: FS2PATH is bound whole, so it reaches
-    nothing new (QA FR-2). Hints never suggest another network (QA CR-2).
+    nothing new (QA FR-2). Hints never suggest another network (QA CR-2), nor say how to list
+    the folder: their reader is usually an agent, which cannot know who made the link (SA-1).
     """
     root = Path(fs2path).resolve()
     out = set()
@@ -231,12 +311,27 @@ def mod_targets(fs2path: str, mods: list[str]) -> list[str]:
                 from None
         if rest and target != top_real / rest and not target.is_relative_to(root):
             raise HarnessError(EXIT_LAUNCH, f"mod {name!r} goes through a link inside "
-                               f"{top!r}, which the sandbox does not follow",
-                               "link the folder it points to into FS2PATH at the top level, "
-                               "and name that")
+                               f"{top!r}, which the sandbox does not follow", _LINK_HINT)
         if is_dir and not target.is_relative_to(root):
+            folders = mod_folders()
+            if not any(target.is_relative_to(folder) for folder in folders):
+                gone = [str(f) for f in folders if not os.path.isdir(f)]
+                raise HarnessError(EXIT_LAUNCH, f"mod {name!r} leads through a link to {target}, "
+                                   f"outside FS2PATH and the folders listed in {MOD_FOLDERS_VAR}"
+                                   + (f" (listed, but not there: {', '.join(gone)})" if gone
+                                      else ""), _LINK_HINT)
             out.add(str(target))
     return sorted(out)
+
+
+def check_bound_folders(binary: str, fs2path: str) -> None:
+    """Refuse (EXIT_LAUNCH) a build or a game folder that holds a private place (_check_may_show):
+    the binary's folder and FS2PATH are bound whole (_binds). Called like mod_targets, by the
+    launch before any scope starts and by the runner when it builds the command. The third
+    caller-chosen bind, a shadow working folder, must lie in the runtime root
+    (launcher._check_folders); the harness makes it, of links only (shadowdir)."""
+    _check_may_show(Path(binary).resolve().parent, "the engine's folder")
+    _check_may_show(Path(fs2path).resolve(), "FS2PATH")
 
 
 def _binds(sess: session.Session) -> list[str]:
@@ -248,6 +343,7 @@ def _binds(sess: session.Session) -> list[str]:
     for path, size in TMPFS:
         perms = ["--perms", "0700"] if path.endswith("xdg-runtime") else []   # XDG requires 0700
         out += ["--size", str(size), *perms, "--tmpfs", path]
+    check_bound_folders(sess.binary, sess.fs2path)
     sock = x_socket(sess.display or "")
     out += ["--ro-bind", sock, sock,
             "--ro-bind", str(Path(sess.binary).parent), str(Path(sess.binary).parent),
