@@ -450,9 +450,13 @@ end)
 -- The engine's Accept button (fiction_viewer_exit, missionui/fictionviewer.cpp) goes to the
 -- command briefing, else the red alert screen, else the briefing; the skip must pick the same.
 
+-- The two library functions the skips may call, as features.scan_bytes lists them for a build
+-- that has them (switches.lua_names).
+local LUA_NAMES = { "hasCommandBriefing", "isRedAlertMission" }
+
 local function fiction_skip(W, cmd_brief, red_alert, switches)
 	W.cmd_brief, W.red_alert = cmd_brief, red_alert
-	local H = boot(W, switches or { skip_command_briefing = true })
+	local H = boot(W, switches or { skip_command_briefing = true, lua_names = LUA_NAMES })
 	W.state = "GS_STATE_FICTION_VIEWER"
 	frames(H, 3)              -- more than one frame: the hook must post once, not every frame
 	return H
@@ -490,8 +494,17 @@ end)
 test("fiction_viewer_is_left_up_without_skip_command_briefing", function(W)
 	-- skip_briefing alone leaves the command briefing up (test_stages_engine); the fiction
 	-- viewer comes before it, so it stays up too.
-	fiction_skip(W, true, false, { skip_briefing = true })
+	fiction_skip(W, true, false, { skip_briefing = true, lua_names = LUA_NAMES })
 	eq(#W.posted, 0, "nothing posted")
+end)
+
+test("fiction_viewer_skip_without_the_scanned_names_reports_instead_of_reading_them", function(W)
+	-- QA FR-2: a build where the harness did not find the names (older, or an unscannable packed
+	-- AppImage: lua_names nil) must not read them (fatal); the switch says why it stopped.
+	local H = fiction_skip(W, false, false, { skip_command_briefing = true })
+	eq(W.fatal, nil, "no read of a missing name")
+	eq(#W.posted, 0, "nothing posted")
+	has(H.switch_status.skip_command_briefing, "failed: the fiction viewer was not skipped")
 end)
 
 test("fiction_viewer_skip_that_the_engine_refuses_is_reported", function(W)
@@ -516,17 +529,39 @@ test("fiction_viewer_is_skipped_again_after_a_restart", function(W)
 	frames(H, 1)
 	W.state = "GS_STATE_FICTION_VIEWER"
 	frames(H, 1)
-	eq(W.posted[#W.posted], "GS_EVENT_START_BRIEFING", "skipped again")
+	eq(#W.posted, 2, "posted again on re-entry (QA FR-1)")
+	eq(W.posted[2], "GS_EVENT_START_BRIEFING", "skipped again")
 	eq(H.switch_status.skip_command_briefing, "done", "status")
 end)
 
 test("command_briefing_skip_goes_to_red_alert_for_a_red_alert_mission", function(W)
 	-- QA CR-2: cmd_brief_exit (missionui/missioncmdbrief.cpp) posts GS_EVENT_RED_ALERT there.
 	W.red_alert = true
-	local H = boot(W, { skip_command_briefing = true })
+	local H = boot(W, { skip_command_briefing = true, lua_names = LUA_NAMES })
 	W.state = "GS_STATE_CMD_BRIEF"
 	frames(H, 1)
 	eq(W.posted[#W.posted], "GS_EVENT_RED_ALERT", "event")
+	eq(H.switch_status.skip_command_briefing, "done", "status")
+end)
+
+test("command_briefing_skip_goes_to_the_briefing_for_any_other_mission", function(W)
+	-- QA FR-4: the other branch of cmd_brief_exit.
+	local H = boot(W, { skip_command_briefing = true, lua_names = LUA_NAMES })
+	W.state = "GS_STATE_CMD_BRIEF"
+	frames(H, 1)
+	eq(#W.posted, 1, "posted once")
+	eq(W.posted[1], "GS_EVENT_START_BRIEFING", "event")
+end)
+
+test("command_briefing_skip_without_the_scanned_name_posts_the_briefing_as_before", function(W)
+	-- QA FR-2: without mn.isRedAlertMission in the scan the skip must not read it (fatal) and
+	-- keeps its behaviour from before 2026-12-16.
+	W.red_alert = true
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_CMD_BRIEF"
+	frames(H, 1)
+	eq(W.fatal, nil, "no read of a missing name")
+	eq(W.posted[#W.posted], "GS_EVENT_START_BRIEFING", "event")
 	eq(H.switch_status.skip_command_briefing, "done", "status")
 end)
 

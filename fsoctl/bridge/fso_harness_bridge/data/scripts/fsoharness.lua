@@ -161,6 +161,17 @@ function H.on_state(name, fn, switch)
 	H.state_hooks[#H.state_hooks + 1] = { name = name, fn = fn, switch = switch }
 end
 
+-- True when the harness found the optional library function `name` in this engine binary
+-- (switches.lua_names, from fsoctl/features.py LUA_NAMES). Call such a function only after this:
+-- reading a name a library lacks is fatal, past pcall.
+function H.has_lua(name)
+	if type(H.switches.lua_names) ~= "table" then return false end
+	for _, n in ipairs(H.switches.lua_names) do
+		if n == name then return true end
+	end
+	return false
+end
+
 -- Record a stage switch's outcome; a failure also counts as a bridge error, so the heartbeat's
 -- errors / last_error show it without a bridge_info call.
 function H.set_switch(name, outcome)
@@ -1556,12 +1567,17 @@ end, "multi_join")
 -- The event is the one the screen's own Accept button posts (fiction_viewer_exit in
 -- missionui/fictionviewer.cpp): command briefing, else red alert, else briefing; the skips for
 -- those screens then take over. ui.FictionViewer has no accept function, hence the copy.
--- mn.hasCommandBriefing (2022-08) is read without a guard: on a library table a missing name is a
--- fatal "Could not find index" (scripting/ade.cpp), so an `and` guard would end the session
--- itself (QA CR-1). The briefing skip below already needs ui.Briefing.commitToMission (2022-09),
--- so no build this bridge works on lacks it.
+-- mn.hasCommandBriefing (2022-08) and mn.isRedAlertMission (2020-08) are called only when the
+-- harness found them in the engine binary (switches.lua_names, fsoctl/features.py): on a library
+-- table a missing name is a fatal "Could not find index" (scripting/ade.cpp), so no Lua guard can
+-- test for one (QA CR-1, FR-2). Without them the screen cannot be chosen, and the switch says so.
 H.on_state("GS_STATE_FICTION_VIEWER", function()
 	if not H.switches.skip_command_briefing then return end
+	if not (H.has_lua("hasCommandBriefing") and H.has_lua("isRedAlertMission")) then
+		H.set_switch("skip_command_briefing", "failed: the fiction viewer was not skipped: this "
+			.. "build's mn.hasCommandBriefing/isRedAlertMission were not found by the harness")
+		return
+	end
 	local next_event = "GS_EVENT_START_BRIEFING"
 	if mn.hasCommandBriefing() then next_event = "GS_EVENT_CMD_BRIEF"
 	elseif mn.isRedAlertMission() then next_event = "GS_EVENT_RED_ALERT" end
@@ -1578,10 +1594,12 @@ end, "skip_command_briefing")
 
 -- Like the fiction viewer's, this posts what the screen's own exit posts (cmd_brief_exit in
 -- missionui/missioncmdbrief.cpp): the red alert screen for a red-alert mission, else the briefing
--- (QA CR-2; until 2026-12-16 it always posted the briefing, which the spec never said).
+-- (QA CR-2; until 2026-12-16 it always posted the briefing, which the spec never said). On a
+-- build where the harness did not find mn.isRedAlertMission it posts the briefing, as before.
 H.on_state("GS_STATE_CMD_BRIEF", function()
 	if not H.switches.skip_command_briefing then return end
-	local next_event = mn.isRedAlertMission() and "GS_EVENT_RED_ALERT" or "GS_EVENT_START_BRIEFING"
+	local red = H.has_lua("isRedAlertMission") and mn.isRedAlertMission()
+	local next_event = red and "GS_EVENT_RED_ALERT" or "GS_EVENT_START_BRIEFING"
 	local ok = ba.postGameEvent(ba.GameEvents[next_event])
 	H.event("skip command briefing: " .. next_event .. " -> " .. tostring(ok))
 	H.set_switch("skip_command_briefing", ok and "done" or "failed: postGameEvent returned false")

@@ -78,3 +78,20 @@ def test_an_unsearchable_bin_reads_as_the_script_not_a_traceback(tmp_runtime, tm
         assert features.of(str(apprun))["scanned"] is False
     finally:
         (root / "bin").chmod(0o755)
+
+
+def test_the_optional_lua_names_are_scanned_and_reach_the_bridge(tmp_runtime, tmp_path):
+    """The library functions the briefing skips may call (features.LUA_NAMES) are found in the
+    image, a build without them lists none, and the bridge calls only names from that list
+    (issue #60 review FR-2: a name a library lacks is fatal, so Lua cannot test for it)."""
+    found = features.scan_bytes(b"\0hasCommandBriefing\0isRedAlertMission\0")
+    assert found["lua"] == ["hasCommandBriefing", "isRedAlertMission"] and found["scanned"]
+    assert features.scan_bytes(b"\0-seed\0")["lua"] == []
+    lua = (REPO / "fsoctl/bridge/fso_harness_bridge/data/scripts/fsoharness.lua").read_text(
+        encoding="utf-8")
+    called = set(re.findall(r"\bmn\.(hasCommandBriefing|isRedAlertMission)\(", lua))
+    gated = set(re.findall(r'H\.has_lua\("([A-Za-z]+)"\)', lua))
+    assert called == set(features.LUA_NAMES) and called <= gated, (called, gated)
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"\0On Ship Damage\0isRedAlertMission\0")
+    assert features.of(str(exe))["lua"] == ["isRedAlertMission"]

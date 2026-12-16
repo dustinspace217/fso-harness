@@ -31,7 +31,6 @@ def _mission_text(fs2: Path) -> str:
     pytest.skip(f"{MISSION} is in no .vp archive of {fs2}")
 
 
-
 def _fiction_mod(fs2: Path, keep_command_briefing: bool, red_alert: bool = False) -> dict:
     """A scratch mod holding hfic.fs2 (the test mission with a fiction viewer stage) and its
     text. With keep_command_briefing False the command briefing section is cut out, so the
@@ -56,11 +55,14 @@ def _fiction_mod(fs2: Path, keep_command_briefing: bool, red_alert: bool = False
     return mod
 
 
+def _bridge_lines(sid: str) -> list[str]:
+    """The bridge's event log lines without their "frame N STATE: " prefix (bridge_info)."""
+    return [e.split(": ", 1)[1] for e in launcher.bridge_info(sid)["events"]]
+
+
 def _skip_lines(sid: str) -> list[str]:
-    """The bridge's "skip fiction viewer: <event> -> <ok>" log lines, without their frame and
-    state prefix (bridge_info's events read "frame N STATE: text")."""
-    lines = launcher.bridge_info(sid)["events"]
-    return [e.split(": ", 1)[1] for e in lines if "skip fiction viewer" in e]
+    """The bridge's "skip fiction viewer: <event> -> <ok>" log lines."""
+    return [e for e in _bridge_lines(sid) if e.startswith("skip fiction viewer")]
 
 
 def _launch(fso: str, mod: dict, **skips) -> str:
@@ -117,7 +119,25 @@ def test_a_red_alert_mission_goes_from_the_fiction_viewer_to_the_red_alert_scree
         assert hb["switches"]["skip_command_briefing"] == "done", hb
         assert hb["switches"]["skip_briefing"] == "done", hb
         assert _skip_lines(sid) == ["skip fiction viewer: GS_EVENT_RED_ALERT -> true"]
+        # QA FR-3: the red alert screen was shown and its skip started the mission; the
+        # briefing's commit (which also sets skip_briefing "done") never ran
+        lines = _bridge_lines(sid)
+        assert "skip red alert screen -> true" in lines, lines
+        assert not [e for e in lines if e.startswith("skip briefing")], lines
     _run(engine_env, False, {"skip_command_briefing": True, "skip_briefing": True}, check,
+         red_alert=True)
+
+
+def test_a_red_alert_mission_with_a_command_briefing_goes_on_to_the_red_alert_screen(
+        engine_env, tmp_runtime):
+    # QA FR-7: fiction viewer -> command briefing -> red alert screen (cmd_brief_exit) -> gameplay.
+    def check(sid):
+        wait_hb(sid, lambda h: h.get("state") == "GS_STATE_GAME_PLAY", "GS_STATE_GAME_PLAY")
+        lines = _bridge_lines(sid)
+        assert "skip fiction viewer: GS_EVENT_CMD_BRIEF -> true" in lines, lines
+        assert "skip command briefing: GS_EVENT_RED_ALERT -> true" in lines, lines
+        assert "skip red alert screen -> true" in lines, lines
+    _run(engine_env, True, {"skip_command_briefing": True, "skip_briefing": True}, check,
          red_alert=True)
 
 

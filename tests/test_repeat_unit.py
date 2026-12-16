@@ -142,7 +142,7 @@ def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
     monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": True},
                                                    "hooks": ["On Ship Damage"]})
     sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
-    assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "poll_events": True,
+    assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "lua_names": [], "poll_events": True,
                   "observe": launcher.OBSERVE_LEVEL}
     # a build without -seed gets none: the engine would show a dialog for an unknown flag (WP-11)
     monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": False},
@@ -165,7 +165,7 @@ def test_a_build_whose_strings_are_hidden_is_reported_as_unscanned():
     note = features.repeatability(3, [], {"flags": {}, "hooks": [], "scanned": False})["notes"]
     assert any("could not be scanned" in n for n in note)
     assert launcher._repeat_switches(LaunchRequest(binary="x", kind="qtfred")) == {
-        "seed": None, "hooks": [], "poll_events": False, "observe": 0}
+        "seed": None, "hooks": [], "lua_names": [], "poll_events": False, "observe": 0}
 
 
 def test_a_requested_seed_that_is_not_passed_is_named_in_the_warnings():

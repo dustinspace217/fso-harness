@@ -30,8 +30,13 @@ FLAGS = ("-seed", "-headless", "-fixed_dt", "-max_sim_time", "-sim_result")
 HOOKS = ("On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
          "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
          "On Mission About To End", "On Load Complete", "On State End")
+# Library functions the bridge calls only when the build has them (issue #60 review, FR-2): a
+# name a Lua library lacks is a fatal "Could not find index" (scripting/ade.cpp), so an `and`
+# guard in Lua cannot test for one. mn.hasCommandBriefing is 2022-08, mn.isRedAlertMission
+# 2020-08; both are plain strings in the engine image (the ADE_FUNC names).
+LUA_NAMES = ("hasCommandBriefing", "isRedAlertMission")
 _CACHE = "engine-features.json"
-_FORMAT = "2"
+_FORMAT = "3"
 _CACHE_MAX_ENTRIES = 64        # builds remembered; the oldest entries go first
 
 
@@ -41,13 +46,16 @@ def _key(binary: Path) -> str:
     when it was made, so after fsoctl adds a hook or flag a cached build would report the new name
     missing for good (QA CR-6, 2026-12-05)."""
     st = binary.stat()
-    # _FORMAT: bumped when the cached answer's shape changes ("scanned" added, QA FR6-1)
-    names = hashlib.sha256("\0".join((_FORMAT, *FLAGS, *HOOKS)).encode()).hexdigest()[:12]
+    # _FORMAT: bumped when the cached answer's shape changes ("scanned" added, QA FR6-1; "lua"
+    # added 2026-12-16)
+    names = hashlib.sha256("\0".join((_FORMAT, *FLAGS, *HOOKS, *LUA_NAMES)).encode()
+                           ).hexdigest()[:12]
     return f"{binary.resolve()}|{st.st_size}|{st.st_mtime_ns}|{names}"
 
 
 def scan_bytes(data) -> dict:
-    """Return {"flags": {name: bool}, "hooks": [names], "scanned": bool} for an engine image
+    """Return {"flags": {name: bool}, "hooks": [names], "lua": [names], "scanned": bool} for an
+    engine image
     (bytes or mmap). scanned is False when none of the names was found. That is read as a file
     that hides its strings (a packed AppImage keeps the engine in a compressed squashfs, a wrapper
     script has none), not as an engine that lacks every one of them (QA FR6-1)."""
@@ -55,7 +63,9 @@ def scan_bytes(data) -> dict:
         return data.find(b"\0" + name.encode() + b"\0") >= 0
     flags = {f: has(f) for f in FLAGS}
     hooks = [h for h in HOOKS if has(h)]
-    return {"flags": flags, "hooks": hooks, "scanned": any(flags.values()) or bool(hooks)}
+    lua = [n for n in LUA_NAMES if has(n)]
+    return {"flags": flags, "hooks": hooks, "lua": lua,
+            "scanned": any(flags.values()) or bool(hooks) or bool(lua)}
 
 
 def _scan_file(binary: Path) -> dict:
@@ -98,17 +108,17 @@ def of(binary: str) -> dict:
     try:
         key = _key(b)
     except OSError:
-        return {"flags": dict.fromkeys(FLAGS, False), "hooks": [], "scanned": False}
+        return {"flags": dict.fromkeys(FLAGS, False), "hooks": [], "lua": [], "scanned": False}
     cache = paths.runtime_root() / _CACHE
     entries = _load_cache(cache)
     hit = entries.get(key)
     if isinstance(hit, dict) and isinstance(hit.get("flags"), dict) and isinstance(
-            hit.get("hooks"), list):
+            hit.get("hooks"), list) and isinstance(hit.get("lua"), list):
         return hit
     try:
         found = _scan_file(b)
     except (OSError, ValueError):
-        return {"flags": dict.fromkeys(FLAGS, False), "hooks": [], "scanned": False}
+        return {"flags": dict.fromkeys(FLAGS, False), "hooks": [], "lua": [], "scanned": False}
     entries.pop(key, None)
     entries[key] = found
     _store(cache, entries)
