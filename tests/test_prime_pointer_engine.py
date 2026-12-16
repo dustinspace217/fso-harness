@@ -6,11 +6,13 @@ on, the hook mod scripts such as axui.lua keep their pointer position with; meas
 fix (2026-12-16): 0 calls by gameplay. WHY a real engine: whether a pointer move becomes an SDL
 motion event, and that event runs the hook, is the engine's and SDL's doing.
 """
+import functools
 from pathlib import Path
 
 import pytest
 
 from fsoctl import display, game, launcher, scratch, xinput
+from fsoctl.errors import HarnessError
 from fsoctl.launcher import LaunchRequest
 from tests.engine_helpers import MISSION, MODS, wait_hb
 
@@ -23,13 +25,17 @@ $On Game Init:
 PRIME_CHECK_MOVES = 0
 engine.addHook("On Mouse Moved", function() PRIME_CHECK_MOVES = PRIME_CHECK_MOVES + 1 end)
 ]
+$On Gameplay Start:
+[
+PRIME_CHECK_AT_START = PRIME_CHECK_MOVES
+]
 #End
 """
 
 
 def _moves_by_gameplay(fso, disp: str) -> tuple[int, list]:
     """Launch the test mission with every skip on display `disp` and the counter mod; return the
-    On Mouse Moved count at gameplay and the launch warnings."""
+    On Mouse Moved count when gameplay began (-1 if the snapshot never ran) and the warnings."""
     mod = scratch.create("pointer prime test")
     sid = None
     try:
@@ -40,7 +46,10 @@ def _moves_by_gameplay(fso, disp: str) -> tuple[int, list]:
                                           skip_briefing=True, allow_eval=True, display=disp))
         sid = r["id"]
         wait_hb(sid, lambda h: h.get("state") == "GS_STATE_GAME_PLAY", "GS_STATE_GAME_PLAY")
-        return int(game.lua(sid, "return PRIME_CHECK_MOVES")["value"]), r["warnings"]
+        # the count when gameplay began: the move must land BEFORE it (QA WP-2: in gameplay a
+        # created pilot steers with the mouse, and on Windows relative mode ignores posted moves)
+        at_start = game.lua(sid, "return tostring(PRIME_CHECK_AT_START)")["value"]
+        return (int(at_start) if at_start != "nil" else -1), r["warnings"]
     finally:
         try:
             if sid:
@@ -49,15 +58,25 @@ def _moves_by_gameplay(fso, disp: str) -> tuple[int, list]:
             scratch.remove(mod["name"])
 
 
+@functools.cache
+def _has_mouse_moved_hook(binary: str) -> bool:
+    """The hook name as a NUL-delimited string in the engine image (features.HOOKS lists only the
+    bridge's own hooks); read once per binary (QA FR-7)."""
+    return b"\0On Mouse Moved\0" in Path(binary).read_bytes()
+
+
 @pytest.fixture(params=["weston", "xvfb"])
 def disp(request, engine_env):
     """Both display servers (QA TA-3: the premise "nothing else moves the pointer" is per
-    display); Weston only where it can run. Skips a build without the hook the counter uses (an
-    unknown addHook name ends the session, TA-6)."""
-    if request.param == "weston" and not display._has_program("weston"):
-        pytest.skip("weston is not installed")
-    # features.HOOKS lists only the bridge's own hooks, so look for the name as the scan does
-    if b"\0On Mouse Moved\0" not in Path(engine_env[1]).read_bytes():
+    display); Weston only where display.choose would take it (QA FR-2: Xwayland, a render node
+    and enough video memory too). Skips a build without the hook the counter uses (an unknown
+    addHook name ends the session, TA-6)."""
+    if request.param == "weston":
+        try:
+            display.choose("weston", "real")
+        except HarnessError as e:
+            pytest.skip(f"weston cannot run here: {e.message}")
+    if not _has_mouse_moved_hook(str(engine_env[1])):
         pytest.skip("this build has no On Mouse Moved hook to count with")
     return request.param
 

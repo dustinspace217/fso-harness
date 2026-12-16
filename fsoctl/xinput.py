@@ -317,7 +317,9 @@ def move(sid: str, x: int, y: int) -> dict:
 # (#61), so only a relaunch gives the engine a first move there (QA CR-3).
 _PRIME_NOTE = ("pointer: the engine got no first mouse move ({}); a mod script that keeps the "
                "pointer from On Mouse Moved (axui, proBox) may read none until {} (#62)")
-_PRIME_REPAIR = {"linux": "you `move` the pointer", "windows": "a relaunch"}
+# Two moves: the first after the pointer enters gives the engine no delta (see prime_pointer).
+_PRIME_REPAIR = {"linux": "you `move` the pointer twice, to two different points",
+                 "windows": "a relaunch"}
 
 
 def prime_pointer(sess: session.Session) -> str | None:
@@ -333,23 +335,28 @@ def prime_pointer(sess: session.Session) -> str | None:
 
     Linux: warp into the window's middle (a real cursor may start anywhere), then move 2 px. The
     engine runs the hook only for a non-zero delta (io/mouse.cpp mouse_event), the first motion
-    after the pointer enters gives none (SDL clears its last position on a new mouse focus), and a
-    window drawn larger than the game's render size scales 1 px down to 0 (QA CR-4, TA-10).
-    Windows: two posted moves on the session's own desktop. The second carries a delta. SDL then
-    asks for leave tracking, the real cursor is elsewhere, and its leave handling moves the pointer
-    to where the real cursor maps: another delta, of any size (QA CR-1, read from SDL 3.4
-    SDL_windowsevents.c). Either runs the hook; both land before gameplay.
-    A standalone has no window and a --visible Windows session has the user's own pointer: neither
-    is touched. A failure is a warning, not a failed launch: the game itself runs either way.
+    after the pointer enters gives none (SDL clears its last position on a new mouse focus), and
+    a window drawn up to twice the game's render size would scale 1 px down to 0 (QA CR-4, TA-10).
+    Windows: two posted moves to the engine's window (on the session's own desktop, or on the
+    user's for --visible: a posted message moves no real pointer). Measured in the VM
+    (probe-results section 29): the hook runs once, on the second move (position cx + 2, cy),
+    before gameplay begins. SDL's leave handling may then put the engine's pointer where the
+    user's real cursor maps into the window (SDL 3.4 SDL_windowsevents.c, read, not seen to run
+    the hook), so its resting place on Windows can depend on the user's mouse.
+    Measured on both systems: the move lands before On Gameplay Start (SM1-01 with every skip).
+    A standalone has no window and is skipped. A failure is a warning, not a failed launch: the
+    game itself runs either way.
     """
     if sess.kind != "game" or sess.role == "standalone":
         return None
-    repair = _PRIME_REPAIR.get(platform.NAME, "a relaunch")
+    if platform.NAME not in _PRIME_REPAIR:
+        return None                       # no session runs on any other system yet
+    repair = _PRIME_REPAIR[platform.NAME]
     try:
         if platform.NAME == "linux":
             _move(sess, sess.width // 2, sess.height // 2)
             _x(sess, "xdotool", "mousemove_relative", "--", "2", "0")
-        elif platform.NAME == "windows" and sess.desktop:
+        else:
             from .platform import win_desktop  # noqa: PLC0415 - imports Windows-only DLLs on use
             cx, cy = sess.width // 2, sess.height // 2
             points = [(cx, cy), (cx + 2, cy)]

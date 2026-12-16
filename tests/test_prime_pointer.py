@@ -3,15 +3,15 @@
 A harness session never sees the pointer move unless an agent moves it, and mod scripts that keep
 the position only from the On Mouse Moved hook (axui.lua: proBox in tss, Solaris, tvwp) compare
 nil and end the session at the first click. The real move is measured in the engine tier
-(tests/test_prime_pointer_engine.py) and on Windows in the VM
-(fso-harness-artifacts/qa-2026-12-16-i62/win_prime_check.py); here: who gets it, with what, and
-what a failure says.
+(tests/test_prime_pointer_engine.py) and on Windows in the VM (probe-results section 29); here:
+who gets it, with what, and what a failure says.
 """
+import subprocess
 from types import SimpleNamespace
 
 import pytest
 
-from fsoctl import platform, xinput
+from fsoctl import platform, xinput, xwin
 from fsoctl.errors import EXIT_NOT_FOUND, HarnessError
 from fsoctl.platform import win_desktop
 
@@ -20,7 +20,8 @@ pytestmark = pytest.mark.pointer_prime
 
 def _sess(**kw):
     """A stand-in session record with the fields prime_pointer reads."""
-    base = {"kind": "game", "role": None, "desktop": None, "engine_pid": 4242, "width": 1280,
+    base = {"kind": "game", "role": None, "desktop": None, "engine_pid": 4242, "window_pid": None,
+            "mission": None, "width": 1280,
             "height": 720, "display": ":9"}
     return SimpleNamespace(**{**base, **kw})
 
@@ -64,7 +65,7 @@ def test_a_failed_move_on_linux_is_a_warning_naming_the_issue_and_the_repair(mon
     monkeypatch.setattr(xinput, "_x", broken)
     note = xinput.prime_pointer(_sess())
     assert note and note.startswith("pointer:") and "no display" in note and "#62" in note
-    assert "you `move` the pointer" in note
+    assert "you `move` the pointer twice, to two different points" in note   # QA WP-1
 
 
 def _fake_win_desktop(monkeypatch, accepted: int, seen: list):
@@ -99,10 +100,20 @@ def test_windows_without_an_engine_pid_asks_about_no_process(monkeypatch):
     assert seen[1][1] == 0
 
 
-def test_windows_visible_session_keeps_the_users_pointer(monkeypatch):
+def test_windows_visible_session_is_primed_on_the_users_desktop(monkeypatch):
+    # QA WP-4: an unattended --visible session has the same nil pointer; a posted message moves
+    # no real pointer, so it gets the same two moves, on the desktop it runs on (None)
     seen = []
     _fake_win_desktop(monkeypatch, 2, seen)
     assert xinput.prime_pointer(_sess(desktop=None)) is None
+    assert seen[0] == ("desktop", None) and len(seen[1][2]) == 2
+
+
+def test_another_system_is_left_alone(monkeypatch):
+    seen = []
+    _fake_win_desktop(monkeypatch, 2, seen)
+    monkeypatch.setattr(platform, "NAME", "macos")
+    assert xinput.prime_pointer(_sess()) is None
     assert seen == []
 
 
@@ -125,3 +136,14 @@ def test_windows_desktop_that_cannot_be_opened_is_a_warning(monkeypatch):
     monkeypatch.setattr(win_desktop, "on_desktop", gone)
     note = xinput.prime_pointer(_sess(desktop="fso-harness-s1"))
     assert note and "has the session ended?" in note and "a relaunch" in note
+
+
+def test_a_window_lookup_that_hangs_is_a_warning_not_a_failed_launch(monkeypatch):
+    # QA FR-1: xwin turns xdotool's timeout into a HarnessError, which prime_pointer reports
+    monkeypatch.setattr(platform, "NAME", "linux")
+
+    def hangs(*args, **kw):
+        raise subprocess.TimeoutExpired(["xdotool"], 10)
+    monkeypatch.setattr(xwin.subprocess, "run", hangs)
+    note = xinput.prime_pointer(_sess())
+    assert note and note.startswith("pointer:") and "no answer" in note

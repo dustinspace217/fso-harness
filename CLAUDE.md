@@ -210,7 +210,10 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
     it has none.
   - No sandbox, no private network, no matches, no sound, no editors, no input verbs on
     Windows yet: each refuses by name (`platform.needs_linux`). Never make one "work" by
-    weakening the refusal.
+    weakening the refusal. The one input a Windows session gets is the launch's first mouse
+    move (xinput.prime_pointer, issue #62): two posted WM_MOUSEMOVE, not a verb, because a
+    posted move reaches the engine but does not keep its position and posted keys do not reach
+    it at all on a hidden desktop (probe-results section 29, issue #61).
 - **Optional engine hooks only by name from the binary** (2026-12-05): `engine.addHook` with a
   name the build lacks raises LuaError, which ends a `-noninteractive` session. fsoctl/features.py
   finds each hook name (and each flag) as a NUL-delimited string in the engine binary, caches it

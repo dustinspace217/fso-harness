@@ -664,3 +664,24 @@ fires ("HEnd Never"). Each was read with the bridge's own `is-event-true-delay` 
   `code/mission/missiongoals.cpp`).
 - So On State End is the one moment the bridge's `-delay` reads (`H.event_status`) give the
   run's own last statuses. The bridge's final look (`H.final_look`) is taken there.
+
+## 29. The engine's first mouse move (2026-12-16, issue #62)
+
+Measured with a scratch mod counting the `On Mouse Moved` hook from Game Init and snapshotting the
+count at `On Gameplay Start` (tests/test_prime_pointer_engine.py), SM1-01 with every skip:
+- Without the harness's move: 0 hook calls by gameplay, on Linux (26.3, Weston and Xvfb) and on
+  Windows (VM, 26.2.0, the session's own desktop). A player's game always has had moves.
+- Mods that keep the pointer only from that hook then hold nil: axui.lua (tss, Solaris, tvwp and
+  other mods) sets MouseX/MouseY only in its hook (axui.lua:9, 1273) and compares them at a click
+  (proBox `$On Mouse Released` -> `AXUI:IsMouseOver`, axui.lua:1297), which ends the session.
+- The hook runs only for a non-zero delta (`io/mouse.cpp` mouse_event); the delta is SDL's, and
+  SDL clears its last position on a new mouse focus, so the first motion after the pointer enters
+  carries none (SDL 3.4 `SDL_mouse.c`). `io.forceMousePosition` moves nothing unless the window is
+  in front (`mouse_force_pos`, `os_foreground`).
+- With the move (xinput.prime_pointer, right after the bridge's first frame): Linux, a warp into
+  the window then 2 px: 1+ calls, all before On Gameplay Start (both displays). Windows, two posted
+  WM_MOUSEMOVE: 1 call, before On Gameplay Start, at (cx + 2, cy), the second post. On a hidden
+  Windows desktop posted keys do not reach the engine and posted moves do not keep their position
+  (it returns to the window centre, where the real cursor maps; SetForegroundWindow and
+  SendInput are refused there): issue #61.
+
