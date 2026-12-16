@@ -281,7 +281,7 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
     pilot: "chooser" | "existing:NAME" (needs pilot_source: a folder holding that pilot's files)
     | "create:NAME". mods: comma-separated mod folders in FS2PATH; a package subfolder with /
     (e.g. "trollferno-1.0.0/trollferno"). Startup stages can each be skipped: skip_movies,
-    dismiss_popups, skip_command_briefing (and a fiction viewer, 2022+ builds), skip_briefing
+    dismiss_popups, skip_command_briefing (with any fiction viewer before it), skip_briefing
     (with mission = straight into gameplay). allow_eval enables lua/post_event. interactive
     drops -noninteractive (an engine Error() then waits on a dialog instead of ending the
     session). runtime is the hard limit in seconds after which the session is killed (default

@@ -454,7 +454,7 @@ reports them.
 | | |
 |---|---|
 | **Sessions** | `launch`, `status`, `stop`, `list`, `cleanup` |
-| **Startup stages** (launch flags, each independent) | `--skip-movies`, `--pilot chooser\|existing:NAME\|create:NAME`, `--dismiss-popups`, `--mission` (skips the main hall), `--skip-command-briefing` (also skips a fiction viewer, which comes before it, on builds from 2022-08 that the harness can scan), `--skip-briefing` (also the red alert screen) |
+| **Startup stages** (launch flags, each independent) | `--skip-movies`, `--pilot chooser\|existing:NAME\|create:NAME`, `--dismiss-popups`, `--mission` (skips the main hall), `--skip-command-briefing` (also skips a fiction viewer, which comes before it), `--skip-briefing` (also the red alert screen) |
 | **Look** | `screenshot` (crop/scale), `log` (tail, grep, problems: warnings/errors/asserts/Lua errors), `state` (game state, mission time, player, ships with position/forward vector/hull/shields/target, goals, events) |
 | **Act** | `sexp` (eval / number / run), `pilot` (axes and fire for N mission seconds), `autopilot on\|off`, `time` (compression %, pause, resume), `keys`, `click`, `drag`, `scroll`, `answer_popup`, `lua` and `post_event` (only with `--allow-eval`, audited) |
 | **Wait** | `wait_for` state / mission_time / event_true / event_false / goal / destroyed / departed / collision / damage (with target, attacker, lethal filters) / log regex (always bounded); `advance` (run N mission seconds or until a condition or interrupt, then pause) |
@@ -684,6 +684,11 @@ real match is reachable from the LAN like the stock game, but no LAN peer is set
 
 ## Limits (honest list)
 
+- **The startup skips need an engine from 2022-09 or later.** `--skip-briefing` calls
+  `ui.Briefing.commitToMission` (FSO PR #4656) and `--skip-command-briefing` reads
+  `mn.hasCommandBriefing` (#4584) and `mn.isRedAlertMission`; an engine without one of them ends
+  the session at that screen (a name a Lua library lacks is fatal). Launches without the skips
+  are not affected.
 - **No exact replay.** A single-player game launch passes a `-seed` (`replay` and `compare` reuse
   it), with two exceptions: a build that was scanned and has no such flag runs unseeded whatever
   is asked, and a build that could not be scanned (a packed AppImage) gets a seed only when you

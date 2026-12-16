@@ -450,13 +450,9 @@ end)
 -- The engine's Accept button (fiction_viewer_exit, missionui/fictionviewer.cpp) goes to the
 -- command briefing, else the red alert screen, else the briefing; the skip must pick the same.
 
--- The two library functions the skips may call, as features.scan_bytes lists them for a build
--- that has them (switches.lua_names).
-local LUA_NAMES = { "hasCommandBriefing", "isRedAlertMission" }
-
 local function fiction_skip(W, cmd_brief, red_alert, switches)
 	W.cmd_brief, W.red_alert = cmd_brief, red_alert
-	local H = boot(W, switches or { skip_command_briefing = true, lua_names = LUA_NAMES })
+	local H = boot(W, switches or { skip_command_briefing = true })
 	W.state = "GS_STATE_FICTION_VIEWER"
 	frames(H, 3)              -- more than one frame: the hook must post once, not every frame
 	return H
@@ -494,43 +490,8 @@ end)
 test("fiction_viewer_is_left_up_without_skip_command_briefing", function(W)
 	-- skip_briefing alone leaves the command briefing up (test_stages_engine); the fiction
 	-- viewer comes before it, so it stays up too.
-	fiction_skip(W, true, false, { skip_briefing = true, lua_names = LUA_NAMES })
+	fiction_skip(W, true, false, { skip_briefing = true })
 	eq(#W.posted, 0, "nothing posted")
-end)
-
--- A build that lacks a name: take it out of the stand-in, so a read reaches the strict __index
--- and records the fatal "Could not find index" the engine would raise (QA FR2-1).
-local function build_without(...)
-	for _, name in ipairs({ ... }) do rawset(mn, name, nil) end
-end
-
-test("fiction_viewer_skip_on_an_unscanned_build_reports_instead_of_reading_them", function(W)
-	-- QA FR-2: the harness could not read the binary (a packed AppImage: lua_names nil).
-	build_without("hasCommandBriefing", "isRedAlertMission")
-	local H = fiction_skip(W, false, false, { skip_command_briefing = true })
-	eq(W.fatal, nil, "no read of a missing name")
-	eq(#W.posted, 0, "nothing posted")
-	has(H.switch_status.skip_command_briefing, "could not scan this build")
-end)
-
-test("fiction_viewer_skip_on_a_build_without_the_names_reports_instead_of_reading_them", function(W)
-	-- QA FR2-1: scanned, and neither name is there (an engine before 2020-08).
-	build_without("hasCommandBriefing", "isRedAlertMission")
-	local H = fiction_skip(W, false, false, { skip_command_briefing = true, lua_names = {} })
-	eq(W.fatal, nil, "no read of a missing name")
-	eq(#W.posted, 0, "nothing posted")
-	has(H.switch_status.skip_command_briefing, "this build has no mn.hasCommandBriefing")
-end)
-
-test("fiction_viewer_skip_needs_both_names", function(W)
-	-- QA FR2-1: an engine from 2020-08 to 2022-08 has isRedAlertMission only; `and` -> `or` in
-	-- the gate would read the missing hasCommandBriefing.
-	build_without("hasCommandBriefing")
-	local H = fiction_skip(W, false, true,
-		{ skip_command_briefing = true, lua_names = { "isRedAlertMission" } })
-	eq(W.fatal, nil, "no read of a missing name")
-	eq(#W.posted, 0, "nothing posted")
-	has(H.switch_status.skip_command_briefing, "failed: the fiction viewer was not skipped")
 end)
 
 test("fiction_viewer_skip_that_the_engine_refuses_is_reported", function(W)
@@ -563,7 +524,7 @@ end)
 test("command_briefing_skip_goes_to_red_alert_for_a_red_alert_mission", function(W)
 	-- QA CR-2: cmd_brief_exit (missionui/missioncmdbrief.cpp) posts GS_EVENT_RED_ALERT there.
 	W.red_alert = true
-	local H = boot(W, { skip_command_briefing = true, lua_names = LUA_NAMES })
+	local H = boot(W, { skip_command_briefing = true })
 	W.state = "GS_STATE_CMD_BRIEF"
 	frames(H, 1)
 	eq(W.posted[#W.posted], "GS_EVENT_RED_ALERT", "event")
@@ -572,35 +533,11 @@ end)
 
 test("command_briefing_skip_goes_to_the_briefing_for_any_other_mission", function(W)
 	-- QA FR-4: the other branch of cmd_brief_exit.
-	local H = boot(W, { skip_command_briefing = true, lua_names = LUA_NAMES })
+	local H = boot(W, { skip_command_briefing = true })
 	W.state = "GS_STATE_CMD_BRIEF"
 	frames(H, 1)
 	eq(#W.posted, 1, "posted once")
 	eq(W.posted[1], "GS_EVENT_START_BRIEFING", "event")
-end)
-
-test("command_briefing_skip_with_only_isRedAlertMission_scanned_still_goes_to_red_alert", function(W)
-	-- QA FR2-1: an engine from 2020-08 to 2022-08 (has_lua's list holds this one name only).
-	build_without("hasCommandBriefing")
-	W.red_alert = true
-	local H = boot(W, { skip_command_briefing = true, lua_names = { "isRedAlertMission" } })
-	W.state = "GS_STATE_CMD_BRIEF"
-	frames(H, 1)
-	eq(W.fatal, nil, "no read of a missing name")
-	eq(W.posted[#W.posted], "GS_EVENT_RED_ALERT", "event")
-end)
-
-test("command_briefing_skip_without_the_scanned_name_posts_the_briefing_as_before", function(W)
-	-- QA FR-2: without mn.isRedAlertMission in the scan the skip must not read it (fatal) and
-	-- keeps its behaviour from before 2026-12-16.
-	build_without("isRedAlertMission")
-	W.red_alert = true
-	local H = boot(W, { skip_command_briefing = true, lua_names = {} })
-	W.state = "GS_STATE_CMD_BRIEF"
-	frames(H, 1)
-	eq(W.fatal, nil, "no read of a missing name")
-	eq(W.posted[#W.posted], "GS_EVENT_START_BRIEFING", "event")
-	eq(H.switch_status.skip_command_briefing, "done", "status")
 end)
 
 test("red_alert_screen_skip_enters_the_game_with_skip_briefing", function(W)

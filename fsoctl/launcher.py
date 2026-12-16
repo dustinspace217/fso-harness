@@ -1124,10 +1124,9 @@ def _repeat_switches(req: LaunchRequest) -> dict:
 
     "hooks" lists the hooks this build has (features.of); the bridge subscribes only to those,
     because engine.addHook with a name the build lacks ends a -noninteractive session.
-    "lua_names" does the same for optional library functions (features.LUA_NAMES).
     """
     if req.kind != "game":
-        return {"seed": None, "hooks": [], "lua_names": [], "poll_events": False, "observe": 0}
+        return {"seed": None, "hooks": [], "poll_events": False, "observe": 0}
     feats = features.of(req.binary)
     # -seed goes only to a build whose scan found it: an engine shows a dialog for a flag it does
     # not know (cmdline.cpp os_validate_parms; WP-11). A build that could not be scanned gets it
@@ -1140,9 +1139,6 @@ def _repeat_switches(req: LaunchRequest) -> dict:
     else:
         seed = None
     return {"seed": seed, "hooks": feats["hooks"] if scanned else None,
-            # Library functions the bridge may call (features.LUA_NAMES); None when unscanned, and
-            # the bridge then calls none of them.
-            "lua_names": feats.get("lua", []) if scanned else None,
             # The bridge compares mission event states once per mission second for the event
             # log (up to two sexp evaluations an event: all on a run's first pass, then 100 a pass).
             "poll_events": True,

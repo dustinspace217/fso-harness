@@ -678,8 +678,11 @@ source (`freespace2/freespace.cpp` GS_EVENT_START_GAME, `missionui/fictionviewer
   GS_EVENT_START_BRIEFING. The command briefing's exit (`cmd_brief_exit`) posts GS_EVENT_RED_ALERT
   for a red-alert mission, else GS_EVENT_START_BRIEFING. The red alert screen's Continue posts
   GS_EVENT_ENTER_GAME in single player (`multi_ts_commit_pressed` in multiplayer).
-- Lua sees the two facts the choice needs as `mn.hasCommandBriefing()` (2022-08) and
-  `mn.isRedAlertMission()` (2020-08); `ui.FictionViewer` has no accept function. Reading a name
+- Lua sees the two facts the choice needs as `mn.hasCommandBriefing()` (FSO PR #4584, 2022-08)
+  and `mn.isRedAlertMission()` (fs2open 8e108f7745, 2020-08); `ui.FictionViewer` has no accept
+  function. `ui.Briefing.commitToMission` (PR #4656, 2022-09) is newer than both.
+- A mission with no command briefing passes straight through that state: `cmd_brief_init`
+  returns early with no stages and `cmd_brief_do_frame` calls `cmd_brief_exit` (missioncmdbrief.cpp). Reading a name
   a library lacks (`mn.x` on an older build) is a fatal "Could not find index" (`scripting/ade.cpp`).
 - `+Red Alert:` in the mission info sets the red-alert flag after `+Flags:` is read
   (`missionparse.cpp` parse_mission_info): a test mission becomes red-alert by that line, not by a

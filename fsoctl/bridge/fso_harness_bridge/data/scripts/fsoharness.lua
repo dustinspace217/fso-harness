@@ -161,17 +161,6 @@ function H.on_state(name, fn, switch)
 	H.state_hooks[#H.state_hooks + 1] = { name = name, fn = fn, switch = switch }
 end
 
--- True when the harness found the optional library function `name` in this engine binary
--- (switches.lua_names, from fsoctl/features.py LUA_NAMES). Call such a function only after this:
--- reading a name a library lacks is fatal, past pcall.
-function H.has_lua(name)
-	if type(H.switches.lua_names) ~= "table" then return false end
-	for _, n in ipairs(H.switches.lua_names) do
-		if n == name then return true end
-	end
-	return false
-end
-
 -- Record a stage switch's outcome; a failure also counts as a bridge error, so the heartbeat's
 -- errors / last_error show it without a bridge_info call.
 function H.set_switch(name, outcome)
@@ -1567,21 +1556,14 @@ end, "multi_join")
 -- The event is the one the screen's own Accept button posts (fiction_viewer_exit in
 -- missionui/fictionviewer.cpp): command briefing, else red alert, else briefing; the skips for
 -- those screens then take over. ui.FictionViewer has no accept function, hence the copy.
--- mn.hasCommandBriefing (2022-08) and mn.isRedAlertMission (2020-08) are called only when the
--- harness found them in the engine binary (switches.lua_names, fsoctl/features.py): on a library
--- table a missing name is a fatal "Could not find index" (scripting/ade.cpp), so no Lua guard can
--- test for one (QA CR-1, FR-2). Without them the screen cannot be chosen, and the switch says so.
+-- mn.hasCommandBriefing (FSO PR #4584, 2022-08) and mn.isRedAlertMission (2020-08) are read with
+-- no guard: a name a library lacks is a fatal "Could not find index" (scripting/ade.cpp), so an
+-- `and` guard would end the session itself (QA CR-1), and both are older than
+-- ui.Briefing.commitToMission (FSO PR #4656, 2022-09), which the briefing skip below has always
+-- needed: the skips support engines from 2022-09 on (README Limits). A binary scan for the two
+-- names was tried and dropped as cost without a launch it could save (whole-PR review WP-1/WP-3).
 H.on_state("GS_STATE_FICTION_VIEWER", function()
 	if not H.switches.skip_command_briefing then return end
-	if not (H.has_lua("hasCommandBriefing") and H.has_lua("isRedAlertMission")) then
-		-- nil: the harness could not read the binary's names (install_hooks says the same for
-		-- hooks); a list: it read them and these are not there (an engine before 2022-08).
-		local why = type(H.switches.lua_names) == "table"
-			and "this build has no mn.hasCommandBriefing/isRedAlertMission (FSO before 2022-08)"
-			or "the harness could not scan this build (a packed AppImage: launch its extracted engine)"
-		H.set_switch("skip_command_briefing", "failed: the fiction viewer was not skipped: " .. why)
-		return
-	end
 	local next_event = "GS_EVENT_START_BRIEFING"
 	if mn.hasCommandBriefing() then next_event = "GS_EVENT_CMD_BRIEF"
 	elseif mn.isRedAlertMission() then next_event = "GS_EVENT_RED_ALERT" end
@@ -1598,12 +1580,10 @@ end, "skip_command_briefing")
 
 -- Like the fiction viewer's, this posts what the screen's own exit posts (cmd_brief_exit in
 -- missionui/missioncmdbrief.cpp): the red alert screen for a red-alert mission, else the briefing
--- (QA CR-2; until 2026-12-16 it always posted the briefing, which the spec never said). On a
--- build where the harness did not find mn.isRedAlertMission it posts the briefing, as before.
+-- (QA CR-2; until 2026-12-16 it always posted the briefing, which the spec never said).
 H.on_state("GS_STATE_CMD_BRIEF", function()
 	if not H.switches.skip_command_briefing then return end
-	local red = H.has_lua("isRedAlertMission") and mn.isRedAlertMission()
-	local next_event = red and "GS_EVENT_RED_ALERT" or "GS_EVENT_START_BRIEFING"
+	local next_event = mn.isRedAlertMission() and "GS_EVENT_RED_ALERT" or "GS_EVENT_START_BRIEFING"
 	local ok = ba.postGameEvent(ba.GameEvents[next_event])
 	H.event("skip command briefing: " .. next_event .. " -> " .. tostring(ok))
 	H.set_switch("skip_command_briefing", ok and "done" or "failed: postGameEvent returned false")
@@ -1637,7 +1617,8 @@ H.on_state("GS_STATE_BRIEFING", function()
 end, "skip_briefing")
 
 -- Red-alert missions show the red alert screen instead of the briefings; its Continue button posts
--- GS_EVENT_ENTER_GAME (redalert.cpp red_alert_button_pressed). Not exercised by the test mission.
+-- GS_EVENT_ENTER_GAME (redalert.cpp red_alert_button_pressed) in single player (multiplayer:
+-- issue #63). Exercised by tests/test_fiction_engine.py's red-alert cells (WP-7).
 H.on_state("GS_STATE_RED_ALERT", function()
 	if not H.switches.skip_briefing then return end
 	local ok = ba.postGameEvent(ba.GameEvents["GS_EVENT_ENTER_GAME"])

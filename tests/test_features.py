@@ -78,31 +78,3 @@ def test_an_unsearchable_bin_reads_as_the_script_not_a_traceback(tmp_runtime, tm
         assert features.of(str(apprun))["scanned"] is False
     finally:
         (root / "bin").chmod(0o755)
-
-
-def test_the_optional_lua_names_are_scanned_and_reach_the_bridge(tmp_runtime, tmp_path):
-    """The library functions the briefing skips may call (features.LUA_NAMES) are found in the
-    image, a build without them lists none, and the bridge calls only names from that list
-    (issue #60 review FR-2: a name a library lacks is fatal, so Lua cannot test for it)."""
-    found = features.scan_bytes(b"\0hasCommandBriefing\0isRedAlertMission\0")
-    assert found["lua"] == ["hasCommandBriefing", "isRedAlertMission"] and found["scanned"]
-    assert features.scan_bytes(b"\0-seed\0")["lua"] == []
-    # a real engine from 2020-2021 has these names but none of the flags or hooks (QA FR2-6)
-    assert features.scan_bytes(b"\0isRedAlertMission\0")["scanned"] is True
-    lua = (REPO / "fsoctl/bridge/fso_harness_bridge/data/scripts/fsoharness.lua").read_text(
-        encoding="utf-8")
-    # Every reference to such a name (call, index by string, alias) must come after a has_lua for
-    # it inside the same state handler (QA FR2-2): the handlers are cut at each H.on_state.
-    names = "|".join(features.LUA_NAMES)
-    ref = re.compile(r"""\bmn\s*(?:\.\s*|\[\s*["'])(""" + names + ")")
-    code = re.sub(r"--[^\n]*", "", lua)     # comments name the functions too
-    seen = set()
-    for chunk in code.split("H.on_state("):
-        for m in ref.finditer(chunk):
-            seen.add(m.group(1))
-            gate = chunk.find(f'H.has_lua("{m.group(1)}")')
-            assert 0 <= gate < m.start(), chunk[max(0, m.start() - 300):m.start() + 80]
-    assert seen == set(features.LUA_NAMES), seen
-    exe = tmp_path / "fs2_open"
-    exe.write_bytes(b"\0On Ship Damage\0isRedAlertMission\0")
-    assert features.of(str(exe))["lua"] == ["isRedAlertMission"]
