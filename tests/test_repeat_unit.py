@@ -144,6 +144,11 @@ def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
     sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
     assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "lua_names": [], "poll_events": True,
                   "observe": launcher.OBSERVE_LEVEL}
+    # the scanned library names reach the bridge as they are (QA FR2-3)
+    monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": True}, "hooks": [],
+                                                   "lua": ["isRedAlertMission"]})
+    assert launcher._repeat_switches(LaunchRequest(binary="x"))["lua_names"] == [
+        "isRedAlertMission"]
     # a build without -seed gets none: the engine would show a dialog for an unknown flag (WP-11)
     monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": False},
                                                    "hooks": ["On Ship Damage"], "scanned": True})
@@ -153,7 +158,7 @@ def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
     monkeypatch.setattr(features, "of", lambda b: {"flags": dict.fromkeys(features.FLAGS, False),
                                                    "hooks": [], "scanned": False})
     sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
-    assert sw["seed"] == 3 and sw["hooks"] is None
+    assert sw["seed"] == 3 and sw["hooks"] is None and sw["lua_names"] is None
     # no seed asked for: none passed, since an unscanned engine may predate -seed (FR7-6)
     assert launcher._repeat_switches(LaunchRequest(binary="x"))["seed"] is None
 

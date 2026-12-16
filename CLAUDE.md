@@ -216,6 +216,10 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   finds each hook name (and each flag) as a NUL-delimited string in the engine binary, caches it
   by path+size+mtime, and the launch passes the list in `switches.hooks`; the bridge's
   `H.install_hooks` subscribes to nothing else. Never call addHook with a name not in that list.
+  The same holds for a Lua LIBRARY function newer than the oldest build in use: reading a name a
+  library lacks is a fatal "Could not find index" (scripting/ade.cpp), so an `and` guard in Lua
+  ends the session itself (#60 review). Add the name to `features.LUA_NAMES`
+  (-> switches.lua_names) and call it only after `H.has_lua(name)`; tests/test_features.py checks every reference.
 - **Seeds:** a single-player game launch passes `-seed` (random 1..2^31-1 unless `--seed`;
   `--seed 0` for none; never for multiplayer, which seeds from the netgame, nor for qtFRED) to a
   build whose scan found the flag. A build scanned without it runs unseeded whatever is asked; one

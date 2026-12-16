@@ -1574,8 +1574,12 @@ end, "multi_join")
 H.on_state("GS_STATE_FICTION_VIEWER", function()
 	if not H.switches.skip_command_briefing then return end
 	if not (H.has_lua("hasCommandBriefing") and H.has_lua("isRedAlertMission")) then
-		H.set_switch("skip_command_briefing", "failed: the fiction viewer was not skipped: this "
-			.. "build's mn.hasCommandBriefing/isRedAlertMission were not found by the harness")
+		-- nil: the harness could not read the binary's names (install_hooks says the same for
+		-- hooks); a list: it read them and these are not there (an engine before 2022-08).
+		local why = type(H.switches.lua_names) == "table"
+			and "this build has no mn.hasCommandBriefing/isRedAlertMission (FSO before 2022-08)"
+			or "the harness could not scan this build (a packed AppImage: launch its extracted engine)"
+		H.set_switch("skip_command_briefing", "failed: the fiction viewer was not skipped: " .. why)
 		return
 	end
 	local next_event = "GS_EVENT_START_BRIEFING"

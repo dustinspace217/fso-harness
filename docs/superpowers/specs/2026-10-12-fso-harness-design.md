@@ -64,7 +64,7 @@ agent (any MCP client)
 | pilot = create NAME | bridge in pilot select calls ui.PilotSelect.createPilot + selectPilot |
 | dismiss_popups | bridge answers popups in On Dialog Frame with their default choice and logs each one's text |
 | skip_mainhall MISSION | `-start_mission MISSION` |
-| skip_command_briefing | bridge posts GS_EVENT_START_BRIEFING (or GS_EVENT_RED_ALERT for red-alert missions); a fiction viewer before it gets the event its own Accept posts (issue #60, probe-results 28) |
+| skip_command_briefing | bridge posts GS_EVENT_START_BRIEFING (or GS_EVENT_RED_ALERT for red-alert missions); a fiction viewer before it gets the event its own Accept posts (issue #60, probe-results 28); the red-alert choice and the fiction viewer need mn.isRedAlertMission/hasCommandBriefing found in the binary (features.LUA_NAMES), else the briefing / no skip |
 | skip_briefing | bridge calls ui.Briefing.commitToMission(); a blocking validation popup is reported, not hidden |
 Each switch is independent so any stage can be tested on its own.
 

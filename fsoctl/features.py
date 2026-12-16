@@ -1,4 +1,5 @@
-"""What an engine build offers, read from the binary itself: command-line flags and Lua hooks.
+"""What an engine build offers, read from the binary itself: command-line flags, Lua hooks and
+a few Lua library functions.
 
 WHY read the binary: the bridge must never ask the engine for a hook the build lacks.
 engine.addHook with an unknown name is not a false return; it raises LuaError (engine.cpp
@@ -8,7 +9,9 @@ Factory("On Ship Damage", ...), cmdline.cpp cmdline_parm("-seed", ...)), so a bu
 one holds the exact name as a NUL-terminated string. A name is counted only when it stands
 alone between two NULs, so the same words inside a longer string (a hook's help text) never
 count; a compiler that merged the name into the tail of a longer string would make it read as
-absent, which only costs a feature, never a session.
+absent, which only costs a feature, never a session. Library functions (LUA_NAMES) are the same
+case: reading a name a library lacks is a fatal "Could not find index" (scripting/ade.cpp), and
+each is a string literal (ADE_FUNC's name).
 
 The scan reads the file once per (path, size, modification time) and keeps the answer in
 <runtime root>/engine-features.json, so a known build's image is not scanned again.
@@ -42,7 +45,8 @@ _CACHE_MAX_ENTRIES = 64        # builds remembered; the oldest entries go first
 
 def _key(binary: Path) -> str:
     """Return the cache key for a binary: its resolved path, size, modification time, and a digest
-    of FLAGS and HOOKS. WHY the digest: a cached answer lists only the names that were looked for
+    of the names looked for (FLAGS, HOOKS, LUA_NAMES).
+    WHY the digest: a cached answer lists only the names that were looked for
     when it was made, so after fsoctl adds a hook or flag a cached build would report the new name
     missing for good (QA CR-6, 2026-12-05)."""
     st = binary.stat()
@@ -55,8 +59,8 @@ def _key(binary: Path) -> str:
 
 def scan_bytes(data) -> dict:
     """Return {"flags": {name: bool}, "hooks": [names], "lua": [names], "scanned": bool} for an
-    engine image
-    (bytes or mmap). scanned is False when none of the names was found. That is read as a file
+    engine image (bytes or mmap).
+    scanned is False when none of the names was found. That is read as a file
     that hides its strings (a packed AppImage keeps the engine in a compressed squashfs, a wrapper
     script has none), not as an engine that lacks every one of them (QA FR6-1)."""
     def has(name: str) -> bool:
@@ -99,10 +103,11 @@ def _store(path: Path, entries: dict) -> None:
 
 
 def of(binary: str) -> dict:
-    """Return what the build at `binary` offers: {"flags": {...}, "hooks": [...]}.
+    """Return what the build at `binary` offers: {"flags": {...}, "hooks": [...], "lua": [...],
+    "scanned": bool}.
 
-    An unreadable binary gives no flags and no hooks (the launch's own binary check reports
-    that case); the bridge then subscribes to nothing optional.
+    An unreadable binary gives no flags, hooks or library names (the launch's own binary check
+    reports that case); the bridge then uses nothing optional.
     """
     b = Path(release.engine_of(binary)[0] or binary)     # AppRun holds none of these strings
     try:
@@ -161,7 +166,9 @@ def repeatability(seed: int | None, extra_args: list[str], feats: dict,
                      "or damage in events or as advance interrupts, no final look at a mission's "
                      "end, Lua's math.random is not "
                      "reseeded per mission, a restart early in a mission can go unnoticed, and "
-                     "summary has no termination; a seed is passed only when you give one")
+                     "summary has no termination; skip_command_briefing does not skip a "
+                     "fiction viewer, nor go to a red alert screen after the command briefing; "
+                     "a seed is passed only when you give one")
     elif not (flags.get("-headless") and flags.get("-fixed_dt")):
         notes.append("this build has no -headless/-fixed_dt (FSO PR #7897)")
     return {"level": level, "seed": seed if not multiplayer else None, "notes": notes}
