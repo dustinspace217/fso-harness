@@ -150,20 +150,19 @@ def windows_of(pid: int) -> list[int]:
     return found
 
 
-def post_mouse_move(pid: int, x: int, y: int) -> int:
-    """Post one WM_MOUSEMOVE at client point (x, y) to every visible top-level window of process
-    pid on the calling thread's desktop (call it through on_desktop); return how many. Used once
-    per game session (xinput.prime_pointer, issue #62): a window on a session's own desktop never
-    gets a move from the user's mouse, and mod scripts that keep the pointer from the engine's
-    On Mouse Moved hook would read none. Measured in the VM (probes/xplat/win_session_input.py,
-    2026-12-16): each posted move runs that hook once; where the pointer ends up is not
-    controlled (it snaps to where the real cursor maps), which is all a first move needs."""
+def post_mouse_move(pid: int, points: list[tuple[int, int]]) -> int:
+    """Post a WM_MOUSEMOVE for each client point in `points`, in order, to every visible top-level
+    window of process pid on the calling thread's desktop (call it through on_desktop); return
+    how many posts Windows accepted. Used by xinput.prime_pointer (issue #62)."""
     u = win_api.user32()
-    windows = windows_of(pid)
-    for hwnd in windows:
-        # Not checked: a window that went away between the listing and the post needs no move.
-        _ = u.PostMessageW(hwnd, win_api.WM_MOUSEMOVE, 0, (x & 0xFFFF) | ((y & 0xFFFF) << 16))
-    return len(windows)
+    accepted = 0
+    for hwnd in windows_of(pid):
+        for x, y in points:
+            # A refused post (a window that went away) is not counted, so 0 means no move was
+            # delivered anywhere (QA CR-7).
+            if u.PostMessageW(hwnd, win_api.WM_MOUSEMOVE, 0, (x & 0xFFFF) | ((y & 0xFFFF) << 16)):
+                accepted += 1
+    return accepted
 
 
 def ask_close(pid: int) -> int:

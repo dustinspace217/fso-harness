@@ -313,8 +313,11 @@ def move(sid: str, x: int, y: int) -> dict:
     return {"moved": [x, y], "pointer": pointer}
 
 
+# The repair the warning names differs: Linux has the move verb; Windows has no input verb yet
+# (#61), so only a relaunch gives the engine a first move there (QA CR-3).
 _PRIME_NOTE = ("pointer: the engine got no first mouse move ({}); a mod script that keeps the "
-               "pointer from On Mouse Moved (axui, proBox) may read none until you `move` (#62)")
+               "pointer from On Mouse Moved (axui, proBox) may read none until {} (#62)")
+_PRIME_REPAIR = {"linux": "you `move` the pointer", "windows": "a relaunch"}
 
 
 def prime_pointer(sess: session.Session) -> str | None:
@@ -322,25 +325,39 @@ def prime_pointer(sess: session.Session) -> str | None:
 
     WHY (issue #62): a player's game always sees the pointer move; a harness session never does
     until an agent moves it (measured 2026-12-16: 0 On Mouse Moved calls by gameplay, Linux and
-    Windows). Mods that keep the position only from that hook (axui.lua, used by proBox in tss,
-    Solaris, tvwp) then compare nil and end the session at the first click. One pixel, relative to
-    where the pointer is, so it is a real move and no jolt if mouse flight is on. A standalone has
-    no window and a --visible Windows session has the user's own pointer: neither is touched.
-    A failure is a warning, not a failed launch: the game itself runs either way.
+    Windows). Mods that keep the position only from that hook (axui.lua registers it when the
+    script loads, axui.lua:9, and sets its position nowhere else; used by proBox in tss, Solaris,
+    tvwp) then compare nil and end the session at the first click. launch calls this right after
+    the bridge's first frame, on a startup screen, never in flight: a pilot the harness creates
+    flies with the mouse (managepilot.cpp Use_mouse_to_fly), and a move there is a steering input.
+
+    Linux: warp into the window's middle (a real cursor may start anywhere), then move 2 px. The
+    engine runs the hook only for a non-zero delta (io/mouse.cpp mouse_event), the first motion
+    after the pointer enters gives none (SDL clears its last position on a new mouse focus), and a
+    window drawn larger than the game's render size scales 1 px down to 0 (QA CR-4, TA-10).
+    Windows: two posted moves on the session's own desktop. The second carries a delta. SDL then
+    asks for leave tracking, the real cursor is elsewhere, and its leave handling moves the pointer
+    to where the real cursor maps: another delta, of any size (QA CR-1, read from SDL 3.4
+    SDL_windowsevents.c). Either runs the hook; both land before gameplay.
+    A standalone has no window and a --visible Windows session has the user's own pointer: neither
+    is touched. A failure is a warning, not a failed launch: the game itself runs either way.
     """
     if sess.kind != "game" or sess.role == "standalone":
         return None
+    repair = _PRIME_REPAIR.get(platform.NAME, "a relaunch")
     try:
         if platform.NAME == "linux":
-            _x(sess, "xdotool", "mousemove_relative", "--", "1", "0")
+            _move(sess, sess.width // 2, sess.height // 2)
+            _x(sess, "xdotool", "mousemove_relative", "--", "2", "0")
         elif platform.NAME == "windows" and sess.desktop:
             from .platform import win_desktop  # noqa: PLC0415 - imports Windows-only DLLs on use
-            cx, cy = sess.width // 2 + 1, sess.height // 2 + 1
+            cx, cy = sess.width // 2, sess.height // 2
+            points = [(cx, cy), (cx + 2, cy)]
             if not win_desktop.on_desktop(sess.desktop, lambda: win_desktop.post_mouse_move(
-                    sess.engine_pid or 0, cx, cy)):
-                return _PRIME_NOTE.format("no engine window found")
+                    sess.engine_pid or 0, points)):
+                return _PRIME_NOTE.format("no engine window took the move", repair)
     except (HarnessError, OSError) as e:
-        return _PRIME_NOTE.format(e)
+        return _PRIME_NOTE.format(e, repair)
     return None
 
 

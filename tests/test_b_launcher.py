@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import channel, cli, launcher, paths, runner, scope, session
+from fsoctl import channel, cli, launcher, paths, runner, scope, session, xinput
 from fsoctl.errors import (EXIT_LAUNCH, EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_USAGE,
                            HarnessError)
 from fsoctl.launcher import LaunchRequest
@@ -360,6 +360,25 @@ def test_launch_names_a_requested_seed_it_did_not_pass(tmp_runtime, fs2, scopes,
     r = launcher.launch(LaunchRequest(binary="/bin/true", seed=7))
     assert session.load(r["id"]).switches["seed"] is None
     assert any(w.startswith("seed 7 was not passed") for w in r["warnings"])
+
+
+@pytest.mark.parametrize("note", ["pointer: test", None])
+def test_launch_primes_the_pointer_right_after_ready_and_reports_a_failure(
+        tmp_runtime, fs2, scopes, monkeypatch, note):
+    # issue #62, QA TA-1/CR-2: called once with the session, after the first heartbeat and
+    # before the slower checks (so the move lands before gameplay); its warning is reported
+    order = []
+    hb = {"state": "GS_STATE_MAIN_MENU", "errors": 0, "last_error": None, "switches": {}}
+    monkeypatch.setattr(channel.Channel, "wait_ready",
+                        lambda self, timeout, alive: order.append("ready") or hb)
+    monkeypatch.setattr(launcher.procs, "loaded_libraries",
+                        lambda pid: order.append("classify") or "")
+    monkeypatch.setattr(xinput, "prime_pointer",
+                        lambda sess: order.append(("prime", sess.id)) or note)
+    r = launcher.launch(LaunchRequest(binary="/bin/true"))
+    assert order == ["ready", ("prime", r["id"]), "classify"]
+    assert ("pointer: test" in r["warnings"]) is (note is not None)
+    assert not [w for w in r["warnings"] if w.startswith("pointer:") and w != note]
 
 
 def test_qtfred_readiness_timeout_is_a_timeout(tmp_runtime, monkeypatch):
