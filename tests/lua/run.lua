@@ -538,7 +538,7 @@ test("command_briefing_skip_that_the_engine_refuses_is_reported", function(W)
 	local H = boot(W, { skip_command_briefing = true })
 	W.state = "GS_STATE_CMD_BRIEF"
 	frames(H, 1)
-	has(H.switch_status.skip_command_briefing, "failed: ")
+	has(H.switch_status.skip_command_briefing, "failed: postGameEvent GS_EVENT_START_BRIEFING")
 	eq(H.errors, 1, "counted as a bridge error")
 end)
 
