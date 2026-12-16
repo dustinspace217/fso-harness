@@ -313,6 +313,37 @@ def move(sid: str, x: int, y: int) -> dict:
     return {"moved": [x, y], "pointer": pointer}
 
 
+_PRIME_NOTE = ("pointer: the engine got no first mouse move ({}); a mod script that keeps the "
+               "pointer from On Mouse Moved (axui, proBox) may read none until you `move` (#62)")
+
+
+def prime_pointer(sess: session.Session) -> str | None:
+    """Give a game session's engine its first mouse move; return a warning when it could not.
+
+    WHY (issue #62): a player's game always sees the pointer move; a harness session never does
+    until an agent moves it (measured 2026-12-16: 0 On Mouse Moved calls by gameplay, Linux and
+    Windows). Mods that keep the position only from that hook (axui.lua, used by proBox in tss,
+    Solaris, tvwp) then compare nil and end the session at the first click. One pixel, relative to
+    where the pointer is, so it is a real move and no jolt if mouse flight is on. A standalone has
+    no window and a --visible Windows session has the user's own pointer: neither is touched.
+    A failure is a warning, not a failed launch: the game itself runs either way.
+    """
+    if sess.kind != "game" or sess.role == "standalone":
+        return None
+    try:
+        if platform.NAME == "linux":
+            _x(sess, "xdotool", "mousemove_relative", "--", "1", "0")
+        elif platform.NAME == "windows" and sess.desktop:
+            from .platform import win_desktop  # noqa: PLC0415 - imports Windows-only DLLs on use
+            cx, cy = sess.width // 2 + 1, sess.height // 2 + 1
+            if not win_desktop.on_desktop(sess.desktop, lambda: win_desktop.post_mouse_move(
+                    sess.engine_pid or 0, cx, cy)):
+                return _PRIME_NOTE.format("no engine window found")
+    except (HarnessError, OSError) as e:
+        return _PRIME_NOTE.format(e)
+    return None
+
+
 def focus_neutral(sess: session.Session, x: int, y: int) -> None:
     """Click a neutral spot (window coordinates) so a closed modal no longer swallows input."""
     _move(sess, x, y)

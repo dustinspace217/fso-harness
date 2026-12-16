@@ -1628,6 +1628,10 @@ def launch(req: LaunchRequest) -> dict:
         if dropped:
             warnings.append(dropped)
         _check_game_port(sess, warnings)
+        from . import xinput  # noqa: PLC0415 - xinput imports launcher (a cycle at module level)
+        primed = xinput.prime_pointer(sess)       # issue #62: the engine's first mouse move
+        if primed:
+            warnings.append(primed)
         panel = web_panel(sess)
         if panel and not web_panel_up(sess, _WEB_PANEL_WAIT):
             # Not a failed launch: the game server is up; only its panel is not (QA SA-2/SL-2).
