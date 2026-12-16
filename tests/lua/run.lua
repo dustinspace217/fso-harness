@@ -446,6 +446,62 @@ test("briefing_commit_does_not_count_dialog_frames", function(W)
 	eq(W.committed, true, "committed after it closed")
 end)
 
+-- ---- issue #60: the fiction viewer (shown before the command briefing) ---------------------------
+-- The engine's Accept button (fiction_viewer_exit, missionui/fictionviewer.cpp) goes to the
+-- command briefing, else the red alert screen, else the briefing; the skip must pick the same.
+
+local function fiction_skip(W, cmd_brief, red_alert, switches)
+	mn.hasCommandBriefing = function() return cmd_brief end
+	mn.isRedAlertMission = function() return red_alert end
+	local H = boot(W, switches or { skip_command_briefing = true })
+	W.state = "GS_STATE_FICTION_VIEWER"
+	frames(H, 1)
+	return H
+end
+
+test("fiction_viewer_skip_goes_to_the_command_briefing_when_there_is_one", function(W)
+	local H = fiction_skip(W, true, false)
+	eq(W.posted[#W.posted], "GS_EVENT_CMD_BRIEF", "event")
+	eq(H.errors, 0, "errors")
+	eq(H.switch_status.skip_command_briefing, "pending", "done is set by the command briefing's own skip")
+end)
+
+test("fiction_viewer_skip_goes_to_the_red_alert_screen_without_a_command_briefing", function(W)
+	local H = fiction_skip(W, false, true)
+	eq(W.posted[#W.posted], "GS_EVENT_RED_ALERT", "event")
+	eq(H.switch_status.skip_command_briefing, "done", "no command briefing follows")
+end)
+
+test("fiction_viewer_skip_goes_to_the_briefing_otherwise", function(W)
+	local H = fiction_skip(W, false, false)
+	eq(W.posted[#W.posted], "GS_EVENT_START_BRIEFING", "event")
+	eq(H.switch_status.skip_command_briefing, "done", "no command briefing follows")
+end)
+
+test("fiction_viewer_is_left_up_without_skip_command_briefing", function(W)
+	-- skip_briefing alone leaves the command briefing up (test_stages_engine); the fiction
+	-- viewer comes before it, so it stays up too.
+	fiction_skip(W, true, false, { skip_briefing = true })
+	eq(#W.posted, 0, "nothing posted")
+end)
+
+test("fiction_viewer_skip_on_a_build_without_the_mission_checks_fails_loudly", function(W)
+	-- mn.hasCommandBriefing / isRedAlertMission arrived in 2020-08 and 2022-08 builds; guessing
+	-- a screen on an older build could post the wrong event, so the switch says why it stopped.
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_FICTION_VIEWER"
+	frames(H, 1)
+	eq(#W.posted, 0, "nothing posted")
+	has(H.switch_status.skip_command_briefing, "failed: ")
+	eq(H.errors, 1, "counted as a bridge error")
+end)
+
+test("fiction_viewer_skip_that_the_engine_refuses_is_reported", function(W)
+	ba.postGameEvent = function() return false end
+	local H = fiction_skip(W, false, false)
+	has(H.switch_status.skip_command_briefing, "GS_EVENT_START_BRIEFING")
+end)
+
 -- ---- SL-5 / SF-3 / SF-14: pilot, cancel, time, autopilot ---------------------------------------
 
 test("a_throwing_pilot_tick_releases_the_latch_and_control", function(W)

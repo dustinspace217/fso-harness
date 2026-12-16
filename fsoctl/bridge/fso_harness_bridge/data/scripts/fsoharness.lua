@@ -1546,6 +1546,39 @@ H.on_state("GS_STATE_MULTI_START_GAME", function()
 	H.event("multi start-game accept -> " .. tostring(ok))
 end, "multi_join")
 
+-- The fiction viewer (a story text screen some missions show before the command briefing) waits
+-- for Accept like the briefings (issue #60: an unattended launch with every skip sat there until
+-- its wait timed out). It is skipped by skip_command_briefing: it comes BEFORE the command
+-- briefing, and each skip switch takes its own screen and those ahead of it (skip_briefing alone
+-- leaves the command briefing up, so it leaves this one up too). Alternative considered: its own
+-- skip_fiction switch; rejected because every existing caller that asks for every skip would have
+-- to learn a new name before its launches worked.
+-- The event is the one the screen's own Accept button posts (fiction_viewer_exit in
+-- missionui/fictionviewer.cpp): command briefing, else red alert, else briefing; the skips for
+-- those screens then take over. mn.hasCommandBriefing (2022-08) and mn.isRedAlertMission (2020-08)
+-- are read with `and` first, so an older build reports why the skip stopped instead of guessing
+-- a screen (a wrong guess would skip a command briefing the caller wanted to see).
+H.on_state("GS_STATE_FICTION_VIEWER", function()
+	if not H.switches.skip_command_briefing then return end
+	if not (mn.hasCommandBriefing and mn.isRedAlertMission) then
+		H.set_switch("skip_command_briefing",
+			"failed: this build's Lua cannot tell which screen follows the fiction viewer")
+		return
+	end
+	local next_event = "GS_EVENT_START_BRIEFING"
+	if mn.hasCommandBriefing() then next_event = "GS_EVENT_CMD_BRIEF"
+	elseif mn.isRedAlertMission() then next_event = "GS_EVENT_RED_ALERT" end
+	local ok = ba.postGameEvent(ba.GameEvents[next_event])
+	H.event("skip fiction viewer: " .. next_event .. " -> " .. tostring(ok))
+	if not ok then
+		H.set_switch("skip_command_briefing", "failed: postGameEvent " .. next_event .. " returned false")
+	elseif next_event ~= "GS_EVENT_CMD_BRIEF" then
+		-- No command briefing follows, so this was the switch's whole job. With one, its own skip
+		-- below reports the outcome.
+		H.set_switch("skip_command_briefing", "done")
+	end
+end, "skip_command_briefing")
+
 H.on_state("GS_STATE_CMD_BRIEF", function()
 	if not H.switches.skip_command_briefing then return end
 	local ok = ba.postGameEvent(ba.GameEvents["GS_EVENT_START_BRIEFING"])
