@@ -188,8 +188,9 @@ the control for "the engine was not ready yet": the probe closed the window in f
 the same engine forward and posted the same four messages, and this time the pilot was made.
 The hidden cell has no such control (its window cannot be brought forward); it rests on the
 same build drawing the same screen. Only posted key messages were tried: posted mouse
-messages and real input (SendInput) were unmeasured here; measured since (2026-12-16, probe-results
-section 29, issue #61): posted moves and buttons reach the engine, keys and SendInput do not. An earlier hidden run without
+messages and real input (SendInput) were unmeasured here; measured since (2026-12-16,
+probe-results section 29, issue #61): posted moves and buttons reach the engine, keys and
+SendInput do not. An earlier hidden run without
 `-no_unfocused_pause` gave the same result. Why the engine ignores
 them was not read from source (SDL delivering key events only to the focused window is the
 likely reason: inference). The command channel does not use input; whether it works in a

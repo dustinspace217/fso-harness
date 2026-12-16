@@ -399,7 +399,10 @@ itself opens no port and adds no firewall rule.
 - **No input tools yet** (`keys`, `click`, `drag`, `move`, `scroll`). Posted key presses
   reached the engine only while its window was the foreground one (measured), which a
   hidden session's never is. A `--visible` session refuses them too: real input to a window
-  on your desktop is not built or measured. Scripts (`lua`, `sexp`) need no input.
+  on your desktop is not built or measured. Scripts (`lua`, `sexp`) need no input. The one
+  input every game session gets is the launch's first mouse move (issue #62): two mouse-move
+  messages posted to the game window, hidden or `--visible`; a posted message moves no real
+  pointer.
 - **No `--sound`.** Per-session audio is built on PipeWire; the Windows route is not built.
 - **No matches** (the multiplayer bench), **no `--network private`, no `--network
   sandbox`.** The last two are Linux namespaces and bwrap, which Windows does not have.

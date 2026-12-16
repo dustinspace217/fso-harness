@@ -146,4 +146,4 @@ def test_a_window_lookup_that_hangs_is_a_warning_not_a_failed_launch(monkeypatch
         raise subprocess.TimeoutExpired(["xdotool"], 10)
     monkeypatch.setattr(xwin.subprocess, "run", hangs)
     note = xinput.prime_pointer(_sess())
-    assert note and note.startswith("pointer:") and "no answer" in note
+    assert note and note.startswith("pointer:") and f"no answer in {xwin._TIMEOUT} s" in note
