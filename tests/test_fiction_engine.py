@@ -31,22 +31,36 @@ def _mission_text(fs2: Path) -> str:
     pytest.skip(f"{MISSION} is in no .vp archive of {fs2}")
 
 
-def _fiction_mod(fs2: Path, keep_command_briefing: bool) -> dict:
+
+def _fiction_mod(fs2: Path, keep_command_briefing: bool, red_alert: bool = False) -> dict:
     """A scratch mod holding hfic.fs2 (the test mission with a fiction viewer stage) and its
     text. With keep_command_briefing False the command briefing section is cut out, so the
-    engine's own Accept would go to the briefing instead."""
+    engine's own Accept would go to the briefing (or, with red_alert, the red alert screen)."""
     text = _mission_text(fs2)
     at = text.index("#Command Briefing")
     if keep_command_briefing:
         text = text[:at] + _FICTION + text[at:]
     else:
         text = text[:at] + _FICTION + text[text.index("#Briefing", at):]
+        assert "#Command Briefing" not in text      # QA TA-6: the cut really removed it
+    if red_alert:
+        # "+Red Alert:" sets the flag after "+Flags:" is read (missionparse.cpp
+        # parse_mission_info), so it is the line to change, not a bit in +Flags.
+        assert text.count("+Red Alert: 0") == 1
+        text = text.replace("+Red Alert: 0", "+Red Alert: 1")
     mod = scratch.create("fiction viewer test")
     Path(mod["dirs"]["missions"], "hfic.fs2").write_bytes(text.encode("latin-1"))
     fiction = Path(mod["path"], "data", "fiction")
     fiction.mkdir(parents=True, exist_ok=True)
     (fiction / "hfic.txt").write_text("A test story for the fiction viewer.\n", encoding="utf-8")
     return mod
+
+
+def _skip_lines(sid: str) -> list[str]:
+    """The bridge's "skip fiction viewer: <event> -> <ok>" log lines, without their frame and
+    state prefix (bridge_info's events read "frame N STATE: text")."""
+    lines = launcher.bridge_info(sid)["events"]
+    return [e.split(": ", 1)[1] for e in lines if "skip fiction viewer" in e]
 
 
 def _launch(fso: str, mod: dict, **skips) -> str:
@@ -58,10 +72,11 @@ def _launch(fso: str, mod: dict, **skips) -> str:
     return r["id"]
 
 
-def _run(engine_env, keep_command_briefing: bool, skips: dict, check) -> None:
+def _run(engine_env, keep_command_briefing: bool, skips: dict, check,
+         red_alert: bool = False) -> None:
     """Launch, run `check(sid)`, then stop the session and remove the mod whatever happened."""
     fs2, fso = engine_env
-    mod = _fiction_mod(Path(fs2), keep_command_briefing)
+    mod = _fiction_mod(Path(fs2), keep_command_briefing, red_alert)
     sid = None
     try:
         sid = _launch(fso, mod, **skips)
@@ -78,6 +93,8 @@ def test_every_skip_goes_past_the_fiction_viewer_into_gameplay(engine_env, tmp_r
     def check(sid):
         hb = wait_hb(sid, lambda h: h.get("state") == "GS_STATE_GAME_PLAY", "GS_STATE_GAME_PLAY")
         assert hb["switches"]["skip_command_briefing"] == "done", hb
+        # QA TA-6: the path, not only where it ended (the command briefing's own skip sets "done")
+        assert _skip_lines(sid) == ["skip fiction viewer: GS_EVENT_CMD_BRIEF -> true"]
     _run(engine_env, True, {"skip_command_briefing": True, "skip_briefing": True}, check)
 
 
@@ -88,14 +105,30 @@ def test_without_a_command_briefing_the_skip_goes_on_to_the_briefing(engine_env,
         hb = wait_hb(sid, lambda h: h.get("state") == "GS_STATE_BRIEFING", "GS_STATE_BRIEFING")
         assert hb["errors"] == 0, hb
         assert hb["switches"]["skip_command_briefing"] == "done", hb
+        assert _skip_lines(sid) == ["skip fiction viewer: GS_EVENT_START_BRIEFING -> true"]
     _run(engine_env, False, {"skip_command_briefing": True}, check)
+
+
+def test_a_red_alert_mission_goes_from_the_fiction_viewer_to_the_red_alert_screen(engine_env,
+                                                                                  tmp_runtime):
+    # QA TA-7: fiction viewer -> red alert screen (no command briefing) -> gameplay.
+    def check(sid):
+        hb = wait_hb(sid, lambda h: h.get("state") == "GS_STATE_GAME_PLAY", "GS_STATE_GAME_PLAY")
+        assert hb["switches"]["skip_command_briefing"] == "done", hb
+        assert hb["switches"]["skip_briefing"] == "done", hb
+        assert _skip_lines(sid) == ["skip fiction viewer: GS_EVENT_RED_ALERT -> true"]
+    _run(engine_env, False, {"skip_command_briefing": True, "skip_briefing": True}, check,
+         red_alert=True)
 
 
 def test_skip_briefing_alone_leaves_the_fiction_viewer_up(engine_env, tmp_runtime):
     def check(sid):
-        wait_hb(sid, lambda h: h.get("state") == "GS_STATE_FICTION_VIEWER",
-                "GS_STATE_FICTION_VIEWER")
-        # stays there: nothing the bridge does moves it on
-        hb = wait_hb(sid, lambda h: h.get("frame", 0) > 100, "100 frames", 60)
+        first = wait_hb(sid, lambda h: h.get("state") == "GS_STATE_FICTION_VIEWER",
+                        "GS_STATE_FICTION_VIEWER")
+        # stays there for 100 frames counted from its arrival (QA CR-4/TA-2: the frame count
+        # starts at engine start, so an absolute threshold could be met already)
+        hb = wait_hb(sid, lambda h: h.get("frame", 0) > first["frame"] + 100, "100 more frames",
+                     60)
         assert hb["state"] == "GS_STATE_FICTION_VIEWER", hb
+        assert _skip_lines(sid) == []
     _run(engine_env, True, {"skip_briefing": True}, check)

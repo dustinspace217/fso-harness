@@ -451,30 +451,39 @@ end)
 -- command briefing, else the red alert screen, else the briefing; the skip must pick the same.
 
 local function fiction_skip(W, cmd_brief, red_alert, switches)
-	mn.hasCommandBriefing = function() return cmd_brief end
-	mn.isRedAlertMission = function() return red_alert end
+	W.cmd_brief, W.red_alert = cmd_brief, red_alert
 	local H = boot(W, switches or { skip_command_briefing = true })
 	W.state = "GS_STATE_FICTION_VIEWER"
-	frames(H, 1)
+	frames(H, 3)              -- more than one frame: the hook must post once, not every frame
 	return H
 end
 
 test("fiction_viewer_skip_goes_to_the_command_briefing_when_there_is_one", function(W)
 	local H = fiction_skip(W, true, false)
-	eq(W.posted[#W.posted], "GS_EVENT_CMD_BRIEF", "event")
+	eq(#W.posted, 1, "posted once")
+	eq(W.posted[1], "GS_EVENT_CMD_BRIEF", "event")
 	eq(H.errors, 0, "errors")
 	eq(H.switch_status.skip_command_briefing, "pending", "done is set by the command briefing's own skip")
 end)
 
+test("fiction_viewer_skip_prefers_the_command_briefing_over_red_alert", function(W)
+	-- QA TA-3: fiction_viewer_exit asks about the command briefing first.
+	fiction_skip(W, true, true)
+	eq(#W.posted, 1, "posted once")
+	eq(W.posted[1], "GS_EVENT_CMD_BRIEF", "event")
+end)
+
 test("fiction_viewer_skip_goes_to_the_red_alert_screen_without_a_command_briefing", function(W)
 	local H = fiction_skip(W, false, true)
-	eq(W.posted[#W.posted], "GS_EVENT_RED_ALERT", "event")
+	eq(#W.posted, 1, "posted once")
+	eq(W.posted[1], "GS_EVENT_RED_ALERT", "event")
 	eq(H.switch_status.skip_command_briefing, "done", "no command briefing follows")
 end)
 
 test("fiction_viewer_skip_goes_to_the_briefing_otherwise", function(W)
 	local H = fiction_skip(W, false, false)
-	eq(W.posted[#W.posted], "GS_EVENT_START_BRIEFING", "event")
+	eq(#W.posted, 1, "posted once")
+	eq(W.posted[1], "GS_EVENT_START_BRIEFING", "event")
 	eq(H.switch_status.skip_command_briefing, "done", "no command briefing follows")
 end)
 
@@ -485,21 +494,56 @@ test("fiction_viewer_is_left_up_without_skip_command_briefing", function(W)
 	eq(#W.posted, 0, "nothing posted")
 end)
 
-test("fiction_viewer_skip_on_a_build_without_the_mission_checks_fails_loudly", function(W)
-	-- mn.hasCommandBriefing / isRedAlertMission arrived in 2020-08 and 2022-08 builds; guessing
-	-- a screen on an older build could post the wrong event, so the switch says why it stopped.
-	local H = boot(W, { skip_command_briefing = true })
-	W.state = "GS_STATE_FICTION_VIEWER"
-	frames(H, 1)
-	eq(#W.posted, 0, "nothing posted")
-	has(H.switch_status.skip_command_briefing, "failed: ")
-	eq(H.errors, 1, "counted as a bridge error")
-end)
-
 test("fiction_viewer_skip_that_the_engine_refuses_is_reported", function(W)
 	ba.postGameEvent = function() return false end
 	local H = fiction_skip(W, false, false)
-	has(H.switch_status.skip_command_briefing, "GS_EVENT_START_BRIEFING")
+	has(H.switch_status.skip_command_briefing, "failed: postGameEvent GS_EVENT_START_BRIEFING")
+	eq(H.errors, 1, "counted as a bridge error")
+end)
+
+test("fiction_viewer_skip_refused_on_the_way_to_the_command_briefing_is_reported", function(W)
+	-- QA TA-5: the failure branch must come before the "done unless a command briefing follows"
+	-- one, or a refused post toward the command briefing would stay "pending".
+	ba.postGameEvent = function() return false end
+	local H = fiction_skip(W, true, false)
+	has(H.switch_status.skip_command_briefing, "failed: postGameEvent GS_EVENT_CMD_BRIEF")
+end)
+
+test("fiction_viewer_is_skipped_again_after_a_restart", function(W)
+	-- QA TA-8: a restart enters the screen again; there must be no once-only latch.
+	local H = fiction_skip(W, false, false)
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 1)
+	W.state = "GS_STATE_FICTION_VIEWER"
+	frames(H, 1)
+	eq(W.posted[#W.posted], "GS_EVENT_START_BRIEFING", "skipped again")
+	eq(H.switch_status.skip_command_briefing, "done", "status")
+end)
+
+test("command_briefing_skip_goes_to_red_alert_for_a_red_alert_mission", function(W)
+	-- QA CR-2: cmd_brief_exit (missionui/missioncmdbrief.cpp) posts GS_EVENT_RED_ALERT there.
+	W.red_alert = true
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_CMD_BRIEF"
+	frames(H, 1)
+	eq(W.posted[#W.posted], "GS_EVENT_RED_ALERT", "event")
+	eq(H.switch_status.skip_command_briefing, "done", "status")
+end)
+
+test("red_alert_screen_skip_enters_the_game_with_skip_briefing", function(W)
+	-- QA TA-7: the red alert screen's Continue posts GS_EVENT_ENTER_GAME (redalert.cpp).
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	eq(W.posted[#W.posted], "GS_EVENT_ENTER_GAME", "event")
+	eq(H.switch_status.skip_briefing, "done", "status")
+end)
+
+test("red_alert_screen_is_left_up_without_skip_briefing", function(W)
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	eq(#W.posted, 0, "nothing posted")
 end)
 
 -- ---- SL-5 / SF-3 / SF-14: pilot, cancel, time, autopilot ---------------------------------------
