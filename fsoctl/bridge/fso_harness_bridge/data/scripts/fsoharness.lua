@@ -1562,9 +1562,8 @@ end, "multi_join")
 -- 2022-09 on (README Limits): skip_briefing has always needed ui.Briefing.commitToMission (FSO PR
 -- #4656), and skip_command_briefing needs isRedAlertMission at a command briefing and
 -- hasCommandBriefing at a fiction viewer. A binary scan for the two names was tried and dropped
--- (whole-PR review WP-1/WP-3): it saved only launches with skip_command_briefing that reach a
--- fiction viewer on an engine older than 2022-08 and either lack skip_briefing or play a
--- red-alert mission, which never reaches the briefing (QA FR4-1, FR5-1).
+-- as cost beyond that floor (QA WP-1/WP-3); on an older engine these skips end the session at
+-- the screen that reads the missing name.
 H.on_state("GS_STATE_FICTION_VIEWER", function()
 	if not H.switches.skip_command_briefing then return end
 	local next_event = "GS_EVENT_START_BRIEFING"
