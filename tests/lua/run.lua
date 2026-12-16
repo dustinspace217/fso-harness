@@ -526,9 +526,29 @@ test("command_briefing_skip_goes_to_red_alert_for_a_red_alert_mission", function
 	W.red_alert = true
 	local H = boot(W, { skip_command_briefing = true })
 	W.state = "GS_STATE_CMD_BRIEF"
-	frames(H, 1)
-	eq(W.posted[#W.posted], "GS_EVENT_RED_ALERT", "event")
+	frames(H, 3)
+	eq(#W.posted, 1, "posted once")
+	eq(W.posted[1], "GS_EVENT_RED_ALERT", "event")
 	eq(H.switch_status.skip_command_briefing, "done", "status")
+end)
+
+test("command_briefing_skip_that_the_engine_refuses_is_reported", function(W)
+	-- QA FR4-5
+	ba.postGameEvent = function() return false end
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_CMD_BRIEF"
+	frames(H, 1)
+	has(H.switch_status.skip_command_briefing, "failed: ")
+	eq(H.errors, 1, "counted as a bridge error")
+end)
+
+test("command_briefing_is_left_up_without_skip_command_briefing", function(W)
+	-- QA FR4-5
+	W.red_alert = true
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_CMD_BRIEF"
+	frames(H, 1)
+	eq(#W.posted, 0, "nothing posted")
 end)
 
 test("command_briefing_skip_goes_to_the_briefing_for_any_other_mission", function(W)

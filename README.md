@@ -684,11 +684,11 @@ real match is reachable from the LAN like the stock game, but no LAN peer is set
 
 ## Limits (honest list)
 
-- **The startup skips need an engine from 2022-09 or later.** `--skip-briefing` calls
-  `ui.Briefing.commitToMission` (FSO PR #4656) and `--skip-command-briefing` reads
-  `mn.hasCommandBriefing` (#4584) and `mn.isRedAlertMission`; an engine without one of them ends
-  the session at that screen (a name a Lua library lacks is fatal). Launches without the skips
-  are not affected.
+- **The briefing skips need an engine from 2022-09 or later.** `--skip-briefing` calls
+  `ui.Briefing.commitToMission` (FSO PR #4656, 2022-09); `--skip-command-briefing` reads
+  `mn.isRedAlertMission` (2020-08) at a command briefing and `mn.hasCommandBriefing` (#4584,
+  2022-08) at a fiction viewer. An engine without the name ends the session at that screen (a
+  name a Lua library lacks is fatal). Launches without these two skips are not affected.
 - **No exact replay.** A single-player game launch passes a `-seed` (`replay` and `compare` reuse
   it), with two exceptions: a build that was scanned and has no such flag runs unseeded whatever
   is asked, and a build that could not be scanned (a packed AppImage) gets a seed only when you
