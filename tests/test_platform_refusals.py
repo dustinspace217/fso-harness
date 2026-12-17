@@ -103,8 +103,10 @@ def test_the_input_refusal_names_a_guide_section_that_resolves():
     text = guide.GUIDE.read_text(encoding="utf-8")
     heading = guide.match(guide.sections(text), name)
     section = guide.section_text(text, heading)
-    # and it lists the routes the hint does not name (QA WP-10)
-    assert "issue #61" in section and "post_event" in section and "answer_popup" in section
+    # and it lists answer_popup, which the hint does not name (QA WP-10), and limits post_event
+    # to buttons that do nothing else (QA WP-1)
+    assert "issue #61" in section and "answer_popup" in section
+    assert "only where the button does nothing else" in section
 
 
 def test_the_input_verbs_refuse_before_they_check_their_arguments(monkeypatch, tmp_runtime):

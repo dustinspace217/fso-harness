@@ -197,6 +197,7 @@ def mouse_routes(r, sid, sess, hwnd) -> None:
     r["hook_moves_after_posts"] = lua_value(sid, HOOK_READ)
 
     def set_cursor():
+        ctypes.set_last_error(0)       # a successful call leaves the old error in place
         ok = bool(u.SetCursorPos(500, 300))
         return {"set": ok, "last_error": ctypes.get_last_error()}
     val, err = on_desk(sess, set_cursor)
@@ -240,6 +241,53 @@ def sendinput_route(r, sess) -> None:
     r["sendinput"] = {"detail": val, "error": err}
 
 
+def _call(fn, *a):
+    """fn(*a) and the error it set: cleared first, since a successful Win32 call leaves the
+    previous error in place (so each recorded error is that call's own)."""
+    ctypes.set_last_error(0)
+    return fn(*a), ctypes.get_last_error()
+
+
+def _foreground(hwnd: int) -> dict:
+    """SetForegroundWindow from the session desktop's thread, and whether it took."""
+    ok, err = _call(u.SetForegroundWindow, hwnd)
+    return {"set": bool(ok), "error": err, "foreground_is_engine": u.GetForegroundWindow() == hwnd}
+
+
+def _attach_focus(hwnd: int) -> dict:
+    """Attach to the engine's input queue, then foreground, active and focus; post the activate
+    and focus messages SDL re-checks focus on; detach. SetActiveWindow/SetFocus return the window
+    that had it before: None is no previous window OR a failure, so each call's error goes with
+    it."""
+    pid = wt.DWORD(0)
+    engine_tid = u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    me = k32.GetCurrentThreadId()
+    att, att_err = _call(u.AttachThreadInput, me, engine_tid, True)
+    fg, fg_err = _call(u.SetForegroundWindow, hwnd)
+    act, act_err = _call(u.SetActiveWindow, hwnd)
+    foc, foc_err = _call(u.SetFocus, hwnd)
+    out = {"attached": bool(att), "attach_error": att_err,
+           "foreground": bool(fg), "foreground_error": fg_err,
+           "active_before": act, "active_error": act_err,
+           "focus_before": foc, "focus_error": foc_err,
+           "foreground_is_engine": u.GetForegroundWindow() == hwnd}
+    u.PostMessageW(hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
+    u.PostMessageW(hwnd, WM_SETFOCUS, 0, 0)
+    time.sleep(0.3)
+    if att:
+        u.AttachThreadInput(me, engine_tid, False)
+    return out
+
+
+def key_routes(r, s, hwnd: int) -> None:
+    """The three key routes in order, stopping at the first that makes the pilot."""
+    if try_keys(r, s, "keys_posted"):
+        return
+    if try_keys(r, s, "keys_after_foreground", lambda: _foreground(hwnd)):
+        return
+    try_keys(r, s, "keys_after_attach_focus", lambda: _attach_focus(hwnd))
+
+
 def main() -> int:
     """Start a hidden session at the pilot screen, run every route, print the JSON line."""
     r: dict = {"binary": sys.argv[1]}
@@ -263,33 +311,7 @@ def main() -> int:
         hwnd = wins[0]
         mouse_routes(r, sid, sess, hwnd)
         s = {"ch": ch, "sess": sess, "hwnd": hwnd}
-        if not try_keys(r, s, "keys_posted"):
-            def foreground():
-                ok = bool(u.SetForegroundWindow(hwnd))
-                return {"set": ok, "error": ctypes.get_last_error(),
-                        "foreground_is_engine": u.GetForegroundWindow() == hwnd}
-            if not try_keys(r, s, "keys_after_foreground", foreground):
-                def attach_focus():
-                    pid = wt.DWORD(0)
-                    engine_tid = u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                    me = k32.GetCurrentThreadId()
-                    att = bool(u.AttachThreadInput(me, engine_tid, True))
-                    out = {"attached": att, "attach_error": ctypes.get_last_error(),
-                           "foreground": bool(u.SetForegroundWindow(hwnd)),
-                           # both return the window that had it before; None is no previous
-                           # window OR a failure, so each call's error is recorded with it
-                           "active_before": u.SetActiveWindow(hwnd),
-                           "active_error": ctypes.get_last_error(),
-                           "focus_before": u.SetFocus(hwnd),
-                           "focus_error": ctypes.get_last_error()}
-                    out["foreground_is_engine"] = u.GetForegroundWindow() == hwnd
-                    u.PostMessageW(hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
-                    u.PostMessageW(hwnd, WM_SETFOCUS, 0, 0)
-                    time.sleep(0.3)
-                    if att:
-                        u.AttachThreadInput(me, engine_tid, False)
-                    return out
-                try_keys(r, s, "keys_after_attach_focus", attach_focus)
+        key_routes(r, s, hwnd)
         sendinput_route(r, sess)
     except Exception as e:
         r["error"] = f"{type(e).__name__}: {e}"

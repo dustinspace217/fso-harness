@@ -228,16 +228,19 @@ a listening TCP port.
 Measured on 2026-12-16 in the VM (FSO 26.2.0 with its SDL3.dll 3.4.18), four runs on a real
 session at the pilot screen; every Win32 call was made from a thread on the session's desktop,
 the Lua reads through the command channel. Results:
-`xplat/probe-win-session-input-run1..4.json` (the probe grew a route each run: run 3 added the
-hook, run 4 the move with the button held). The probe as committed also refuses a session with
-no desktop of its own and records SetActiveWindow/SetFocus as handles: added after these runs,
-no route changed.
+`xplat/probe-win-session-input-run1..4.json`. Routes were added between runs (run 2: repeated
+moves, io.forceMousePosition, the attach-and-focus keys; run 3: the hook and SetCursorPos; run 4:
+the move with the button held), so each row's evidence is in the runs from the one that added it.
+The probe as committed also refuses a session with no desktop of its own and records each Win32
+call's error after clearing it; run 5 (`probe-win-session-input-run5.json`) is that version, with
+the same results, and shows the engine's window was already the active and focus window of its
+desktop while still not the foreground one.
 
 | Route | Reached the engine? |
 |---|---|
 | Posted `WM_LBUTTONDOWN` | yes, as a button state: `io.isMouseButtonDown(MOUSE_LEFT_BUTTON)` true; the position it would act at is the window centre (next row) |
 | Posted `WM_MOUSEMOVE` (once, three times, or with the button held) | runs `On Mouse Moved`, but every position read (at once, a second later and inside the hook) was the window centre, 640,360, not the posted point |
-| `io.forceMousePosition` from Lua | no: it moves the pointer only while the window is in front |
+| `io.forceMousePosition` from Lua | no: the position stayed at the centre (it warps only while the window is in front: `code/io/mouse.cpp` mouse_force_pos, os_foreground) |
 | Posted keys (`WM_KEYDOWN`/`WM_CHAR`/`WM_KEYUP`, a callsign and Return) | no: the pilot screen stayed |
 | The same after `SetForegroundWindow` | no: it returned false |
 | The same after `AttachThreadInput` to the engine's thread, `SetActiveWindow`, `SetFocus` | no: foreground still not the engine |

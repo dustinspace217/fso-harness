@@ -418,7 +418,7 @@ every limit and its reason):
 - No `keys`, `click`, `drag`, `move` or `scroll` on Windows, by design (issue #61): the hidden
   window is never the foreground one, so it gets no keys, and a posted click lands at its centre,
   not where it was aimed. Drive the game by script instead. First find the screen: `status`
-  (its `state`, a `GS_STATE_*` name) or a `screenshot`. The skips and `allow_eval` are launch
+  (its `heartbeat.state`, a `GS_STATE_*` name) or a `screenshot`. The skips and `allow_eval` are launch
   options: a session launched without them must be stopped and launched again.
   - Menus and briefings: the launch skips (`skip_movies`, `dismiss_popups`, `pilot:
     "create:NAME"`, `mission`, `skip_command_briefing`, `skip_briefing`) take a mission from the
@@ -428,10 +428,13 @@ every limit and its reason):
     screen's own button posts (event names as in the engine's `code/gamesequence/gamesequence.h`),
     only where the button does nothing else: the fiction viewer's Accept, for one, is
     `GS_EVENT_CMD_BRIEF`, else `GS_EVENT_RED_ALERT`, else `GS_EVENT_START_BRIEFING`. Where the
-    button does more, call that screen's own function from `lua` instead (find it with
-    `api_docs`): the briefing's Commit is `ui.Briefing.commitToMission()` (the loadout), the
-    debriefing's Accept is `ui.Debriefing.acceptMission()` (it saves the stats and moves the
-    campaign on, which a posted event would skip without a word).
+    button does more, a posted event skips that work without a word. For the briefing's Commit
+    (the loadout) use `lua` with `ui.Briefing.commitToMission()`, which runs the button's own
+    code, and read the `COMMIT_*` value it returns (or the `skip_briefing` launch option, which
+    calls it for you). A `ui.*` name is not covered by the `lua` check: copy it exactly from
+    `api_docs`, since a wrong name ends the session. The stock debriefing has no such function:
+    `ui.Debriefing.acceptMission()` is for scripted debriefings and closes the stock screen a
+    second time when it ends (an assertion on debug builds).
   - Mission state and events: `sexp` (eval to ask, run to change), `lua` (needs `allow_eval`).
   - Flying: `autopilot`, or `pilot` for axes and fire.
   - Popups: `answer_popup`.
