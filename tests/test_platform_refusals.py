@@ -26,11 +26,11 @@ REFUSED = [
     ("match create", "Plan E", lambda: match.create("x")),
     ("an editor session (kind=qtfred)", "Plan C",
      lambda: launcher._validate(LaunchRequest(NO_BINARY, kind="qtfred"))),
-    ("the keys verb", "Plan C", lambda: xinput.keys(NO_SESSION, ["a"])),
-    ("the click verb", "Plan C", lambda: xinput.click(NO_SESSION, 1, 1)),
-    ("the drag verb", "Plan C", lambda: xinput.drag(NO_SESSION, (1, 1), (2, 2))),
-    ("the move verb", "Plan C", lambda: xinput.move(NO_SESSION, 1, 1)),
-    ("the scroll verb", "Plan C", lambda: xinput.scroll(NO_SESSION, 1, 1, 1)),
+    ("the keys verb", xinput._WINDOWS_INPUT, lambda: xinput.keys(NO_SESSION, ["a"])),
+    ("the click verb", xinput._WINDOWS_INPUT, lambda: xinput.click(NO_SESSION, 1, 1)),
+    ("the drag verb", xinput._WINDOWS_INPUT, lambda: xinput.drag(NO_SESSION, (1, 1), (2, 2))),
+    ("the move verb", xinput._WINDOWS_INPUT, lambda: xinput.move(NO_SESSION, 1, 1)),
+    ("the scroll verb", xinput._WINDOWS_INPUT, lambda: xinput.scroll(NO_SESSION, 1, 1, 1)),
     ("the fred_open verb", "Plan C", lambda: fred.open("sm1-01")),
     ("the fred_save verb", "Plan C", lambda: fred.save(NO_SESSION)),
     ("the fred_camera verb", "Plan C", lambda: fred.camera(NO_SESSION)),
@@ -67,7 +67,8 @@ def test_a_refused_verb_exits_7_with_json_and_no_traceback(monkeypatch, tmp_runt
     assert cli.main(["--json", "keys", NO_SESSION, "a"]) == 7
     out = json.loads(capsys.readouterr().out)
     assert out == {"ok": False, "code": 7, "message": "the keys verb is not available on windows",
-                   "hint": "tracked in Plan C"}
+                   "hint": f"tracked in {xinput._WINDOWS_INPUT}"}
+    assert "issue #61" in out["hint"] and 'guide "On Windows"' in out["hint"]
     assert cli.main(["--json", "match", "create"]) == 7
     assert "match create is not available on windows" in capsys.readouterr().out
 

@@ -68,6 +68,16 @@ def check_keys(keys: list[str]) -> list[str]:
     return keys
 
 
+# Why the input verbs refuse on Windows, and what works instead (issue #61, measured 2026-12-16 in
+# the VM, probe-results section 29): a session's window is on a desktop of its own, never the
+# foreground one, so SDL sends no key to it (SetForegroundWindow and SendInput are refused from
+# that desktop), and a posted mouse move reads back at the window's centre, so a click cannot be
+# aimed. The refusal names the scripted routes, which work the same on both systems.
+_WINDOWS_INPUT = ("issue #61: a hidden Windows window takes no keys and a posted click cannot be "
+                  "aimed; drive the game by script instead (launch skips, post_event, sexp, lua, "
+                  "pilot, autopilot): `guide \"On Windows\"`")
+
+
 def _x(sess: session.Session, *args: str) -> str:
     """Run an X tool against the session display (never the user's) and return its stdout."""
     env = {**os.environ, "DISPLAY": sess.display or ""}
@@ -209,7 +219,7 @@ def _focus(sess: session.Session) -> None:
 
 def keys(sid: str, names: list[str], hold_ms: int = 0) -> dict:
     """Press keys via XTEST, each optionally held for hold_ms milliseconds."""
-    platform.needs_linux("the keys verb", "Plan C")
+    platform.needs_linux("the keys verb", _WINDOWS_INPUT)
     if not 0 <= hold_ms <= HOLD_MS_MAX:
         raise HarnessError(EXIT_USAGE, f"bad hold_ms {hold_ms}",
                            f"use 0 (a tap) to {HOLD_MS_MAX} milliseconds")
@@ -256,7 +266,7 @@ def click(sid: str, x: int, y: int, button: int = 1, double: bool = False) -> di
 
     double=True makes two shorter held presses sized for FSO's 250 ms double-click window.
     """
-    platform.needs_linux("the click verb", "Plan C")
+    platform.needs_linux("the click verb", _WINDOWS_INPUT)
     sess = launcher.require_running(sid)
     _move(sess, x, y)
     if double:
@@ -272,7 +282,7 @@ def drag(sid: str, start: tuple[int, int], end: tuple[int, int], button: int = 1
 
     start and end are (x, y) window coordinates.
     """
-    platform.needs_linux("the drag verb", "Plan C")
+    platform.needs_linux("the drag verb", _WINDOWS_INPUT)
     sess = launcher.require_running(sid)
     (x1, y1), (x2, y2) = start, end
     mid = ((x1 + x2) // 2, (y1 + y2) // 2)
@@ -299,7 +309,7 @@ def move(sid: str, x: int, y: int) -> dict:
     `xdotool getmouselocation`. WHY a separate verb: hovering (tooltips, highlighted buttons,
     UI that reacts to a resting pointer) had no tool; click and drag always press.
     """
-    platform.needs_linux("the move verb", "Plan C")
+    platform.needs_linux("the move verb", _WINDOWS_INPUT)
     sess = launcher.require_running(sid)
     _move(sess, x, y)
     out = _x(sess, "xdotool", "getmouselocation", "--shell")
@@ -321,7 +331,7 @@ def focus_neutral(sess: session.Session, x: int, y: int) -> None:
 
 def scroll(sid: str, x: int, y: int, clicks: int) -> dict:
     """Scroll the wheel at (x, y): positive clicks = up (button 4), negative = down (button 5)."""
-    platform.needs_linux("the scroll verb", "Plan C")
+    platform.needs_linux("the scroll verb", _WINDOWS_INPUT)
     if abs(clicks) > _SCROLL_MAX:   # refused, not clamped: the result must match what was sent
         raise HarnessError(EXIT_USAGE, f"scroll of {clicks} clicks is over the {_SCROLL_MAX} cap",
                            f"split it into calls of at most {_SCROLL_MAX}")
