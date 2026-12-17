@@ -417,17 +417,25 @@ every limit and its reason):
   window on the user's desktop: ask first, it takes their screen.
 - No `keys`, `click`, `drag`, `move` or `scroll` on Windows, by design (issue #61): the hidden
   window is never the foreground one, so it gets no keys, and a posted click lands at its centre,
-  not where it was aimed. Drive the game by script instead:
+  not where it was aimed. Drive the game by script instead. First find the screen: `status`
+  (its `state`, a `GS_STATE_*` name) or a `screenshot`. The skips and `allow_eval` are launch
+  options: a session launched without them must be stopped and launched again.
   - Menus and briefings: the launch skips (`skip_movies`, `dismiss_popups`, `pilot:
     "create:NAME"`, `mission`, `skip_command_briefing`, `skip_briefing`) take a mission from the
     main hall into gameplay. A mission with a fiction viewer stops there until the skip for it
     lands (PR #64); until then use `post_event`, below.
-  - A screen the skips do not cover: `post_event` (needs `allow_eval`) with the event that screen's
-    own button posts, found in the engine source for that screen (the fiction viewer's Accept,
-    for one, is `GS_EVENT_CMD_BRIEF`, else `GS_EVENT_RED_ALERT`, else `GS_EVENT_START_BRIEFING`).
+  - A screen the skips do not cover: `post_event` (needs `allow_eval`) with the event that
+    screen's own button posts (event names as in the engine's `code/gamesequence/gamesequence.h`),
+    only where the button does nothing else: the fiction viewer's Accept, for one, is
+    `GS_EVENT_CMD_BRIEF`, else `GS_EVENT_RED_ALERT`, else `GS_EVENT_START_BRIEFING`. Where the
+    button does more, call that screen's own function from `lua` instead (find it with
+    `api_docs`): the briefing's Commit is `ui.Briefing.commitToMission()` (the loadout), the
+    debriefing's Accept is `ui.Debriefing.acceptMission()` (it saves the stats and moves the
+    campaign on, which a posted event would skip without a word).
   - Mission state and events: `sexp` (eval to ask, run to change), `lua` (needs `allow_eval`).
   - Flying: `autopilot`, or `pilot` for axes and fire.
   - Popups: `answer_popup`.
+
   `post_event` and `answer_popup` are not refused on Windows but have not been run there yet
   (README "Not run on Windows yet").
 - Keep to one Windows login for a session's whole life. From another login (ssh, a service)

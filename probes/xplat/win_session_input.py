@@ -37,8 +37,8 @@ import time
 from ctypes import wintypes as wt
 from pathlib import Path
 
-# The checkout under test, not an installed fsoctl (as record_race.py does): run as a script,
-# Python puts only this folder on the path.
+# The checkout under test, not an installed fsoctl: run as a script, Python puts this folder (and
+# site-packages) on the path, not the repo root (record_race.py does the same).
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from fsoctl import channel, game, launcher, session
@@ -276,11 +276,12 @@ def main() -> int:
                     att = bool(u.AttachThreadInput(me, engine_tid, True))
                     out = {"attached": att, "attach_error": ctypes.get_last_error(),
                            "foreground": bool(u.SetForegroundWindow(hwnd)),
-                           # both return the window that had it before (None is not a
-                           # failure), so the handles are recorded, not read as success
+                           # both return the window that had it before; None is no previous
+                           # window OR a failure, so each call's error is recorded with it
                            "active_before": u.SetActiveWindow(hwnd),
+                           "active_error": ctypes.get_last_error(),
                            "focus_before": u.SetFocus(hwnd),
-                           "last_error": ctypes.get_last_error()}
+                           "focus_error": ctypes.get_last_error()}
                     out["foreground_is_engine"] = u.GetForegroundWindow() == hwnd
                     u.PostMessageW(hwnd, WM_ACTIVATE, WA_ACTIVE, 0)
                     u.PostMessageW(hwnd, WM_SETFOCUS, 0, 0)

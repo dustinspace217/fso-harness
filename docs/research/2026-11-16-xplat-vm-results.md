@@ -188,10 +188,10 @@ the control for "the engine was not ready yet": the probe closed the window in f
 the same engine forward and posted the same four messages, and this time the pilot was made.
 The hidden cell has no such control (its window cannot be brought forward); it rests on the
 same build drawing the same screen. Only posted key messages were tried: posted mouse
-messages and real input (SendInput) are unmeasured. An earlier hidden run without
-`-no_unfocused_pause` gave the same result. Why the engine ignores
-them was not read from source (SDL delivering key events only to the focused window is the
-likely reason: inference). The command channel does not use input; whether it works in a
+messages and real input (SendInput) were unmeasured here (since measured: Probe 13). An earlier
+hidden run without `-no_unfocused_pause` gave the same result. Why the engine ignores
+them was not read from source here (since read: Probe 13, SDL's `WIN_UpdateFocus` and FSO's
+`io/key.cpp`). The command channel does not use input; whether it works in a
 hidden session is Plan B Task 5's first live check, not measured here.
 
 ## Probe 10: does a named job outlive the command that made it? (`win_job_name.py`)
@@ -225,13 +225,18 @@ a listening TCP port.
 
 ## Probe 13: input to an engine on a session's own desktop (`win_session_input.py`, issue #61)
 
-Measured on 2026-12-16 in the VM (FSO 26.2.0, SDL 3.4.18), four runs on a real session at the
-pilot screen, every call made from a thread on the session's desktop:
+Measured on 2026-12-16 in the VM (FSO 26.2.0 with its SDL3.dll 3.4.18), four runs on a real
+session at the pilot screen; every Win32 call was made from a thread on the session's desktop,
+the Lua reads through the command channel. Results:
+`xplat/probe-win-session-input-run1..4.json` (the probe grew a route each run: run 3 added the
+hook, run 4 the move with the button held). The probe as committed also refuses a session with
+no desktop of its own and records SetActiveWindow/SetFocus as handles: added after these runs,
+no route changed.
 
 | Route | Reached the engine? |
 |---|---|
-| Posted `WM_LBUTTONDOWN` | yes: `io.isMouseButtonDown(MOUSE_LEFT_BUTTON)` true |
-| Posted `WM_MOUSEMOVE` (once, three times, or with the button held) | runs `On Mouse Moved`, but every position read (a second later and inside the hook) was the window centre, 640,360, not the posted point |
+| Posted `WM_LBUTTONDOWN` | yes, as a button state: `io.isMouseButtonDown(MOUSE_LEFT_BUTTON)` true; the position it would act at is the window centre (next row) |
+| Posted `WM_MOUSEMOVE` (once, three times, or with the button held) | runs `On Mouse Moved`, but every position read (at once, a second later and inside the hook) was the window centre, 640,360, not the posted point |
 | `io.forceMousePosition` from Lua | no: it moves the pointer only while the window is in front |
 | Posted keys (`WM_KEYDOWN`/`WM_CHAR`/`WM_KEYUP`, a callsign and Return) | no: the pilot screen stayed |
 | The same after `SetForegroundWindow` | no: it returned false |
@@ -239,8 +244,10 @@ pilot screen, every call made from a thread on the session's desktop:
 | `SendInput` (F24) | refused: 0 sent, error 5 |
 | `SetCursorPos` | refused |
 
-So a key cannot be sent to a hidden session (SDL gives keys to the foreground window only, and the
-FSO key handler drops one with no window), and a click cannot be aimed. Issue #61 keeps the input
+So a key cannot be sent to a hidden session, and a click cannot be aimed. Keys: SDL gives a
+window keyboard focus only when `GetForegroundWindow()` is that window (SDL 3.4
+`src/video/windows/SDL_windowsevents.c`, `WIN_UpdateFocus`), and FSO's key handler drops a key
+event that is not for its window (`code/io/key.cpp` key_down_event_handler, `isWindowEvent`). Issue #61 keeps the input
 verbs refused on Windows by design.
 
 ## Plan B live checks: real sessions through `fsoctl` (2026-11-16, 22:45 to 23:00)
@@ -515,7 +522,7 @@ independent witnesses" for every FRED2 row; the saved file covers only the last 
 - **Plan B (platform layer, Windows game sessions):** keep the hidden-desktop design; the
   engine runs, binds, draws and is captured there. Posted keys cannot drive a hidden session
   (as the spec says), nor a visible one whose window is not in front; other input routes are
-  unmeasured. Find windows
+  unmeasured (since measured: Probe 13). Find windows
   through Windows' own enumeration, never through a UI Automation search from the root.
 - **Plan C (editors):** FRED2 can be driven by control ID with window messages, hidden; use UI
   Automation only for trees, reached from a window handle. Combo boxes: messages for FRED2,

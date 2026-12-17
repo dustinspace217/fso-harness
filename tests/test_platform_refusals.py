@@ -102,7 +102,9 @@ def test_the_input_refusal_names_a_guide_section_that_resolves():
     name = re.search(r"`guide ([^`]+)`", xinput._WINDOWS_INPUT).group(1)
     text = guide.GUIDE.read_text(encoding="utf-8")
     heading = guide.match(guide.sections(text), name)
-    assert "issue #61" in guide.section_text(text, heading)
+    section = guide.section_text(text, heading)
+    # and it lists the routes the hint does not name (QA WP-10)
+    assert "issue #61" in section and "post_event" in section and "answer_popup" in section
 
 
 def test_the_input_verbs_refuse_before_they_check_their_arguments(monkeypatch, tmp_runtime):
