@@ -103,10 +103,11 @@ def test_the_input_refusal_names_a_guide_section_that_resolves():
     text = guide.GUIDE.read_text(encoding="utf-8")
     heading = guide.match(guide.sections(text), name)
     section = guide.section_text(text, heading)
-    # and it lists answer_popup, which the hint does not name (QA WP-10), and limits post_event
-    # to buttons that do nothing else (QA WP-1)
+    # and it lists answer_popup, which the hint does not name (QA WP-10). Text pins, not proofs:
+    # the post_event limit (QA WP-1) and the warning against the debriefing shortcut (QA FR2-1)
     assert "issue #61" in section and "answer_popup" in section
     assert "only where the button does nothing else" in section
+    assert "`ui.Debriefing.acceptMission()` is for scripted debriefings" in section
 
 
 def test_the_input_verbs_refuse_before_they_check_their_arguments(monkeypatch, tmp_runtime):

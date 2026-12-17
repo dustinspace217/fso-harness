@@ -225,7 +225,7 @@ a listening TCP port.
 
 ## Probe 13: input to an engine on a session's own desktop (`win_session_input.py`, issue #61)
 
-Measured on 2026-12-16 in the VM (FSO 26.2.0 with its SDL3.dll 3.4.18), four runs on a real
+Measured on 2026-12-16 in the VM (FSO 26.2.0 with its SDL3.dll 3.4.18), five runs on a real
 session at the pilot screen; every Win32 call was made from a thread on the session's desktop,
 the Lua reads through the command channel. Results:
 `xplat/probe-win-session-input-run1..4.json`. Routes were added between runs (run 2: repeated
@@ -233,8 +233,9 @@ moves, io.forceMousePosition, the attach-and-focus keys; run 3: the hook and Set
 the move with the button held), so each row's evidence is in the runs from the one that added it.
 The probe as committed also refuses a session with no desktop of its own and records each Win32
 call's error after clearing it; run 5 (`probe-win-session-input-run5.json`) is that version, with
-the same results, and shows the engine's window was already the active and focus window of its
-desktop while still not the foreground one.
+the same results. It also shows the engine's window was already the active window of the
+engine's input queue while still not the foreground one (and the focus window too, read after
+SetActiveWindow, so that half is an inference).
 
 | Route | Reached the engine? |
 |---|---|

@@ -235,8 +235,8 @@ def sendinput_route(r, sess) -> None:
         for i, flags in enumerate((0, KEYEVENTF_KEYUP)):
             keys[i].type = INPUT_KEYBOARD
             keys[i].ki = KEYBDINPUT(VK_F24, 0, flags, 0, 0)
-        sent = u.SendInput(2, keys, ctypes.sizeof(INPUT))
-        return {"sent": sent, "last_error": ctypes.get_last_error()}
+        sent, err = _call(u.SendInput, 2, keys, ctypes.sizeof(INPUT))
+        return {"sent": sent, "last_error": err}
     val, err = on_desk(sess, send)
     r["sendinput"] = {"detail": val, "error": err}
 
@@ -279,8 +279,9 @@ def _attach_focus(hwnd: int) -> dict:
     return out
 
 
-def key_routes(r, s, hwnd: int) -> None:
+def key_routes(r, s) -> None:
     """The three key routes in order, stopping at the first that makes the pilot."""
+    hwnd = s["hwnd"]
     if try_keys(r, s, "keys_posted"):
         return
     if try_keys(r, s, "keys_after_foreground", lambda: _foreground(hwnd)):
@@ -311,7 +312,7 @@ def main() -> int:
         hwnd = wins[0]
         mouse_routes(r, sid, sess, hwnd)
         s = {"ch": ch, "sess": sess, "hwnd": hwnd}
-        key_routes(r, s, hwnd)
+        key_routes(r, s)
         sendinput_route(r, sess)
     except Exception as e:
         r["error"] = f"{type(e).__name__}: {e}"
