@@ -12,12 +12,21 @@ the foreground one. This probe measures the rest, on a real engine started by fs
                           pilot screen is up: did a pilot get made (state -> GS_STATE_MAIN_MENU)?
     keys_after_foreground the same keys after SetForegroundWindow from a thread on the session's
                           desktop (each desktop may keep its own foreground window)
+    keys_after_attach_focus  the same keys after AttachThreadInput to the engine's thread,
+                          SetActiveWindow and SetFocus (the handles they return are recorded)
     sendinput             SendInput from a thread on the session's desktop (expected to reach only
                           the desktop the user sees, so it is aimed at a harmless key: F24)
+    also: repeated moves, a move posted with the button held, io.forceMousePosition from Lua,
+    SetCursorPos, and an On Mouse Moved hook that records every position the engine saw (the
+    hook exists in the 26.x builds this was run on; addHook with a missing name ends the session)
 
 The key routes run in this order and stop at the first that makes the pilot, because a made pilot
 leaves the screen they need. Every outcome and error text goes into the JSON line on stdout. A
-measurement, never a failure: exit 0 whatever it finds. Run on the VM's logged-in desktop:
+measurement, never a failure: exit 0 whatever it finds. Results: docs/research/
+2026-11-16-xplat-vm-results.md "Probe 13".
+
+SetCursorPos and SendInput act on the desktop the user sees if Windows allows them (it refused
+both here), so run this ONLY in the test VM, on its logged-in desktop, never on a working machine:
 
     python probes/xplat/win_session_input.py <engine exe>
 """
@@ -26,6 +35,11 @@ import json
 import sys
 import time
 from ctypes import wintypes as wt
+from pathlib import Path
+
+# The checkout under test, not an installed fsoctl (as record_race.py does): run as a script,
+# Python puts only this folder on the path.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from fsoctl import channel, game, launcher, session
 from fsoctl.launcher import LaunchRequest
@@ -237,6 +251,10 @@ def main() -> int:
         sess = session.load(sid)
         ch = channel.Channel(sess)
         r["desktop"] = sess.desktop
+        if not sess.desktop:
+            # on_desktop(None) runs on the desktop this process is on: the user's (QA CR-6)
+            r["error"] = "the session has no desktop of its own; nothing was tried"
+            return 0
         r["pilot_screen"] = wait_state(ch, "GS_STATE_INITIAL_PLAYER_SELECT", READY_WAIT_S)
         wins, err = on_desk(sess, lambda: win_desktop.windows_of(sess.engine_pid or 0))
         r["windows"], r["windows_error"] = wins, err
@@ -258,8 +276,10 @@ def main() -> int:
                     att = bool(u.AttachThreadInput(me, engine_tid, True))
                     out = {"attached": att, "attach_error": ctypes.get_last_error(),
                            "foreground": bool(u.SetForegroundWindow(hwnd)),
-                           "active": bool(u.SetActiveWindow(hwnd)),
-                           "focus": bool(u.SetFocus(hwnd)),
+                           # both return the window that had it before (None is not a
+                           # failure), so the handles are recorded, not read as success
+                           "active_before": u.SetActiveWindow(hwnd),
+                           "focus_before": u.SetFocus(hwnd),
                            "last_error": ctypes.get_last_error()}
                     out["foreground_is_engine"] = u.GetForegroundWindow() == hwnd
                     u.PostMessageW(hwnd, WM_ACTIVATE, WA_ACTIVE, 0)

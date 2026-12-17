@@ -1,10 +1,11 @@
 """What Plan B does not do on Windows refuses by name (exit 7), before anything is created or
 looked up: never a traceback, never a silent no-op (plan Review Focus 5)."""
 import json
+import re
 
 import pytest
 
-from fsoctl import cli, fred, launcher, match, platform, xinput
+from fsoctl import cli, fred, guide, launcher, match, platform, xinput
 from fsoctl.errors import EXIT_NOT_FOUND, EXIT_REFUSED, HarnessError
 from fsoctl.launcher import LaunchRequest
 
@@ -68,7 +69,7 @@ def test_a_refused_verb_exits_7_with_json_and_no_traceback(monkeypatch, tmp_runt
     out = json.loads(capsys.readouterr().out)
     assert out == {"ok": False, "code": 7, "message": "the keys verb is not available on windows",
                    "hint": f"tracked in {xinput._WINDOWS_INPUT}"}
-    assert "issue #61" in out["hint"] and 'guide "On Windows"' in out["hint"]
+    assert "issue #61" in out["hint"] and "`guide windows`" in out["hint"]
     assert cli.main(["--json", "match", "create"]) == 7
     assert "match create is not available on windows" in capsys.readouterr().out
 
@@ -93,3 +94,22 @@ def test_launch_refuses_before_it_cleans_up_or_counts_sessions(monkeypatch, tmp_
     with pytest.raises(HarnessError) as e:
         launcher.launch(LaunchRequest(NO_BINARY, sound=True))
     assert e.value.code == EXIT_REFUSED and e.value.message == "--sound is not available on windows"
+
+
+def test_the_input_refusal_names_a_guide_section_that_resolves():
+    # QA TA-1: the guide pointer is the part of the refusal an agent acts on; a renamed or a
+    # second matching heading would leave it pointing nowhere
+    name = re.search(r"`guide ([^`]+)`", xinput._WINDOWS_INPUT).group(1)
+    text = guide.GUIDE.read_text(encoding="utf-8")
+    heading = guide.match(guide.sections(text), name)
+    assert "issue #61" in guide.section_text(text, heading)
+
+
+def test_the_input_verbs_refuse_before_they_check_their_arguments(monkeypatch, tmp_runtime):
+    # QA TA-4: a Windows caller with a bad argument still gets the refusal
+    monkeypatch.setattr(platform, "NAME", "windows")
+    for call in (lambda: xinput.keys(NO_SESSION, ["a"], hold_ms=-1),
+                 lambda: xinput.scroll(NO_SESSION, 1, 1, 10**6)):
+        with pytest.raises(HarnessError) as e:
+            call()
+        assert e.value.code == EXIT_REFUSED

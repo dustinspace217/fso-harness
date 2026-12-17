@@ -396,10 +396,11 @@ itself opens no port and adds no firewall rule.
   outside ASCII in the account's name the line was not tried).
 - **No editor sessions yet** (`launch --qtfred`, every `fred_*` tool). The editor is driven
   through its windows, and that route is the next piece of work.
-- **No input tools yet** (`keys`, `click`, `drag`, `move`, `scroll`; issue #61). Posted key
-  presses reached the engine only while its window was the foreground one (measured), which a
-  hidden session's never is, and a posted click reads back at the window's centre (measured
-  2026-12-16), so it cannot be aimed. A `--visible` session refuses them too: real input to a window
+- **No input tools, by design** (`keys`, `click`, `drag`, `move`, `scroll`; issue #61).
+  Posted key presses reached the engine only while its window was the foreground one
+  (measured), which a hidden session's never is, and a posted click reads back at the window's
+  centre (measured 2026-12-16, docs/research/2026-11-16-xplat-vm-results.md "Probe 13"), so it
+  cannot be aimed. A `--visible` session refuses them too: real input to a window
   on your desktop is not built or measured. Scripts (`lua`, `sexp`) need no input.
 - **No `--sound`.** Per-session audio is built on PipeWire; the Windows route is not built.
 - **No matches** (the multiplayer bench), **no `--network private`, no `--network

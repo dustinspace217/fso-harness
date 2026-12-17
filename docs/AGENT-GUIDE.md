@@ -415,26 +415,29 @@ every limit and its reason):
   not said they trust; an untrusted one belongs on Linux with `network` "sandbox".
 - A session runs on a hidden Windows desktop of its own. `launch visible=true` puts the game
   window on the user's desktop: ask first, it takes their screen.
-- No `keys`, `click`, `drag`, `move` or `scroll` on Windows (issue #61): the hidden window is
-  never the foreground one, so it gets no keys, and a posted click lands at its centre, not where
-  it was aimed. Drive the game by script instead, the same way on both systems:
+- No `keys`, `click`, `drag`, `move` or `scroll` on Windows, by design (issue #61): the hidden
+  window is never the foreground one, so it gets no keys, and a posted click lands at its centre,
+  not where it was aimed. Drive the game by script instead:
   - Menus and briefings: the launch skips (`skip_movies`, `dismiss_popups`, `pilot:
     "create:NAME"`, `mission`, `skip_command_briefing`, `skip_briefing`) take a mission from the
-    main hall into gameplay, fiction viewer and red alert screen included.
+    main hall into gameplay. A mission with a fiction viewer stops there until the skip for it
+    lands (PR #64); until then use `post_event`, below.
   - A screen the skips do not cover: `post_event` (needs `allow_eval`) with the event that screen's
     own button posts, found in the engine source for that screen (the fiction viewer's Accept,
     for one, is `GS_EVENT_CMD_BRIEF`, else `GS_EVENT_RED_ALERT`, else `GS_EVENT_START_BRIEFING`).
   - Mission state and events: `sexp` (eval to ask, run to change), `lua` (needs `allow_eval`).
   - Flying: `autopilot`, or `pilot` for axes and fire.
   - Popups: `answer_popup`.
+  `post_event` and `answer_popup` are not refused on Windows but have not been run there yet
+  (README "Not run on Windows yet").
 - Keep to one Windows login for a session's whole life. From another login (ssh, a service)
   a live session shows as not alive, `stop` only leaves a request for its runner (the reply
   says so and still shows "running"; the engine closes within about 40 s), and every tool
   that needs a running session refuses, saying it runs in another login (`status` and
   `list` only show it as not alive).
-- Refused by name, not built yet: the editor tools (`fred_*`, `launch qtfred=true`), the input
-  tools (`keys`, `click`, `drag`, `move`, `scroll`), `sound`, matches, `network` "private" and
-  "sandbox", `screenshot full=true`. Test by script instead: `lua`, `sexp`, `wait_for`.
+- Refused by name, not built yet: the editor tools (`fred_*`, `launch qtfred=true`), `sound`,
+  matches, `network` "private" and "sandbox", `screenshot full=true`. (The input tools are
+  refused by design: see above.)
 - Paths in Lua take forward slashes: `dofile('C:/mods/pilot.lua')`. A backslash inside a Lua
   string starts an escape.
 - `api_docs`, `frame_stats` and `replay` need the right to create links. If one says "Windows

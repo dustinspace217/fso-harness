@@ -223,6 +223,26 @@ allocations fail (the process is not ended, as it is on Linux); the process-coun
 refuses the process over the limit; `netstat -ano` names the owner of a bound UDP port and of
 a listening TCP port.
 
+## Probe 13: input to an engine on a session's own desktop (`win_session_input.py`, issue #61)
+
+Measured on 2026-12-16 in the VM (FSO 26.2.0, SDL 3.4.18), four runs on a real session at the
+pilot screen, every call made from a thread on the session's desktop:
+
+| Route | Reached the engine? |
+|---|---|
+| Posted `WM_LBUTTONDOWN` | yes: `io.isMouseButtonDown(MOUSE_LEFT_BUTTON)` true |
+| Posted `WM_MOUSEMOVE` (once, three times, or with the button held) | runs `On Mouse Moved`, but every position read (a second later and inside the hook) was the window centre, 640,360, not the posted point |
+| `io.forceMousePosition` from Lua | no: it moves the pointer only while the window is in front |
+| Posted keys (`WM_KEYDOWN`/`WM_CHAR`/`WM_KEYUP`, a callsign and Return) | no: the pilot screen stayed |
+| The same after `SetForegroundWindow` | no: it returned false |
+| The same after `AttachThreadInput` to the engine's thread, `SetActiveWindow`, `SetFocus` | no: foreground still not the engine |
+| `SendInput` (F24) | refused: 0 sent, error 5 |
+| `SetCursorPos` | refused |
+
+So a key cannot be sent to a hidden session (SDL gives keys to the foreground window only, and the
+FSO key handler drops one with no window), and a click cannot be aimed. Issue #61 keeps the input
+verbs refused on Windows by design.
+
 ## Plan B live checks: real sessions through `fsoctl` (2026-11-16, 22:45 to 23:00)
 
 The first Windows sessions started by the harness itself (Plan B Task 5, Step 4). Same VM

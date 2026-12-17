@@ -68,14 +68,17 @@ def check_keys(keys: list[str]) -> list[str]:
     return keys
 
 
-# Why the input verbs refuse on Windows, and what works instead (issue #61, measured 2026-12-16 in
-# the VM, probe-results section 29): a session's window is on a desktop of its own, never the
-# foreground one, so SDL sends no key to it (SetForegroundWindow and SendInput are refused from
-# that desktop), and a posted mouse move reads back at the window's centre, so a click cannot be
-# aimed. The refusal names the scripted routes, which work the same on both systems.
-_WINDOWS_INPUT = ("issue #61: a hidden Windows window takes no keys and a posted click cannot be "
-                  "aimed; drive the game by script instead (launch skips, post_event, sexp, lua, "
-                  "pilot, autopilot): `guide \"On Windows\"`")
+# Why the input verbs refuse on Windows, and what works instead (issue #61; measured 2026-12-16,
+# docs/research/2026-11-16-xplat-vm-results.md "Probe 13"): a session's window is on a desktop of
+# its own, never the foreground one, so SDL sends it no key (SetForegroundWindow and SendInput
+# are refused from that desktop), and a posted mouse move reads back at the window's centre, so a
+# click cannot be aimed. Input to a --visible window on the user's desktop is not built. Refused
+# by design (the owner's ruling, 2026-12-16); the hint names the scripted routes instead.
+# needs_linux prefixes "tracked in ", hence the wording.
+_WINDOWS_INPUT = ("issue #61, refused by design: keys reach only the foreground window, a posted "
+                  "click cannot be aimed, and input to your own desktop (--visible) is not built; "
+                  "drive the game by script instead (launch skips, post_event, sexp, lua, pilot, "
+                  "autopilot): `guide windows`")
 
 
 def _x(sess: session.Session, *args: str) -> str:
