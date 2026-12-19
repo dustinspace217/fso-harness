@@ -357,10 +357,8 @@ local function check_state_change()
 	if name ~= H.last_state then
 		H.log_event("state", { from = H.last_state, to = name })
 		H.prev_state, H.last_state = H.last_state, name
-		-- outside gameplay nothing else writes the disk copy (a crash while loading must still
-		-- leave its events behind)
-		local fok, ferr = pcall(H.flush_evfile)
-		if not fok then H.note_error(ferr) end
+		-- now, not at the next paced write: a crash while loading must still leave its records
+		H.flush_copies()
 		H.pending_hooks = {}
 		for _, h in ipairs(H.state_hooks) do
 			if h.name == name then H.pending_hooks[#H.pending_hooks + 1] = { hook = h, tries = 0 } end
@@ -448,6 +446,16 @@ function H.event(text)
 	if #H.events > H.EVENT_LOG_MAX then table.remove(H.events, 1) end
 end
 
+-- Write both disk copies now, each in its own pcall (an error in one must not skip the other; QA
+-- SL-7). Called by paced_write, at a state change, mission end, final_look and the stop's look,
+-- and before an agent command that can end the engine.
+function H.flush_copies()
+	local ok, err = pcall(H.flush_evfile)
+	if not ok then H.note_error(err) end
+	ok, err = pcall(H.flush_trace)
+	if not ok then H.note_error(err) end
+end
+
 local function frame_body(in_dialog)
 	H.in_dialog = in_dialog
 	-- Normal gameplay frames map one to one to profiling.csv rows (the engine times exactly the
@@ -483,16 +491,18 @@ local function frame_body(in_dialog)
 	poll_commands()
 	tick_timers()
 	if in_dialog then handle_popup() end
-	-- off normal gameplay frames (paused, a popup, menus, the debriefing) observe_frame's
-	-- per-second flush does not run, so the disk copy is flushed here about once a second (QA WP-13)
-	local gameplay_frame = not in_dialog and H.state_name() == "GS_STATE_GAME_PLAY"
-	if H.evfile.dirty and not gameplay_frame then
-		local now = H.now_real()
-		if now - (H.evfile.flushed_at or 0) >= 1 then
-			H.evfile.flushed_at = now
-			local ok, err = pcall(H.flush_evfile)
-			if not ok then H.note_error(err) end
-		end
+end
+
+-- The one paced write of the disk copies (issue #14): on every frame, gameplay or not, a popup or
+-- not, at most once per H.WRITE_EVERY_REAL_SEC of real time. After frame_body, so this frame's
+-- checkpoint and records go too; in its own pcall in H.frame, so a raise anywhere in the frame
+-- cannot skip it (QA FR14-1). (Before #14 gameplay frames wrote per mission second; one site now,
+-- so a popup over gameplay cannot leave checkpoints in memory, QA CR14-1/2, TA14-1, XFA-1.)
+local function paced_write()
+	local now = H.now_real()
+	if now - (H.written_at or -math.huge) >= H.WRITE_EVERY_REAL_SEC then
+		H.written_at = now
+		H.flush_copies()
 	end
 end
 
@@ -509,6 +519,8 @@ function H.frame(in_dialog)
 	local okr, dt = pcall(ba.getRealFrametime)
 	if okr and type(dt) == "number" then H.real_sec = H.real_sec + dt end
 	local ok, err = pcall(frame_body, in_dialog)
+	if not ok then H.note_error(err) end
+	ok, err = pcall(paced_write)
 	if not ok then H.note_error(err) end
 	ok, err = pcall(maybe_heartbeat)
 	if not ok then H.note_error(err) end
@@ -793,6 +805,11 @@ H.handlers.sexp = function(args)
 		H.raise("sexps need a running mission (state " .. H.state_name() .. ")",
 		        "launch with --mission, or wait until the state is GS_STATE_GAME_PLAY")
 	end
+	-- any sexp can act (eval and number modes run action operators too: mission.cpp
+	-- evaluateSEXP calls run_sexp) and so end the engine with a fatal Error: the disk copies
+	-- first, so the crash costs none of the last real second (issue #14 QA SL-1, FR14-2). Nearly
+	-- free when nothing waits: both flushes return at once.
+	H.flush_copies()
 	local value = H.eval_sexp(args.expr, mode)
 	local out = { value = value }
 	-- The engine answers false (eval) or 0 / NaN (number) for an expression it could not parse,
@@ -821,6 +838,7 @@ H.handlers.lua = function(args)
 	-- the engine's fatal forwarder. Engine-raised errors (a missing field on a handle) stay fatal.
 	setfenv(fn, setmetatable({ error = function(m) H.raise_script(m, "error() in your Lua") end },
 	                         { __index = _G, __newindex = _G }))
+	H.flush_copies()      -- an engine-raised error ends the session: the disk copies first (SL-1)
 	return { value = tostring(fn()) }
 end
 
@@ -862,6 +880,7 @@ H.handlers.post_event = function(args)
 		        "post it from gameplay (resume a paused mission first) or the debriefing")
 	end
 	H.audit("post_event", which)                 -- the event it resolved to (QA FR6-5)
+	H.flush_copies()      -- a raw event can end the engine: the disk copies first (issue #14 SL-1)
 	return { posted = ba.postGameEvent(ev) }
 end
 
@@ -2148,7 +2167,7 @@ H.evlog = { buf = {}, first = 1, next = 1, counts = {} }   -- counts: records pe
 H.watchers = {}                -- functions called with each new record (advance's interrupts)
 -- A copy of every record on disk, so a run that crashes still leaves its events behind: chunk
 -- files events-NNNN.txt in the channel folder, one JSON record per line, EVFILE_CHUNK per file
--- (more only while a write keeps failing), each rewritten whole about once per mission second,
+-- (more only while a write keeps failing), each rewritten whole about once a real second,
 -- at each game state change and when it fills (append mode is unsafe), at most
 -- EVFILE_MAX_CHUNKS files (then copying stops; `summary` says so in events_on_disk_full).
 -- Fewer, larger files: every file here is stat'ed by the per-frame command listing (0.025 ms with
@@ -2175,7 +2194,9 @@ function H.log_event(kind, fields)
 			E.dirty = true
 			-- a full chunk goes to disk at once, so no chunk grows past EVFILE_CHUNK in a busy second;
 			-- only when it becomes full, so a failing write is retried once a second, not per record
-			if #E.lines == H.EVFILE_CHUNK then H.flush_evfile() end
+			-- and again at twice the size, where a write that keeps failing drops (issue #14 QA
+			-- XFA-4: the paced write alone lets a busy real second grow it further)
+			if #E.lines == H.EVFILE_CHUNK or #E.lines == 2 * H.EVFILE_CHUNK then H.flush_evfile() end
 		end
 		while L.next - L.first > H.EVENT_CAP do
 			L.buf[L.first] = nil
@@ -2358,7 +2379,7 @@ H.HOOK_FNS = {
 		H.termination = H.termination or "mission_end"
 		H.log_event("mission_end", {})
 		H.run_mark.ended = true
-		H.flush_evfile()
+		H.flush_copies()
 	end,
 	-- The engine runs this after a state's own closing code, so after a mission was stopped
 	-- (unless another script overrides the hook: then nothing was closed, and no look is taken).
@@ -2545,7 +2566,7 @@ function H.final_look()
 	P.final = true
 	local ok, err = pcall(poll_changes, "final_look")
 	if not ok then H.note_error(err) end
-	H.flush_evfile()     -- now: another screen loads next, and a crash there must not lose these
+	H.flush_copies()     -- now: another screen loads next, and a crash there must not lose these
 end
 
 -- Trace: one checkpoint per mission second; a checkpoint hashes every ship's position (0.1 m),
@@ -2558,8 +2579,31 @@ H.TRACE_EVERY_SEC = 1.0
 -- files. observe.TRACE_FILES must match H.TRACE_MAX_CHUNKS.
 H.TRACE_CHUNK = 60
 H.TRACE_MAX_CHUNKS = 240
+-- How often, in real seconds, the current trace and events chunks are written to disk (issue
+-- #14). Each write rewrites the whole chunk, and records come once per MISSION second, so under
+-- time compression (64x: 64 a real second) a write per record cost the frame thread that many
+-- whole-chunk rewrites a real second. Writes are paced by the real clock instead (paced_write): at
+-- most about one a real second, at once when a chunk fills, and when a mission ends, a stop
+-- looks, or the game state changes. A crash loses at most about this much real time of the disk
+-- copy, which under time compression is that many times more mission time (64 checkpoints at
+-- 64x). Measured on retail sm1-01 at 64x, 10 real seconds: trace rewrites 610 -> 12, events
+-- rewrites 72 -> 9.
+H.WRITE_EVERY_REAL_SEC = 1.0
+-- n: checkpoints taken (always the finished chunks' lines plus #lines); saved_n: lines of the
+-- current chunk on disk. Unless saved, #lines - saved_n wait for the paced write (issue #14).
 H.trace = { n = 0, lines = {}, chunk = 0, last_k = nil, last_epoch = nil, full = false, saved = false,
             last = nil }
+
+-- Write the current trace chunk if it holds checkpoints not yet on disk (issue #14: paced_write
+-- calls this about once a real second; a full chunk, mission end, a closing look and a state
+-- change call it at once). Returns whether every checkpoint taken is on disk.
+function H.flush_trace()
+	local T = H.trace
+	if T.saved or #T.lines == 0 then return true end
+	T.saved = write_atomic(string.format("trace-%04d.txt", T.chunk), table.concat(T.lines, "\n") .. "\n")
+	if T.saved then T.saved_n = #T.lines end      -- lines of this chunk on disk
+	return T.saved
+end
 
 -- 64-bit-ish string hash from two 32-bit lanes, in plain arithmetic (no bit library: doubles
 -- hold every intermediate exactly, the largest is under 2^38).
@@ -2606,7 +2650,9 @@ local function trace_frame()
 	T.last_k, T.last_epoch, T.last = k, H.run_epoch, { k = cp.k, t = cp.t, h = cp.h, n = cp.n }
 	-- a full chunk is left behind only once it is on disk; a failed write is retried next second,
 	-- and at twice the chunk size the trace moves on anyway and says so (QA FR1-6)
-	if #T.lines >= 2 * H.TRACE_CHUNK and not T.saved then
+	-- one more try before dropping: retries are paced by the real clock while this bound counts
+	-- checkpoints, so at 64x a chunk can reach it before any paced retry (QA WP14-1)
+	if #T.lines >= 2 * H.TRACE_CHUNK and not T.saved and not H.flush_trace() then
 		-- the unsaved lines are dropped and the same file number is written next, so the readers
 		-- see no gap (FR2-4); the lines its last good write holds are kept (FR3-1)
 		local kept = T.saved_n or 0
@@ -2614,7 +2660,9 @@ local function trace_frame()
 		T.n = T.n - (#T.lines - kept)
 		for n = #T.lines, kept + 1, -1 do T.lines[n] = nil end
 	end
-	if #T.lines >= H.TRACE_CHUNK and T.saved then T.lines, T.chunk, T.saved_n = {}, T.chunk + 1, 0 end
+	if #T.lines >= H.TRACE_CHUNK and T.saved then
+		T.lines, T.chunk, T.saved_n = {}, T.chunk + 1, 0
+	end
 	if T.chunk >= H.TRACE_MAX_CHUNKS then
 		T.full = true
 		H.log_event("trace_full", { checkpoints = T.n })
@@ -2622,12 +2670,19 @@ local function trace_frame()
 	end
 	T.lines[#T.lines + 1] = json.encode(cp)
 	T.n = T.n + 1
-	T.saved = write_atomic(string.format("trace-%04d.txt", T.chunk), table.concat(T.lines, "\n") .. "\n")
-	if T.saved then T.saved_n = #T.lines end      -- lines of this chunk on disk
+	-- Waiting for the paced write (issue #14, paced_write), except a chunk that has just become full:
+	-- written at once, since the chunk moves on only once on disk, and only at that one count, so
+	-- a failing write is retried by the paced write, not on every checkpoint (QA CR14-3, XFA-3).
+	-- The drop at twice the chunk size above reads T.saved, which is false while lines wait; it
+	-- tries the write itself first, so it drops only after a write that has just failed (QA
+	-- TA14-10, WP14-1).
+	T.saved = false
+	if #T.lines == H.TRACE_CHUNK then H.flush_trace() end
 end
 
 -- Write the current events chunk if records were added since the last write; start the next chunk
--- once this one is full. Called about once per mission second and when a mission ends.
+-- once this one is full. Called about once a real second (paced_write), when a chunk fills, and
+-- when a mission ends, a stop looks or the state changes (issue #14).
 -- Write the last file's "copy stops here" record; retried each flush until it lands, since a
 -- copy that is cut off without it reads as complete (QA FR6-4). E.full is set either way: the
 -- copy itself stops at the cap.
@@ -2687,9 +2742,8 @@ function H.observe_frame()
 		local ok, err = pcall(poll_changes)
 		if not ok then H.note_error(err) end
 		if H.dmg_window_sec ~= nil and H.dmg_window_sec ~= math.floor(t) then flush_damage() end
-		local fok, ferr = pcall(H.flush_evfile)
-		if not fok then H.note_error(ferr) end
 	end
+	-- the disk copies are written by H.frame's paced write, not here (issue #14)
 	local ok, err = pcall(trace_frame)
 	if not ok then H.note_error(err) end
 end
@@ -2709,6 +2763,10 @@ end
 -- watched as before, and a later final look compares against what this one saw, so nothing is
 -- logged twice (QA CR-1/CR-6).
 H.handlers.closing_look = function()
+	-- first, whatever follows: a stop from unpaused gameplay (the engine's own look) or from a
+	-- menu writes no copy here otherwise, and the paced write's last real second would rest on the
+	-- shutdown hooks alone (issue #14 QA WP14-9)
+	H.flush_copies()
 	local P = H.poll_mark
 	if not mn.isInMission() or P.final or P.epoch ~= H.run_epoch then
 		return { looked = false, why = "no mission the bridge is watching" }
@@ -2722,16 +2780,28 @@ H.handlers.closing_look = function()
 	H.flush_damage()
 	local ok, err = pcall(poll_changes, "closing_look")
 	if not ok then H.note_error(err) end
-	H.flush_evfile()
+	local eok, eerr = pcall(H.flush_evfile)     -- each in its own pcall (QA FR14-6)
+	if not eok then H.note_error(eerr) end
+	-- the trace's last checkpoints too, reported apart (issue #14 QA CR14-6, XFA-5)
+	local tok, tsaved = pcall(H.flush_trace)
+	if not tok then H.note_error(tsaved) end
 	-- saved: whether the log reached the disk (a busy file on Windows can refuse it, QA XFA-8;
 	-- a full on-disk copy holds none of these records either, QA FR-5)
 	return { looked = ok, saved = not H.evfile.dirty and not H.evfile.full,
+	         trace_saved = tok and tsaved == true,
 	         full = H.evfile.full or nil, failed = (not ok) and H.decode_error(err) or nil }
 end
 
 H.handlers.trace_status = function()
 	local T = H.trace
-	return { checkpoints = T.n, chunks = T.chunk + (#T.lines > 0 and 1 or 0), full = T.full,
+	-- written first, so on_disk matches checkpoints unless the write fails (QA SL-3)
+	local ok, err = pcall(H.flush_trace)
+	if not ok then H.note_error(err) end
+	-- checkpoints: taken; on_disk: what diverge can read now (equal unless the write just above
+	-- failed; issue #14 QA XFA-2, CR14-4, TA14-7)
+	local on_disk = T.n - #T.lines + (T.saved and #T.lines or (T.saved_n or 0))
+	return { checkpoints = T.n, on_disk = on_disk,
+	         chunks = T.chunk + (#T.lines > 0 and 1 or 0), full = T.full,
 	         last = T.last or json.null, every_sec = H.TRACE_EVERY_SEC }
 end
 
