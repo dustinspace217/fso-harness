@@ -143,7 +143,8 @@ def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
                                                    "hooks": ["On Ship Damage"]})
     sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
     assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "poll_events": True,
-                  "observe": launcher.OBSERVE_LEVEL}
+                  "observe": launcher.OBSERVE_LEVEL, "engine_file": None,
+                  "features": {"flags": {"-seed": True}, "hooks": ["On Ship Damage"]}}
     # a build without -seed gets none: the engine would show a dialog for an unknown flag (WP-11)
     monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": False},
                                                    "hooks": ["On Ship Damage"], "scanned": True})
@@ -179,3 +180,30 @@ def test_a_requested_seed_that_is_not_passed_is_named_in_the_warnings():
     assert launcher._dropped_seed(multi, {"seed": None}) is None    # a netgame never takes one
     fred = LaunchRequest(binary="x", seed=7, kind="qtfred")
     assert launcher._dropped_seed(fred, {"seed": None}) is None     # nor does the editor
+
+
+
+def test_engine_file_stamp_and_change(tmp_runtime, tmp_path):
+    # issue #51: the launch stamps the engine file; a rebuild in place reads as changed.
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"one")
+    stamp = launcher.engine_file_stamp(str(exe))
+    s = _sess(tmp_runtime, binary=str(exe), switches={"seed": 1, "engine_file": stamp})
+    assert launcher.engine_file_changed(s) is False
+    exe.write_bytes(b"three")
+    assert launcher.engine_file_changed(s) is True
+    assert launcher.engine_file_changed(_sess(tmp_runtime, binary=str(exe))) is None
+
+
+def test_repeatability_uses_the_launch_s_scan(tmp_runtime, tmp_path, monkeypatch):
+    # issue #51: the note describes the engine that runs, not a file put there since.
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"one")
+    monkeypatch.setattr(features, "of", lambda b: (_ for _ in ()).throw(AssertionError("rescan")))
+    s = _sess(tmp_runtime, binary=str(exe), switches={
+        "seed": 4, "engine_file": [1, 1],
+        "features": {"flags": {"-seed": True, "-headless": False, "-fixed_dt": False},
+                     "hooks": [], "scanned": True}})
+    r = launcher._repeatability(s)
+    assert r["level"] == "seeded"
+    assert any("engine file changed" in n for n in r["notes"])

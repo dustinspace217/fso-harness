@@ -213,7 +213,7 @@ def test_a_replay_and_the_lua_check_find_the_release_again(tmp_path, tmp_runtime
     asked = []
     monkeypatch.setattr(game, "_gate", lambda *a: None)
     monkeypatch.setattr(game, "_require_game", lambda sid: sess)
-    monkeypatch.setattr(game.docs, "cached_reference", lambda b, mods: asked.append(b))
+    monkeypatch.setattr(game.docs, "cached_reference", lambda b, mods, fs2=None: asked.append(b))
     monkeypatch.setattr(game, "call", lambda *a: {})
     game.lua(sess.id, "return 1")
     assert asked == [sess.engine]

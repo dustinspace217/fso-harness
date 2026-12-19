@@ -1139,6 +1139,11 @@ def _repeat_switches(req: LaunchRequest) -> dict:
     else:
         seed = None
     return {"seed": seed, "hooks": feats["hooks"] if scanned else None,
+            # The engine file as it was at launch (issue #51): answers about this session worked
+            # out later from the file (the lua check's API reference, the repeatability note)
+            # compare against it, because a rebuild or a newer nightly can replace the file under
+            # the running engine. "features" is the launch's own scan, used instead of a new one.
+            "engine_file": engine_file_stamp(req.binary), "features": feats,
             # The bridge compares mission event states once per mission second for the event
             # log (up to two sexp evaluations an event: all on a run's first pass, then 100 a pass).
             "poll_events": True,
@@ -1146,6 +1151,30 @@ def _repeat_switches(req: LaunchRequest) -> dict:
             # events, sitrep, trace...). Python reads it from the session record to choose the
             # bridge-side wait over polling; a session from an older fsoctl has no such key.
             "observe": OBSERVE_LEVEL}
+
+
+def engine_file_stamp(binary: str) -> list[int] | None:
+    """[size, mtime_ns] of the engine file `binary` starts (the one an AppRun names), or None
+    when it cannot be read."""
+    try:
+        st = Path(release.engine_of(binary)[0] or binary).stat()
+    except OSError:
+        return None
+    return [st.st_size, st.st_mtime_ns]
+
+
+def engine_file_changed(sess: session.Session) -> bool | None:
+    """True if the session's engine file is no longer the one it launched (a rebuild in place, a
+    newer release unpacked over it), False if it is, None when the record has no stamp (older
+    than issue #51) or the file cannot be read."""
+    then = sess.switches.get("engine_file")
+    if not then:
+        return None
+    try:
+        st = Path(sess.engine).stat()
+    except OSError:
+        return None
+    return [st.st_size, st.st_mtime_ns] != list(then)
 
 
 def _prepare(req: LaunchRequest,
@@ -1664,9 +1693,17 @@ def _repeatability(sess: session.Session) -> dict | None:
     """How far this session's results can repeat (features.repeatability); None for qtFRED."""
     if sess.kind != "game":
         return None
-    return features.repeatability(sess.switches.get("seed"), sess.extra_args,
-                                  features.of(sess.engine),
-                                  multiplayer=sess.role is not None)
+    # The launch's own scan when the record has it (issue #51): a scan made now would describe
+    # whatever file is at that path today, not the engine that runs.
+    feats = sess.switches.get("features")
+    if not isinstance(feats, dict):
+        feats = features.of(sess.engine)
+    out = features.repeatability(sess.switches.get("seed"), sess.extra_args, feats,
+                                 multiplayer=sess.role is not None)
+    if engine_file_changed(sess):
+        out["notes"].append("the engine file changed since this session started; this note is "
+                            "from the scan made at its launch")
+    return out
 
 
 def run_to_exit(req: LaunchRequest, timeout: float) -> session.Session:

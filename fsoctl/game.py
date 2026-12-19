@@ -9,6 +9,7 @@ import argparse
 import os
 import re
 import time
+from pathlib import Path
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -137,13 +138,21 @@ def lua(sid: str, code: str) -> dict:
     # damaged cache), send the code as before and say why the check did not run (QA CR-3).
     ref = None
     try:
-        ref = docs.cached_reference(sess.engine, sess.mods)
+        # The session's own game folder, and only while its engine file is the one it launched:
+        # a file rebuilt or replaced under the running engine has another API, and a check
+        # against it could pass a name the running engine lacks (issue #51).
+        changed = launcher.engine_file_changed(sess)
+        ref = None if changed else docs.cached_reference(sess.engine, sess.mods,
+                                                          Path(sess.fs2path))
         found, unchecked = lua_check.check(code, ref / "scripting.json") if ref else ([], [])
         status = "passed" if ref else "skipped: no api_docs cache for this build"
         if not ref and sess.network == "sandbox":
             # Never point at api_docs here: it runs the build it is given outside the sandbox.
             status = ("skipped: no API reference for this build (api_docs would run it outside the "
                       "sandbox)")
+        if changed:
+            status = ("skipped: the engine file changed since this session started, so its API "
+                      "reference is not the running engine's")
     except Exception as e:   # deliberate fail-open (see above); the reply carries the reason
         found, unchecked, status = [], [], f"skipped: check error: {e}"
     if found:

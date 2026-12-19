@@ -10,6 +10,8 @@ import ntpath
 import os
 import posixpath
 
+from pathlib import Path
+
 import pytest
 
 from fsoctl import docs, game, lua_check, session
@@ -260,7 +262,7 @@ def evalsess(tmp_runtime, monkeypatch):
 @pytest.fixture
 def with_cache(tmp_path, monkeypatch):
     _api_file(tmp_path)
-    monkeypatch.setattr(docs, "cached_reference", lambda binary, mods: tmp_path)
+    monkeypatch.setattr(docs, "cached_reference", lambda binary, mods, fs2=None: tmp_path)
     return tmp_path
 
 
@@ -295,7 +297,7 @@ def test_verb_reports_files_it_could_not_check(evalsess, with_cache):
 
 def test_verb_without_cache_sends_and_says_skipped(evalsess, monkeypatch):
     s, sent = evalsess
-    monkeypatch.setattr(docs, "cached_reference", lambda binary, mods: None)
+    monkeypatch.setattr(docs, "cached_reference", lambda binary, mods, fs2=None: None)
     reply = game.lua(s.id, "return ba.getControlMode()")
     assert reply["lua_check"] == "skipped: no api_docs cache for this build" and len(sent) == 1
 
@@ -306,7 +308,7 @@ def test_verb_never_points_a_sandbox_session_at_api_docs(evalsess, monkeypatch):
     s, sent = evalsess
     s.network = "sandbox"
     monkeypatch.setattr(game, "_require_game", lambda sid: s)
-    monkeypatch.setattr(docs, "cached_reference", lambda binary, mods: None)
+    monkeypatch.setattr(docs, "cached_reference", lambda binary, mods, fs2=None: None)
     assert game.lua(s.id, "return 1")["lua_check"] == (
         "skipped: no API reference for this build (api_docs would run it outside the sandbox)")
     assert len(sent) == 1
@@ -320,11 +322,26 @@ def test_a_reference_that_exists_is_used_in_a_sandbox_session_too(evalsess, with
     assert game.lua(s.id, "return mn.getMissionTime()")["lua_check"] == "passed"
 
 
-def test_verb_lookup_failure_sends_and_says_why(evalsess, monkeypatch):
+def test_verb_reads_the_session_s_own_game_folder_not_today_s_fs2path(evalsess, monkeypatch):
+    # issue #51: the check's reference comes from the session's fs2path, so an FS2PATH changed or
+    # unset since the launch neither breaks nor redirects it.
     s, sent = evalsess
     monkeypatch.delenv("FS2PATH", raising=False)
+    asked = []
+    monkeypatch.setattr(docs, "cached_reference",
+                        lambda binary, mods, fs2=None: asked.append(fs2))
     reply = game.lua(s.id, "return 1")
-    assert reply["lua_check"].startswith("skipped: check error: FS2PATH") and len(sent) == 1
+    assert asked == [Path(s.fs2path)] and len(sent) == 1
+    assert reply["lua_check"] == "skipped: no api_docs cache for this build"
+
+
+def test_verb_skips_the_check_when_the_engine_file_changed(evalsess, with_cache, monkeypatch):
+    # issue #51: a rebuilt file's API is not the running engine's; the check says so and does
+    # not pass code on the new file's say-so.
+    s, sent = evalsess
+    monkeypatch.setattr(game.launcher, "engine_file_changed", lambda sess: True)
+    reply = game.lua(s.id, "return mn.NoSuchFunction()")
+    assert reply["lua_check"].startswith("skipped: the engine file changed") and len(sent) == 1
 
 
 @pytest.mark.parametrize("exc", [OSError("binary being rebuilt"), ValueError("bad json")])

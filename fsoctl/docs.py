@@ -86,15 +86,16 @@ def _mod_fingerprint(fs2: Path, mods: list[str]) -> list[tuple[str, int, int]]:
     return sorted(out)
 
 
-def cache_dir(binary: str, mods: list[str]) -> Path:
+def cache_dir(binary: str, mods: list[str], fs2: Path | None = None) -> Path:
     """Return the cache folder for this engine binary, FS2PATH, mod list and mod contents.
 
     WHY all four (cross-family X-5): mods add sexps and Lua API through their tables and scripts,
     so a changed mod under the same name, or another game folder with same-named mods, must not
     be served the old reference. For an unpacked release the engine is hashed, not its AppRun
-    script, which can be the same text in two releases (issue #17).
+    script, which can be the same text in two releases (issue #17). `fs2`: a session's own game
+    folder (issue #51), else today's FS2PATH.
     """
-    fs2 = paths.fs2path()
+    fs2 = fs2 or paths.fs2path()
     key = json.dumps([str(fs2), mods, _mod_fingerprint(fs2, mods)])
     mods_hash = hashlib.sha256(key.encode()).hexdigest()[:8]
     base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
@@ -231,13 +232,13 @@ def _cache_valid(dest: Path) -> bool:
         return False
 
 
-def cached_reference(binary: str, mods: list[str]) -> Path | None:
+def cached_reference(binary: str, mods: list[str], fs2: Path | None = None) -> Path | None:
     """Return this build's reference folder if a complete cache already exists, else None.
 
     Never generates (that launches the engine); the `lua` verb's pre-send check uses this and
     reports itself skipped when it returns None.
     """
-    dest = cache_dir(binary, mods)
+    dest = cache_dir(binary, mods, fs2)
     return dest if _cache_valid(dest) else None
 
 
