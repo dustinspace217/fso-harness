@@ -707,6 +707,41 @@ def _keep_pilot_at_launch(sess: session.Session, names: list[str]) -> None:
         (keep / n).write_bytes(safefs.read(prefs, f"data/players/{n}")[0])
 
 
+def _keep_live_source(e: HarnessError, note: str | None) -> None:
+    """Put _live_source_note's warning into a failed launch's details (as launch_warnings, the
+    key with_launch uses): a half-written copy is the likeliest cause of the failure, so the
+    warning matters most there (issue #75 QA WP-3)."""
+    if note:
+        e.details = {**e.details,
+                     "launch_warnings": [*e.details.get("launch_warnings", []), note]}
+
+
+def _live_source_note(req: "LaunchRequest") -> str | None:
+    """A warning when --pilot-source lies in the prefs folder of a session that still runs
+    (issue #75): a running engine rewrites the pilot's campaign save as each mission starts, so a
+    copy taken from it can catch a half-written file. A warning, not a refusal (the issue allows
+    either; the guide already says to stop the old session first).
+
+    Asked by launch() just before _start, so shortly before the copy (which _start makes under
+    the launch lock, after the cleanup and bridge install), not after the engine is up (QA CR-2,
+    WP-5). Only the prefs folder counts: the run
+    folder's pilot-at-launch copy, which replay names, is never written by an engine (QA CR-1).
+    A lookup that fails (an OSError, a foreign record, a timed-out scope query) gives a note
+    saying so instead of failing the launch (QA CR-3/TA-2): this function only warns."""
+    if not req.pilot_source:
+        return None
+    try:
+        for other in session.list_sessions():
+            if _inside(req.pilot_source, session.prefs_dir(other)) and alive(other):
+                return (f"--pilot-source lies in session {other.id}, which is still running: "
+                        "its engine rewrites the campaign save as each mission starts, so the "
+                        f"copy may be half-written; to be sure, stop {other.id} and this session, "
+                        "then launch again")
+    except (HarnessError, OSError, subprocess.SubprocessError) as e:
+        return f"could not tell whether --pilot-source lies in a running session ({e})"
+    return None
+
+
 def _campaign_save_note(req: "LaunchRequest", sess: session.Session) -> str | None:
     """A warning when a --campaign launch with a copied pilot has no save for that campaign: the
     engine then starts the campaign from its first mission, which looks like a resume that worked
@@ -1774,12 +1809,21 @@ def launch(req: LaunchRequest) -> dict:
     switches, warnings, sound, match, role, port, web_panel, holder_pid}; errors/last_error/
     switches come
     from the bridge heartbeat (contract C3); sound is {sink, streams} for a --sound session.
-    Every failure after the session exists stops it and carries details["id"] (QA CR-5, TA-4).
+    Every failure after the session exists stops it and carries details["id"] (QA CR-5, TA-4);
+    a failure also carries the live --pilot-source warning in details["launch_warnings"] (#75).
     """
     # Before the lock, the cleanup and the session count: on an OS without the feature the
     # answer is the refusal, whatever else is wrong (QA Plan B, TA-10).
     _refuse_unavailable(req)
-    sess, refreshed = _start(req)
+    # The root check (only reads) before the note: listing sessions makes the root, and a root
+    # the engine cannot use is refused with nothing made in it (QA XFK-3; issue #75 QA WP-1).
+    _check_run_folder()
+    live_source = _live_source_note(req)        # before the copy _start makes (issue #75)
+    try:
+        sess, refreshed = _start(req)
+    except HarnessError as e:      # e.g. the copy itself failing on a file mid-rewrite (QA FRW-1)
+        _keep_live_source(e, live_source)
+        raise
     try:
         hb = _wait_ready(req, sess.id)
         sess = session.load(sess.id)
@@ -1802,12 +1846,8 @@ def launch(req: LaunchRequest) -> dict:
         if sess.sound:
             routing = sound.verify_routing(sess.engine_pid or 0, sess.id)
         warnings = _warnings(req, found) + _run_by_its_script(sess)
-        save_note = _campaign_save_note(req, sess)
-        if save_note:
-            warnings.append(save_note)
-        dropped = _dropped_seed(req, sess.switches)
-        if dropped:
-            warnings.append(dropped)
+        warnings += [n for n in (_campaign_save_note(req, sess), live_source,
+                                 _dropped_seed(req, sess.switches)) if n]
         _check_game_port(sess, warnings)
         if primed:
             warnings.append(primed)
@@ -1819,10 +1859,12 @@ def launch(req: LaunchRequest) -> dict:
             panel = None
     except HarnessError as e:
         _quote_heartbeat(e, sess)
+        _keep_live_source(e, live_source)
         _abandon(sess.id, e)
         raise
     except OSError as e:
         err = HarnessError(EXIT_LAUNCH, f"launch failed: {e}", "see `fsoctl log <id>`")
+        _keep_live_source(err, live_source)
         _abandon(sess.id, err)
         raise err from e
     except BaseException:
