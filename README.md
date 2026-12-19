@@ -696,7 +696,7 @@ real match is reachable from the LAN like the stock game, but no LAN peer is set
   on engines from 2024-04-17 (FSO PR #6090); before that, commitToMission ran the single-player
   commit there, so on such an engine a multiplayer `--skip-briefing` reports that and leaves the
   screen up. Engines from 2022-09 to before 23.0 return nothing from commitToMission; the switch
-  then reads `done (unconfirmed ...)`.
+  then reads `unconfirmed: ...` until gameplay starts, then `done`.
 - **No exact replay.** A single-player game launch passes a `-seed` (`replay` and `compare` reuse
   it), with two exceptions: a build that was scanned and has no such flag runs unseeded whatever
   is asked, and a build that could not be scanned (a packed AppImage) gets a seed only when you

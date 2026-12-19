@@ -348,12 +348,11 @@ function M.install()
 		local mt = getmetatable(lib) or {}
 		mt.__ademembers = lib
 		local inner = mt.__index
+		-- mn's lists (mn.Events ...) come from its own indexer here; in the engine they are
+		-- sublibraries in the member list (QA FR2-4). No bridge code asks lib_has for them.
 		mt.__index = function(t, k)
 			if virt[k] ~= nil then return virt[k] end
-			if inner then
-				if type(inner) == "function" then return inner(t, k) end
-				return inner[k]
-			end
+			if inner then return inner(t, k) end
 			if not W.fatal then W.fatal = "read missing name " .. libname .. "." .. tostring(k) end
 			return nil
 		end

@@ -71,7 +71,7 @@ end
 -- 26.1 build 2026-12-18: ui.MultiSync, ui.MultiSync.startCountdown, ba.postGameEvent,
 -- engine.addHook present; a made-up name absent; probe-results 28). Virtual variables
 -- (ba.MultiplayerMode) are not in that table: never ask this for one. A deprecated function is
--- (ade.cpp puts a closure there that raises), so present is not the same as callable; none of the
+-- listed there too (ade.cpp puts a closure there that raises), so present is not the same as callable; none of the
 -- names the bridge asks is deprecated (QA FR P2).
 function H.lib_has(lib, name)
 	local mt = getmetatable(lib)
@@ -358,6 +358,8 @@ local function check_state_change()
 		if name == "GS_STATE_GAME_PLAY" then
 			for k, v in pairs(H.switch_status) do
 				if v == "pending" then H.switch_status[k] = "not shown" end
+				-- a commit that could not say whether it worked did (commit_and_report)
+				if string.sub(v, 1, 12) == "unconfirmed:" then H.switch_status[k] = "done" end
 			end
 		end
 	end
@@ -1665,8 +1667,10 @@ local function commit_and_report(what)
 	local r = ui.Briefing.commitToMission()
 	H.event(what .. ": commitToMission -> " .. tostring(r))
 	if r == nil then
-		H.set_switch("skip_briefing", "done (unconfirmed: this engine's commitToMission returns no "
-			.. "result; wait for GS_STATE_GAME_PLAY)")
+		-- not "done": a failed commit on these builds opens the engine's validation popup and
+		-- returns nothing too. Gameplay turns it into "done" (check_state_change).
+		H.set_switch("skip_briefing", "unconfirmed: this engine's commitToMission returns no "
+			.. "result; done once GS_STATE_GAME_PLAY is reached")
 	elseif (success ~= nil and r == success) or r == 0 then
 		H.set_switch("skip_briefing", "done")
 	else

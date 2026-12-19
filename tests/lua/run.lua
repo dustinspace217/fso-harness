@@ -3382,7 +3382,9 @@ test("multiplayer_commit_refusals_other_than_fail_are_reported", function(W)
 end)
 
 test("old_numeric_commit_success_counts", function(W)
-	-- QA XFA-2: builds from 2022-09 to 2024-04-17 returned 0 for success.
+	-- QA XFA-2: builds from before 23.0 to 2024-04-17 returned 0 for success, and had no
+	-- COMMIT_SUCCESS global (QA FR2-1: the test models that era).
+	COMMIT_SUCCESS = nil
 	ui.Briefing.commitToMission = function() return 0 end
 	local H = boot(W, { skip_briefing = true })
 	W.state = "GS_STATE_BRIEFING"
@@ -3423,8 +3425,20 @@ test("commit_with_no_result_is_reported_unconfirmed_not_done", function(W)
 	local H = boot(W, { skip_briefing = true })
 	W.state = "GS_STATE_BRIEFING"
 	frames(H, 6)
-	has(H.switch_status.skip_briefing, "unconfirmed", "says it cannot tell")
-	truthy(H.switch_status.skip_briefing ~= "done", "not plain done")
+	has(H.switch_status.skip_briefing, "unconfirmed:", "says it cannot tell")
+	W.state = "GS_STATE_GAME_PLAY"
+	frames(H, 1)
+	eq(H.switch_status.skip_briefing, "done", "gameplay confirms it")
+end)
+
+test("command_briefing_skip_without_is_red_alert_mission_is_reported_not_fatal", function(W)
+	-- QA FR2-2: the one name that skip reads.
+	rawset(mn, "isRedAlertMission", nil)
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_CMD_BRIEF"
+	frames(H, 1)
+	has(H.switch_status.skip_command_briefing, "no mn.isRedAlertMission (2020-08)")
+	eq(#W.posted, 0, "screen left up")
 end)
 
 test("multiplayer_skip_refuses_an_engine_before_the_multiplayer_commit", function(W)
