@@ -3386,6 +3386,28 @@ test("end_game_is_refused_where_the_engine_would_end", function(W)
 	eq(call(W, H, 2, "post_event", { name = "GS_EVENT_END_GAME" }).ok, true, "from the debriefing")
 end)
 
+test("events_that_end_the_engine_are_refused_however_they_are_named", function(W)
+	-- QA FR5-1/FR5-2: the guard reads the resolved event, and refuses the unhandled two
+	local H = boot(W, {})
+	H.allow_eval = true
+	W.state = "GS_STATE_GAME_PAUSED"
+	eq(call(W, H, 1, "post_event", { name = "gs_event_end_game" }).ok, false, "lowercase name")
+	W.state = "GS_STATE_GAME_PLAY"
+	local r = call(W, H, 2, "post_event", { name = "GS_EVENT_TOGGLE_GLIDE" })
+	eq(r.ok, false, "glide"); has(r.error, "from every state")
+	eq(#W.posted, 0, "nothing posted")
+end)
+
+test("a_start_parked_under_a_popup_off_the_main_hall_stays_starting", function(W)
+	-- QA FR5-4: dialog frames count nowhere, wherever they are
+	local H = campaign_boot(W)
+	H.CAMPAIGN_START_FRAMES = 2
+	frames(H, 1)
+	W.state = "GS_STATE_TECH_MENU"
+	frames(H, 150, true)
+	eq(H.switch_status.campaign, "starting", "the popup waits for an answer")
+end)
+
 test("a_simulator_briefing_reads_no_pools", function(W)
 	-- QA WP-6: the campaign check comes before the pool read: no read for a record that will not
 	-- be written (QA FR4-6: the stand-in's pools are off, so a read shows as fatal here; in a real

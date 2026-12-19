@@ -364,7 +364,8 @@ what each handoff carried over (issue #68).
   holds the main hall and the start waits behind it). The bridge loads the campaign onto the
   pilot at the main hall and starts its current mission, as the ready room's Continue does.
   `status`'s `heartbeat.switches.campaign` (the launch reply's `switches.campaign` is only the
-  name asked for) reads `starting` while it waits, `done` once the mission's first screen (or a
+  name asked for) reads `starting` while it waits (with the heartbeat's `popup` set, a popup
+  holds the start: answer it), `done` once the mission's first screen (or a
   loop offer: a pilot that declined a loop and stopped in the next mission gets that offer again,
   as the ready room's Continue gives it; that record's `mission` and `previous` both name the
   mission that offered it) is up,
@@ -402,10 +403,11 @@ what each handoff carried over (issue #68).
   debriefing, Accept is `keys ctrl+Return` (the button's own hotkey); there is no Lua way that is
   safe on the stock screen (On Windows, below). A lost mission cannot be accepted: the engine
   asks "Return to Debriefing / Go to Flight Deck / Replay Mission", which `--dismiss-popups`
-  answers with the first. To replay it, click the debriefing's Replay Mission button
-  (`screenshot` first; for a mission that must be replayed it asks nothing more,
-  missiondebrief.cpp debrief_replay_pressed; read from the source, not run). Or `stop` and
-  continue from the saved point (below).
+  answers with the first. To replay it, `post_event GS_EVENT_START_GAME` at the debriefing
+  (`allow_eval`; exactly what its Replay Mission button posts for a mission that must be
+  replayed, missiondebrief.cpp debrief_replay_pressed; read from the source, not run), or click
+  that button (`screenshot` first; Linux only). Or `stop` and continue from the saved point
+  (below).
 - A loop offer (`loop_brief`) waits for a choice. On the stock screen: decline with
   `post_event GS_EVENT_START_GAME` (exactly what its Decline posts); take the loop by clicking its
   Accept (`screenshot` first). Do not use `ui.LoopBrief.setLoopChoice` there: it closes the

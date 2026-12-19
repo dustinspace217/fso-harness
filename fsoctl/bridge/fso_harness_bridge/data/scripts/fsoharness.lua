@@ -766,7 +766,9 @@ end
 
 -- States the engine accepts GS_EVENT_END_GAME from; from any other it calls Error(), which ends a
 -- -noninteractive session (freespace.cpp game_process_event; the paused screen is one, and it is
--- where `advance` leaves a mission). Issue #68 QA FR4-2.
+-- where `advance` leaves a mission). Issue #68 QA FR4-2. The two events game_process_event has
+-- no case for reach its default Error() from every state (QA FR5-2).
+H.EVENTS_THAT_END_THE_ENGINE = { GS_EVENT_TOGGLE_FULLSCREEN = true, GS_EVENT_TOGGLE_GLIDE = true }
 H.END_GAME_FROM = { GS_STATE_GAME_PLAY = true, GS_STATE_DEATH_DIED = true,
                     GS_STATE_DEATH_BLEW_UP = true, GS_STATE_DEBRIEF = true,
                     GS_STATE_MULTI_DOGFIGHT_DEBRIEF = true }
@@ -777,7 +779,14 @@ H.handlers.post_event = function(args)
 	if not (ev and ev:isValid()) then
 		H.raise("unknown game event " .. tostring(args.name), "names as in gamesequence.h")
 	end
-	if args.name == "GS_EVENT_END_GAME" and not H.END_GAME_FROM[H.state_name()] then
+	-- by the event the name resolves to: the engine also takes lowercase names and numbers
+	-- (gameseq_get_event_idx, ba.GameEvents; QA FR5-1)
+	local which = ev.Name
+	if H.EVENTS_THAT_END_THE_ENGINE[which] then
+		H.raise(which .. " ends the engine from every state (game_process_event has no case for it)",
+		        "it is listed by the engine but never handled")
+	end
+	if which == "GS_EVENT_END_GAME" and not H.END_GAME_FROM[H.state_name()] then
 		H.raise("GS_EVENT_END_GAME from " .. H.state_name() .. " would end the engine",
 		        "post it from gameplay (resume a paused mission first) or the debriefing")
 	end

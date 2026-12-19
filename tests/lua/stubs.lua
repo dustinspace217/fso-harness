@@ -215,8 +215,12 @@ function M.install()
 
 	ba = {
 		getCurrentGameState = function() return M.handle({ Name = W.state }) end,
+		-- names resolve ignoring case, and Name is the engine's own spelling
+		-- (gameseq_get_event_idx uses stricmp; gameevent.Name is GS_event_text)
 		GameEvents = setmetatable({}, { __index = function(_, k)
-			if string.match(k, "^GS_EVENT_") then return M.handle({ Name = k }) end
+			if string.match(string.upper(k), "^GS_EVENT_") then
+				return M.handle({ Name = string.upper(k) })
+			end
 			return invalid()
 		end }),
 		postGameEvent = function(ev) W.posted[#W.posted + 1] = ev.Name return true end,
