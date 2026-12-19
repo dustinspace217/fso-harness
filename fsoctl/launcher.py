@@ -1143,8 +1143,9 @@ def _repeat_switches(req: LaunchRequest) -> dict:
             # out later from the file (the lua check's API reference, the repeatability note)
             # compare against it, because a rebuild or a newer nightly can replace the file under
             # the running engine. "features" is the launch's own scan, used instead of a new one.
-            # "engine_hash" names the API reference of the engine as launched (docs.cache_dir).
-            "engine_file": engine_file_stamp(req.binary), "features": feats,
+            # "engine_hash" names the API reference of the engine as launched (docs.cache_dir);
+            # the stamp and the hash come from the scan's one open file when it read one (QA FR-2)
+            "engine_file": feats.get("stamp") or engine_file_stamp(req.binary), "features": feats,
             "engine_hash": feats.get("sha12"),
             # The bridge compares mission event states once per mission second for the event
             # log (up to two sexp evaluations an event: all on a run's first pass, then 100 a pass).
@@ -1155,15 +1156,27 @@ def _repeat_switches(req: LaunchRequest) -> dict:
             "observe": OBSERVE_LEVEL}
 
 
-def _stamp(st: os.stat_result) -> list[int]:
-    """[device, inode, size, mtime_ns]: a running executable cannot be rewritten in place on
-    Linux, so a replacement is a new inode even when its size and time match (QA CR-3)."""
-    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+_stamp = features.stamp_of
+
+
+def runs_launched_file(sess: session.Session) -> bool | None:
+    """Whether the running engine's own image is the file the launch scanned: False when it is
+    not (a rebuild landed between the scan and the engine's start, QA FR-2), None when that
+    cannot be asked. Linux only: /proc/<pid>/exe names the running image even after the file at
+    its path was replaced. Compares device and inode with the launch's stamp."""
+    then = sess.switches.get("engine_file")
+    if not sess.engine_pid or not then or len(then) != 4 or not platform.PROC_EXE:
+        return None
+    try:
+        st = os.stat(f"/proc/{sess.engine_pid}/exe")
+    except OSError:
+        return None
+    return [st.st_dev, st.st_ino] == list(then[:2])
 
 
 # Kept in the session record for fsoctl only: the bridge never reads them, and bridge_info would
 # echo a nanosecond time it cannot hold exactly (QA CR-9/TA-10).
-_HOST_ONLY_SWITCHES = ("engine_file", "features", "engine_hash")
+_HOST_ONLY_SWITCHES = ("engine_file", "features", "engine_hash", "engine", "lib_dir")
 
 
 def _bridge_switches(switches: dict) -> dict:

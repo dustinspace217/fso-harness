@@ -199,12 +199,14 @@ def report(sid: str) -> dict:
                      "debugger would parse its binary and core on the host")
     elif core and core.get("corefile") == "present":
         backtrace = _backtrace(core)
-        if not backtrace:
+        # the debugger reads the file at the path now (issue #51 QA CR-2, FR-5)
+        changed = launcher.engine_file_changed(sess)
+        if changed:
+            hints.append("the engine file was replaced or removed after this session started; "
+                         "the debugger read whatever is at its path now, so the frames may be "
+                         "wrong or missing")
+        if not backtrace and not changed:
             hints.append("gdb produced no backtrace; is gdb installed?")
-        elif launcher.engine_file_changed(sess):
-            # the debugger reads the file at the path now (issue #51 QA CR-2)
-            hints.append("the engine file was rebuilt or replaced after this session started; "
-                         "the backtrace was read against the new file, so its frames may be wrong")
     if not logs.exists(sess, "fso"):
         hints.append("release build: no fs2_open.log; a debug build (FSO_BIN_DEBUG) logs much more")
     return {"id": sid, "status": sess.status, "exit_info": sess.exit_info,

@@ -10,6 +10,7 @@ import pytest
 
 from fsoctl import (crash, docs, features, game, launcher, record, release, runner, session,
                     sound)
+from fsoctl.errors import HarnessError
 from fsoctl.launcher import LaunchRequest
 
 # The real check, captured at import, before conftest's autouse fixture replaces it.
@@ -344,3 +345,57 @@ def test_a_release_is_scanned_through_its_engine(tmp_path, tmp_runtime):
     assert got["scanned"] is True and got["flags"]["-seed"] and got["hooks"] == ["On Ship Damage"]
     engine.unlink()
     assert features.of(binary)["scanned"] is False           # the script holds none of the strings
+
+
+@pytest.mark.parametrize("content", [b"", b"engine bytes\0-seed\0"])
+def test_the_name_a_launch_records_is_the_name_a_reference_is_filed_under(tmp_path, tmp_runtime,
+                                                                       content):
+    # issue #51 QA FR-1: features (launch) and docs (api_docs) must name a build alike: a plain
+    # file, an empty one and an unpacked release's engine.
+    plain = tmp_path / "fs2_open"
+    plain.write_bytes(content)
+    rel = make(tmp_path / "r")
+    for exe in (str(plain), rel):
+        engine = Path(release.engine_of(exe)[0] or exe)
+        assert features.of(exe)["sha12"] == docs._file_hash(engine)
+        assert docs.cache_dir(exe, [], tmp_path).name.startswith(features.of(exe)["sha12"] + "-")
+
+
+def test_a_launch_finds_the_reference_api_docs_filed(tmp_path, tmp_runtime, monkeypatch):
+    # issue #51 QA FR-1, end to end: the launch's own record, the real lookup, a reference filed
+    # the way api_docs files it (no hash given), and the check passes.
+    fs2 = tmp_path / "FS2"
+    fs2.mkdir()
+    monkeypatch.setenv("FS2PATH", str(fs2))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda path: {"updated": False})
+    monkeypatch.setattr(launcher, "check_capacity", lambda: [])
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"engine\0-seed\0")
+    exe.chmod(0o755)
+    sess = session.load(launcher._prepare(LaunchRequest(binary=str(exe)))[0].id)
+    dest = docs.cache_dir(str(exe), [], fs2)
+    dest.mkdir(parents=True)
+    (dest / "scripting.json").write_text(json.dumps({"libraries": {}, "classes": {}}))
+    monkeypatch.setattr(docs, "_cache_valid", lambda d: d == dest)
+    assert docs.cached_reference(sess.engine, [], Path(sess.fs2path),
+                                 sess.switches["engine_hash"]) == dest
+
+
+def test_a_rebuild_during_api_docs_is_not_filed_under_the_old_name(tmp_path, tmp_runtime,
+                                                                   monkeypatch):
+    # issue #51 QA FR-4
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"old build")
+    dest = docs.cache_dir(str(exe), [], tmp_path)
+    monkeypatch.setattr(docs.shadowdir, "make", lambda fs2, where: tmp_path)
+    monkeypatch.setattr(docs.paths, "fs2path", lambda: tmp_path)
+
+    def launch(req):
+        exe.write_bytes(b"a new build")          # lands between the name and the launch
+        return {"id": "s00000001"}
+    monkeypatch.setattr(docs.launcher, "launch", launch)
+    monkeypatch.setattr(docs.launcher, "stop", lambda sid: {})
+    with pytest.raises(HarnessError) as e:
+        docs._generate(str(exe), [], dest)
+    assert "changed while its API reference" in e.value.message

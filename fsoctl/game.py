@@ -141,10 +141,14 @@ def lua(sid: str, code: str) -> dict:
         # The reference of the engine this session runs: looked up by the hash its launch
         # recorded, in its own game folder. A file rebuilt or replaced under the running engine
         # has another API, and a check against it could pass a name the running engine lacks
-        # (issue #51 and its QA CR-1). An older record has no hash: then only an unchanged file
-        # may be used.
+        # (issue #51 and its QA CR-1). An older record has no hash: then any file not known to
+        # have changed is used. A hash of a file the engine did not start (replaced during the
+        # launch, QA FR-2) is not used.
         launched = sess.switches.get("engine_hash")
-        changed = launcher.engine_file_changed(sess)
+        if launcher.runs_launched_file(sess) is False:
+            launched, changed = None, True
+        else:
+            changed = launcher.engine_file_changed(sess)
         ref = None if changed and not launched else docs.cached_reference(
             sess.engine, sess.mods, Path(sess.fs2path), launched)
         found, unchecked = lua_check.check(code, ref / "scripting.json") if ref else ([], [])

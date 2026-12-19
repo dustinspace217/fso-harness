@@ -6,6 +6,7 @@ because engine.addHook with an unknown name ends a -noninteractive session.
 """
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -201,7 +202,8 @@ def test_engine_file_stamp_and_change(tmp_runtime, tmp_path):
 
 
 def test_every_part_of_the_stamp_counts(tmp_runtime, tmp_path):
-    # QA TA-7/CR-3: each field of the stamp alone makes a change, set exactly (no clock races).
+    # QA TA-7/CR-3: the time and the inode each make a change, set exactly (no clock races);
+    # the device is not varied here (QA FR-8).
     exe = tmp_path / "fs2_open"
     exe.write_bytes(b"one")
     st = exe.stat()
@@ -277,3 +279,32 @@ def test_repeatability_uses_the_launch_s_scan(tmp_runtime, tmp_path, monkeypatch
     r = launcher._repeatability(s)
     assert r["level"] == "seeded"
     assert any("engine file changed" in n for n in r["notes"])
+
+
+
+def test_the_running_image_is_compared_with_the_launch_stamp(tmp_runtime, tmp_path):
+    # issue #51 QA FR-2: /proc/<pid>/exe is the running image; this test's own process stands in
+    exe = Path(os.readlink(f"/proc/{os.getpid()}/exe"))
+    s = _sess(tmp_runtime, binary=str(exe),
+              switches={"engine_file": launcher.engine_file_stamp(str(exe))})
+    s.engine_pid = os.getpid()
+    assert launcher.runs_launched_file(s) is True
+    other = tmp_path / "other"
+    other.write_bytes(b"x")
+    s.switches["engine_file"] = launcher.engine_file_stamp(str(other))
+    assert launcher.runs_launched_file(s) is False
+    s.engine_pid = None
+    assert launcher.runs_launched_file(s) is None
+
+
+def test_a_same_size_replacement_with_its_time_kept_is_scanned_again(tmp_runtime, tmp_path):
+    # issue #51 QA FR-3: the cached scan names the reference now, so cp -p must not reuse it
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"aaaa")
+    first = features.of(str(exe))["sha12"]
+    st = exe.stat()
+    new = tmp_path / "new"
+    new.write_bytes(b"bbbb")
+    os.utime(new, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(new, exe)
+    assert features.of(str(exe))["sha12"] != first

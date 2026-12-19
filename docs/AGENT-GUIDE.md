@@ -195,8 +195,10 @@ launch's seed (examples/pilot/pilot.lua `make_rng`).
      colon call on the no-self `control_info` functions, and a capitalised field or a method that
      no class or library in the build's API has (`Stats.MissionPrimaryFriendlyHits`, real name
      `...FriendlyHit`), including in files loaded with `loadfile("/abs/path")`, whenever
-     `api_docs` is cached for the build AND its mod list (the reply's `lua_check` says `passed` or
-     `skipped: <why>`; run `api_docs` with the session's `mods` if it says skipped, but never for a
+     `api_docs` is cached for the build AND its mod list (the reply's `lua_check` says `passed`,
+     `passed (against the engine as launched ...)` after its file was rebuilt, or `skipped: <why>`;
+     if it says the engine file changed, launch again; otherwise run `api_docs` with the
+     session's `mods` if it says skipped, but never for a
      build that runs with `network` "sandbox": it would run outside the sandbox; README, "What the sandbox does not cover"). It cannot see
      handle types: a real name on the wrong handle still passes (`Linked` is a field of the bank
      LIST, `weaponbanktype`; read on one `weaponbank` it ended the session), so check which

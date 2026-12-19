@@ -184,3 +184,24 @@ def test_report_matches_the_core_on_the_sessions_binary(tmp_runtime, ended, monk
     assert crash.report(s.id)["core"] is None
     monkeypatch.setattr(crash, "_coredumps_json", lambda since: _rows(corefile="missing"))
     assert crash.report(s.id)["core"]["exe"] == "/x/fs2_open"
+
+
+
+@pytest.mark.parametrize("case", [
+    (True, ["#0 main"], "replaced or removed", "is gdb installed"),
+    (True, [], "replaced or removed", "is gdb installed"),        # a removed file: no frames
+    (False, [], "is gdb installed", "replaced or removed"),
+    (None, ["#0 main"], None, "replaced or removed"),
+])
+def test_a_backtrace_read_against_a_changed_file_says_so(tmp_runtime, ended, monkeypatch, case):
+    # issue #51 QA CR-2/FR-5: (file changed, backtrace, hint wanted, hint not wanted)
+    changed, bt, want, unwanted = case
+    s = _s(status="exited", engine_pid=4242, binary="/x",
+           exit_info={"returncode": -11, "signal": "SIGSEGV", "at": 1.0})
+    monkeypatch.setattr(crash, "_find_core", lambda sess, sig: dict(_CORE))
+    monkeypatch.setattr(crash, "_backtrace", lambda core: bt)
+    monkeypatch.setattr(crash.launcher, "engine_file_changed", lambda sess: changed)
+    hints = " | ".join(crash.report(s.id)["hints"])
+    if want:
+        assert want in hints
+    assert unwanted not in hints

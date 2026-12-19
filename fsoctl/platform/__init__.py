@@ -90,6 +90,9 @@ PREFS_PATH_ASCII_ONLY = NAME == "windows"
 # runs (measured over ssh). Only there does the launcher also ask about a session's
 # recorded runner and engine before it calls the session gone (launcher._gone).
 GROUPS_PER_LOGIN = NAME == "windows"
+# /proc/<pid>/exe names a running process's own image, even after the file at its path was
+# replaced (launcher.runs_launched_file, issue #51). Linux only.
+PROC_EXE = NAME == "linux"
 
 # True where the OS itself ends a process group at its time limit (a systemd scope's
 # RuntimeMaxSec). A Windows job can cap CPU time but has no wall-clock limit: there the
