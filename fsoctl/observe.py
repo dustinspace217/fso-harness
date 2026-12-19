@@ -465,11 +465,26 @@ def _fixed_dt(extra_args: list) -> str | None:
     return None
 
 
+def _write_waiting_trace(sid: str) -> None:
+    """Have a running session's bridge write the checkpoints waiting for its paced write (issue
+    #14: up to about a real second of them), so diverge does not read them as missing (QA
+    XFK-2). A stopped session wrote them as it stopped. Best effort: a session that does not
+    answer is read as it is, and its shorter tail shows in first_unpaired."""
+    sess = session.load(sid)
+    if not launcher.alive(sess):
+        return
+    try:
+        trace_status(sid)
+    except (HarnessError, OSError):
+        return          # deliberate: the files are still read; see the docstring
+
+
 def diverge(sid_a: str, sid_b: str) -> dict:
     """Compare two sessions' traces; return first_divergence's answer plus each run's seed."""
     seeds = {}
     for name, sid in (("a", sid_a), ("b", sid_b)):
         seeds[name] = session.load(sid).switches.get("seed")
+        _write_waiting_trace(sid)
     out = {"a": sid_a, "b": sid_b, "seeds": seeds,
            **first_divergence(read_trace(sid_a), read_trace(sid_b)), "note": TRACE_NOTE}
     # Without a fixed timestep each run takes its checkpoint on the first frame of the second,
