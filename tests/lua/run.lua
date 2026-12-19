@@ -3281,6 +3281,67 @@ test("heartbeat_counts_gameplay_frames", function(W)
 end)
 
 
+-- ---- issue #63: multiplayer startup leftovers --------------------------------------------------
+
+test("multiplayer_red_alert_skip_commits_like_the_screens_continue", function(W)
+	-- red_alert_button_pressed calls multi_ts_commit_pressed() in multiplayer; commitToMission
+	-- makes that call there (ui.cpp). Posting ENTER_GAME would skip the multiplayer commit.
+	local H = boot(W, { skip_briefing = true, multi_role = "host" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 3)
+	eq(W.committed, true, "committed")
+	eq(#W.posted, 0, "no ENTER_GAME posted")
+	eq(H.switch_status.skip_briefing, "done", "status")
+end)
+
+test("multiplayer_red_alert_commit_refused_is_reported", function(W)
+	ui.Briefing.commitToMission = function() return COMMIT_FAIL end
+	local H = boot(W, { skip_briefing = true, multi_role = "client" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	has(H.switch_status.skip_briefing, "failed: commitToMission -> COMMIT_FAIL")
+end)
+
+test("single_player_red_alert_skip_still_posts_enter_game", function(W)
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	eq(W.committed, nil, "no commit in single player")
+	eq(W.posted[1], "GS_EVENT_ENTER_GAME", "the screen's single-player event")
+end)
+
+test("host_launch_countdown_is_called_without_a_guard_read", function(W)
+	-- The old `ui.MultiSync and ...` guard read a name that may not exist, which the engine treats
+	-- as fatal; the call itself is the only read now.
+	local H = boot(W, { multi_launch = true, multi_role = "host" })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 1)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"
+	frames(H, 2)
+	eq(W.countdowns, 1, "countdown started once")
+end)
+
+test("host_launch_countdown_also_follows_a_red_alert_screen", function(W)
+	-- A red-alert mission has no briefing; its red alert screen comes back to the sync screen.
+	local H = boot(W, { multi_launch = true, multi_role = "host", skip_briefing = true })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"
+	frames(H, 2)
+	eq(W.countdowns, 1, "countdown started")
+end)
+
+test("stand_in_libraries_are_strict_like_the_engine", function(W)
+	-- The guard against a repeat of issue #63's mistake: a missing ba/ui name is fatal here too.
+	local _ = ui.NoSuchLibrary
+	truthy(W.fatal and string.find(W.fatal, "ui.NoSuchLibrary", 1, true), "ui read recorded")
+	W.fatal = nil
+	_ = ba.noSuchFunction
+	truthy(W.fatal and string.find(W.fatal, "ba.noSuchFunction", 1, true), "ba read recorded")
+	W.fatal = nil
+end)
+
+
 -- ---- runner -----------------------------------------------------------------------------------
 
 if arg[2] == "--list" then

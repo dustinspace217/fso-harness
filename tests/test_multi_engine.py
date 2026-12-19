@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import launcher, match, session, xwin
+from fsoctl import launcher, match, scratch, session, vp, xwin
 from fsoctl.errors import HarnessError
 from fsoctl.launcher import LaunchRequest
 from tests.engine_helpers import MODS, launch_in_mission, wait_hb
@@ -323,3 +323,43 @@ def test_private_session_display_is_reachable_from_the_host(engine_env, tmp_runt
             launcher.stop(sid)
         if mid:
             launcher.remove_match(mid)
+
+
+def _red_alert_copy(fs2: Path) -> dict:
+    """A scratch mod holding hra.fs2: the coop mission with "+Red Alert: 1" (probe-results 28:
+    that line sets the flag after +Flags is read)."""
+    for archive in sorted(p for p in fs2.iterdir() if p.suffix.lower() == ".vp"):
+        for hit in vp.list_files(str(archive), f"*{MP_MISSION}.fs2")["files"]:
+            text = vp.read_file(archive, hit["path"]).decode("latin-1")
+            assert text.count("+Red Alert: 0") == 1
+            mod = scratch.create("multiplayer red alert test")
+            Path(mod["dirs"]["missions"], "hra.fs2").write_bytes(
+                text.replace("+Red Alert: 0", "+Red Alert: 1").encode("latin-1"))
+            return mod
+    pytest.skip(f"{MP_MISSION}.fs2 is in no .vp archive of {fs2}")
+
+
+def test_host_skips_a_red_alert_screen_the_way_its_continue_does(engine_env, live_match):
+    """Issue #63: in multiplayer the red alert screen's Continue commits (multi_ts_commit_pressed),
+    which the skip now does through ui.Briefing.commitToMission; the host must reach gameplay."""
+    fs2, fso = engine_env
+    mod = _red_alert_copy(Path(fs2))
+    host = None
+    try:
+        host = launcher.launch(LaunchRequest(
+            binary=str(fso), mods=[mod["name"], *MODS], match=live_match.id, role="host",
+            skip_movies=True, dismiss_popups=True, pilot_mode="create", pilot_name="Hosty",
+            mission="hra.fs2", skip_command_briefing=True, skip_briefing=True))
+        hb = wait_hb(host["id"], lambda h: (h.get("mission_time") or 0) >= 1, "mission time",
+                     timeout=300)
+        assert hb["state"] == "GS_STATE_GAME_PLAY", hb
+        lines = launcher.bridge_info(host["id"])["events"]
+        assert any("skip red alert screen: commitToMission -> COMMIT_SUCCESS" in e
+                   for e in lines), lines
+    finally:
+        try:
+            if host:
+                launcher.stop(host["id"])
+        finally:
+            scratch.remove(mod["name"])
+

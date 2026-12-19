@@ -326,6 +326,19 @@ function M.install()
 		MultiSync = { startCountdown = function() W.countdowns = (W.countdowns or 0) + 1 end },
 	}
 
+	-- ba and ui are engine libraries too: a name they lack is the same fatal "Could not find
+	-- index" as mn's (issue #63: an `and` guard on ui.MultiSync passed here while it would have
+	-- ended a real session). Names a test assigns later are plain fields and read normally.
+	-- ui's sublibraries are left plain: the bridge reads only the functions listed above.
+	local function strict(lib, libname)
+		return setmetatable(lib, { __index = function(_, k)
+			if not W.fatal then W.fatal = "read missing name " .. libname .. "." .. tostring(k) end
+			return nil
+		end })
+	end
+	strict(ba, "ba")
+	strict(ui, "ui")
+
 	-- The engine's error() is fatal; record it and stop the frame like the engine would.
 	error = function(m)
 		W.fatal = tostring(m)

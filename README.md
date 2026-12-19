@@ -689,6 +689,9 @@ real match is reachable from the LAN like the stock game, but no LAN peer is set
   `mn.isRedAlertMission` (2020-08) at a command briefing and `mn.hasCommandBriefing` (#4584,
   2022-08) at a fiction viewer. An engine without the name ends the session at that screen (a
   name a Lua library lacks is fatal). Launches without these two skips are not affected.
+- **A multiplayer host's launch needs an engine from 2024-04 or later.** The host presses Launch
+  through `ui.MultiSync.startCountdown` (FSO PR #6077); an older engine ends the session at the sync
+  screen. Clients and standalones do not call it.
 - **No exact replay.** A single-player game launch passes a `-seed` (`replay` and `compare` reuse
   it), with two exceptions: a build that was scanned and has no such flag runs unseeded whatever
   is asked, and a build that could not be scanned (a packed AppImage) gets a seed only when you

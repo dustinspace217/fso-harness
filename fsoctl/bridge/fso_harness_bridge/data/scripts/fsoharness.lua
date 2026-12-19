@@ -1520,10 +1520,15 @@ end, "multi_join")
 -- live Assert (QA SL-3, XFA-2). The latch is cleared after it fires and whenever a mission's
 -- flow restarts (host/client setup, debrief), so a second mission's pre-briefing sync does not
 -- launch (QA SL-2, CR-4, TA-9).
+-- A red-alert mission shows the red alert screen in place of the briefing and then returns to the
+-- same sync screen (issue #63, test_multi_engine's red-alert host sat there for 300 s), so either
+-- screen marks the briefing as seen.
 H.multi_briefed = false
-H.on_state("GS_STATE_BRIEFING", function()
-	if H.switches.multi_launch == true then H.multi_briefed = true end
-end)
+for _, briefed_state in ipairs({ "GS_STATE_BRIEFING", "GS_STATE_RED_ALERT" }) do
+	H.on_state(briefed_state, function()
+		if H.switches.multi_launch == true then H.multi_briefed = true end
+	end)
+end
 for _, reset_state in ipairs({ "GS_STATE_MULTI_HOST_SETUP", "GS_STATE_MULTI_CLIENT_SETUP",
                                "GS_STATE_DEBRIEF" }) do
 	H.on_state(reset_state, function() H.multi_briefed = false end)
@@ -1532,10 +1537,10 @@ end
 H.on_state("GS_STATE_MULTI_MISSION_SYNC", function()
 	if H.switches.multi_launch ~= true or not H.multi_briefed then return end
 	H.multi_briefed = false
-	if not (ui.MultiSync and ui.MultiSync.startCountdown) then
-		H.event("multi launch: ui.MultiSync.startCountdown missing in this build")
-		return
-	end
+	-- Called with no guard (issue #63): ui is an engine library, and reading a name it lacks is a
+	-- fatal "Could not find index" (scripting/ade.cpp), so an `and` guard would end the session
+	-- itself on a build without the name, the very case it was written for. ui.MultiSync (FSO PR
+	-- #6077, 2024-04) is the floor for a host's launch (README Limits), as #60 did for the skips.
 	ui.MultiSync.startCountdown()
 	H.event("multi launch countdown started")
 end)
@@ -1619,11 +1624,22 @@ H.on_state("GS_STATE_BRIEFING", function()
 	}
 end, "skip_briefing")
 
--- Red-alert missions show the red alert screen instead of the briefings; its Continue button posts
--- GS_EVENT_ENTER_GAME (redalert.cpp red_alert_button_pressed) in single player (multiplayer:
--- issue #63). Exercised by tests/test_fiction_engine.py's red-alert cells (WP-7).
+-- Red-alert missions show the red alert screen instead of the briefings. Its Continue button
+-- (redalert.cpp red_alert_button_pressed) posts GS_EVENT_ENTER_GAME in single player and calls
+-- multi_ts_commit_pressed() in multiplayer; ui.Briefing.commitToMission() makes that same call in
+-- multiplayer (scripting/api/libs/ui.cpp), so a multiplayer session commits through it and reads
+-- its COMMIT_* value, as the briefing skip does (issue #63: until then every machine posted
+-- ENTER_GAME). Exercised by tests/test_fiction_engine.py's red-alert cells (single player) and
+-- tests/test_multi_engine.py's red-alert host (multiplayer).
 H.on_state("GS_STATE_RED_ALERT", function()
 	if not H.switches.skip_briefing then return end
+	if H.switches.multi_role ~= nil then
+		local r = ui.Briefing.commitToMission()
+		H.event("skip red alert screen: commitToMission -> " .. tostring(r))
+		if r == COMMIT_SUCCESS then H.set_switch("skip_briefing", "done")
+		else H.set_switch("skip_briefing", "failed: commitToMission -> " .. tostring(r)) end
+		return
+	end
 	local ok = ba.postGameEvent(ba.GameEvents["GS_EVENT_ENTER_GAME"])
 	H.event("skip red alert screen -> " .. tostring(ok))
 	H.set_switch("skip_briefing", ok and "done" or "failed: postGameEvent returned false")
