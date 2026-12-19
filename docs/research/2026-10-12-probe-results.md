@@ -798,13 +798,13 @@ GS_EVENT_NEW_CAMPAIGN, `missionui/missionscreencommon.cpp`, `scripting/api/libs/
 
 `--campaign`'s briefing records read each class's `AllowedInCampaign` (2023-08), so the launch
 looks for that name in the engine binary the way it looks for hook names (`features.scan_bytes`:
-a NUL-delimited string). Measured with `features._scan_file` on two Linux builds:
+a NUL-delimited string). Measured with `features._scan_file` on three builds (two Linux, one Windows
+`.exe` scanned on Linux):
 
 - fs2_open 26.1.0 (AVX2): scanned, `AllowedInCampaign` present, 8 of the hook names, `-seed`.
 - fs2_open 3.8.1 (from the Wings of Dawn EX17 AppImage, its squashfs unpacked with `unsquashfs
   -o 187976`): scanned (5 of the hook names found), `AllowedInCampaign` absent, no flags. So the
   old build reads as "scanned without the name" and `--campaign` is refused, not let through.
-
 - fs2_open 26.2.0 x64 SSE2 for Windows, release and FASTDBG `.exe` (the official release zip,
   scanned on Linux, never run): scanned, `AllowedInCampaign` present, 9 of the hook names, `-seed`.
 
