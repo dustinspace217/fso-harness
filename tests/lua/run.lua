@@ -2736,6 +2736,21 @@ test("a_run_with_no_counted_frame_reads_zero_frames_not_minus_one", function(W)
 	eq(H.run_frames(), 0, "a popup frame counts none")
 end)
 
+test("closing_look_compares_the_last_second_before_a_stop", function(W)
+	-- issue #32 item 11: stop's SIGTERM runs no engine code, so fsoctl asks for this first.
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true })
+	W.mission_time = 11
+	frames(H, 1)                                     -- the run's first pass: the baseline
+	on.E1 = true                                     -- a change after the last pass
+	local r = call(W, H, 5, "closing_look", {})
+	eq(r.result.looked, true, "looked")
+	local e = H.read_events(0, 100, { "event" }).events
+	eq(#e, 1, "the change is logged"); eq(e[1].final_look, true, "marked as the run's last look")
+	eq(call(W, H, 6, "closing_look", {}).result.looked, false, "once a run")
+end)
+
 test("a_lost_events_chunk_keeps_the_file_numbers_without_a_gap", function(W)
 	local H = boot(W)
 	H.EVFILE_CHUNK = 2

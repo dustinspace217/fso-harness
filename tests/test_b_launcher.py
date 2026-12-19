@@ -807,3 +807,31 @@ def test_launch_records_and_reports_the_display_choice(tmp_runtime, fs2, scopes,
     sess = session.load(r["id"])
     assert (sess.display_server, sess.display_note) == (
         "xvfb", "Xvfb (software OpenGL): weston not installed")
+
+
+def test_stop_asks_for_the_closing_look_first(tmp_runtime, scopes, monkeypatch):
+    # issue #32 item 11: stop's SIGTERM runs no engine code, so the last second is compared first.
+    s = _mk(status="running", switches={"observe": 1})
+    order = []
+    monkeypatch.setattr(launcher, "_closing_look", lambda sess: order.append("look"))
+    monkeypatch.setattr(launcher, "_stop_runner_first",
+                        lambda sess: order.append("runner") or "stopped")
+    launcher.stop(s.id)
+    assert order[:2] == ["look", "runner"]
+
+
+def test_closing_look_is_bounded_and_never_stops_a_stop(tmp_runtime, monkeypatch):
+    sent = []
+
+    def send(self, cmd, args=None, timeout=10.0, alive=None):
+        sent.append((cmd, timeout))
+        raise HarnessError(EXIT_TIMEOUT, "no reply", "h")
+    monkeypatch.setattr(channel.Channel, "send", send)
+    monkeypatch.setattr(launcher, "alive", lambda sess: True)
+    s = _mk(status="running", switches={"observe": 1})
+    launcher._closing_look(s)                      # the timeout is swallowed
+    assert sent == [("closing_look", launcher._CLOSING_LOOK_SEC)]
+    for skip in (_mk(status="running", switches={}), _mk(kind="qtfred", status="running"),
+                 _mk(status="exited", switches={"observe": 1})):
+        launcher._closing_look(skip)
+    assert len(sent) == 1, "no look without the command, for qtFRED, or for an ended session"
