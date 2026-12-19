@@ -295,6 +295,16 @@ class Channel:
                 return None
             time.sleep(_POLL_SEC)
 
+    def late_reply(self, seq: int, within: float) -> tuple[dict | None, dict | None]:
+        """take_late_reply as (reply or None, channel fault or None), the one shape the three
+        cancelling verbs (advance, pilot, wait) report: a fault is {"source": "channel",
+        "error", "kind"}, kept apart from the bridge's own error replies, which carry a "kind"
+        too (issue #31 QA WP-2, FR4-2, FR4-7)."""
+        try:
+            return self.take_late_reply(seq, within=within), None
+        except HarnessError as e:
+            return None, {"source": "channel", "error": e.message, "kind": e.details.get("kind")}
+
     def _timeout_error(self, seq: int, cmd: str, cmd_rel: str, timeout: float) -> HarnessError:
         """Withdraw an unanswered command if the bridge has not taken it; return the error to raise.
 

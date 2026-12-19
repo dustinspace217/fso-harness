@@ -315,3 +315,35 @@ def test_an_unreadable_late_flight_reply_is_named_a_channel_fault(live, monkeypa
                                                            details={"seq": 3}))
     assert err.details["late_reply"] == {"source": "channel", "error": "channel tampered",
                                          "kind": channel.TAMPERED}
+
+
+
+def test_a_flight_s_late_result_and_channel_fault_are_both_reported(live, monkeypatch):
+    # QA FR4-4: the result is kept; a fault is in the message too
+    monkeypatch.setattr(game, "call", lambda sid, cmd, args=None, timeout=None:
+                        {"cancelled": True})
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: {
+        "ok": True, "result": {"stopped_because": "cancelled", "shots": 3}})
+    err = game._cancel_after_timeout(live.id, HarnessError(EXIT_TIMEOUT, "no reply", "h",
+                                                           details={"seq": 3}))
+    assert err.details["late_result"]["shots"] == 3
+
+    def bad(self, seq, within):
+        raise HarnessError(EXIT_REFUSED, "channel tampered", "h",
+                           details={"kind": channel.TAMPERED})
+    monkeypatch.setattr(channel.Channel, "take_late_reply", bad)
+    err = game._cancel_after_timeout(live.id, HarnessError(EXIT_TIMEOUT, "no reply", "h",
+                                                           details={"seq": 3}))
+    assert "its reply could not be read: channel tampered" in err.message
+
+
+def test_a_pilot_timeout_keeps_the_cancel_s_answer_when_the_record_is_gone(live, monkeypatch):
+    # QA FR4-5
+    monkeypatch.setattr(game, "call", lambda sid, cmd, args=None, timeout=None:
+                        {"cancelled": True})
+    monkeypatch.setattr(game.session, "load", lambda sid: (_ for _ in ()).throw(
+        HarnessError(EXIT_REFUSED, "fields this fso-harness does not know: x", "h")))
+    err = game._cancel_after_timeout(live.id, HarnessError(EXIT_TIMEOUT, "no reply", "h",
+                                                           details={"seq": 3}))
+    assert err.code == EXIT_TIMEOUT and "control handed back" in err.message
+    assert "record could not be read" in err.message
