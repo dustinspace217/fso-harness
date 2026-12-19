@@ -67,6 +67,9 @@ local function heartbeat(W) return json.decode(cache(W)["ready.json"]) end
 -- Load a fresh bridge into a fresh world; switches (a table) go into switches.txt first.
 local function boot(W, switches)
 	if switches then cache(W)["switches.txt"] = json.encode(switches) end
+	if W.mp_status == nil and switches and switches.multi_role then
+		W.mp_status = "MULTIPLAYER_MASTER"        -- a session with a role is in a multiplayer game
+	end
 	local H = dofile(BRIDGE)
 	H.init()
 	return H
@@ -1601,12 +1604,20 @@ test("a_failing_addhook_is_reported_not_raised", function(W)
 	-- on a real engine (the stub records it as fatal), so it has no case here
 	engine = newproxy(true)
 	getmetatable(engine).__index = { addHook = function(name) return name ~= "On Ship Depart" end }
+	getmetatable(engine).__ademembers = getmetatable(engine).__index   -- as ADE lists it
 	local H = boot(W, { hooks = { "On Ship Depart", "On Ship Damage" } })
 	has(H.hooks_status["On Ship Depart"], "returned false", "false")
 	eq(H.hooks_status["On Ship Damage"], "installed", "the others still go in")
 	engine = nil
 	H = boot(W, { hooks = { "On Ship Arrive" } })
 	eq(H.hooks_status["On Ship Arrive"], "failed: engine.addHook missing", "no engine library")
+	-- issue #63: an engine library without addHook is asked through its member list, not read
+	engine = newproxy(true)
+	getmetatable(engine).__ademembers = {}
+	getmetatable(engine).__index = function(_, k) W.fatal = "read missing name engine." .. k end
+	H = boot(W, { hooks = { "On Ship Arrive" } })
+	eq(H.hooks_status["On Ship Arrive"], "failed: engine.addHook missing", "no addHook")
+	engine = nil
 end)
 
 test("damage_is_summed_per_second_and_kept_in_the_ledger", function(W)
@@ -3532,6 +3543,258 @@ test("heartbeat_counts_gameplay_frames", function(W)
 	frames(H, 3)
 	frames(H, 2, true)
 	eq(heartbeat(W).gameplay_frames, 3, "popup frames are not gameplay frames")
+end)
+
+
+-- ---- issue #63: multiplayer startup leftovers --------------------------------------------------
+
+test("multiplayer_red_alert_skip_commits_like_the_screens_continue", function(W)
+	-- red_alert_button_pressed calls multi_ts_commit_pressed() in multiplayer; commitToMission
+	-- makes that call there (ui.cpp). Posting ENTER_GAME would skip the multiplayer commit.
+	local H = boot(W, { skip_briefing = true, multi_role = "host" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 3)
+	eq(W.committed, true, "committed")
+	eq(#W.posted, 0, "no ENTER_GAME posted")
+	eq(H.switch_status.skip_briefing, "done", "status")
+end)
+
+test("multiplayer_red_alert_commit_refused_is_reported", function(W)
+	ui.Briefing.commitToMission = function() return COMMIT_FAIL end
+	local H = boot(W, { skip_briefing = true, multi_role = "client" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	has(H.switch_status.skip_briefing, "failed: commitToMission -> COMMIT_FAIL")
+end)
+
+test("single_player_red_alert_skip_still_posts_enter_game", function(W)
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	eq(W.committed, nil, "no commit in single player")
+	eq(W.posted[1], "GS_EVENT_ENTER_GAME", "the screen's single-player event")
+end)
+
+test("host_launch_without_multisync_is_reported_not_fatal", function(W)
+	-- QA CR-1/SL-2/XFA-1: an engine before FSO PR #6077 has no ui.MultiSync; the old `and` guard
+	-- read it and ended the session.
+	rawset(ui, "MultiSync", nil)
+	local H = boot(W, { multi_launch = true, multi_role = "host" })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 1)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"
+	frames(H, 2)
+	eq(W.countdowns, nil, "no countdown")
+	eq(H.errors, 1, "reported")
+	has(H.last_error, "no ui.MultiSync.startCountdown", "names the missing function")
+end)
+
+test("old_guard_shape_is_fatal_in_the_stand_in", function(W)
+	-- QA SL-3: the stand-in now catches the very guard #63 removed.
+	rawset(ui, "MultiSync", nil)
+	local _ = ui.MultiSync and ui.MultiSync.startCountdown
+	truthy(W.fatal and string.find(W.fatal, "ui.MultiSync", 1, true), "guard read recorded")
+	W.fatal = nil
+end)
+
+test("a_mission_carrying_client_that_is_not_the_host_leaves_launch_alone", function(W)
+	-- QA XFA-4: Launch is the host's (multiui.cpp asserts it).
+	W.mp_status = "MULTIPLAYER_CLIENT"
+	local H = boot(W, { multi_launch = true, multi_role = "client" })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 1)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"
+	frames(H, 2)
+	eq(W.countdowns, nil, "no countdown")
+	eq(H.errors, 0, "not an error")
+end)
+
+test("client_that_hosts_a_standalone_game_launches", function(W)
+	W.mp_status = "MULTIPLAYER_HOST"
+	local H = boot(W, { multi_launch = true, multi_role = "client" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"
+	frames(H, 1)
+	eq(W.countdowns, 1, "countdown")
+end)
+
+test("a_session_without_a_role_in_a_multiplayer_game_commits_as_multiplayer", function(W)
+	-- QA WP-2: the engine's own answer, not the session's role.
+	W.mp_status = "MULTIPLAYER_MASTER"
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 3)
+	eq(W.committed, true, "committed"); eq(#W.posted, 0, "no ENTER_GAME posted")
+end)
+
+test("a_client_that_is_not_the_host_commits_as_multiplayer_at_red_alert", function(W)
+	-- QA FR4-1: the value a plain client reads
+	W.mp_status = "MULTIPLAYER_CLIENT"
+	local H = boot(W, { skip_briefing = true, multi_role = "client" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 3)
+	eq(W.committed, true, "committed"); eq(#W.posted, 0, "no ENTER_GAME posted")
+end)
+
+test("a_role_less_multiplayer_briefing_on_an_old_engine_is_refused", function(W)
+	-- QA FR4-2: the old-engine refusal asks the engine, not the role
+	COMMIT_SUCCESS = nil
+	local n = 0
+	ui.Briefing.commitToMission = function() n = n + 1 return 0 end
+	W.mp_status = "MULTIPLAYER_MASTER"
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 6)
+	has(H.switch_status.skip_briefing, "predates the multiplayer commit")
+	eq(n, 0, "never committed")
+end)
+
+test("launch_with_multisync_but_no_start_countdown_is_reported_not_fatal", function(W)
+	-- QA WP-3(a)
+	rawset(ui.MultiSync, "startCountdown", nil)
+	W.mp_status = "MULTIPLAYER_HOST"
+	local H = boot(W, { multi_launch = true, multi_role = "host" })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 1)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"
+	frames(H, 1)
+	has(H.last_error, "no ui.MultiSync.startCountdown")
+	eq(W.countdowns or 0, 0, "no countdown")
+end)
+
+test("skip_briefing_without_the_briefing_library_is_reported_not_fatal", function(W)
+	-- QA WP-3(b)
+	rawset(ui, "Briefing", nil)
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 5)
+	has(H.switch_status.skip_briefing, "no ui.Briefing.commitToMission")
+end)
+
+test("an_unreadable_member_list_is_said_at_init", function(W)
+	-- QA WP-1: every optional-name check would otherwise read "missing" without saying why.
+	local mt = getmetatable(ba)
+	rawset(mt, "__ademembers", nil)
+	local H = boot(W)
+	has(H.last_error, "member lists cannot be read")
+end)
+
+test("a_readable_member_list_says_nothing_at_init", function(W)
+	local H = boot(W)
+	eq(H.errors, 0, "no error")
+end)
+
+test("multiplayer_red_alert_commits_once", function(W)
+	-- QA SL-4: frames after the commit must not commit again.
+	local n = 0
+	ui.Briefing.commitToMission = function() n = n + 1 return COMMIT_SUCCESS end
+	local H = boot(W, { skip_briefing = true, multi_role = "host" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 5)
+	eq(n, 1, "one commit")
+end)
+
+test("multiplayer_commit_refusals_other_than_fail_are_reported", function(W)
+	-- QA SL-5: the engine has several multiplayer refusals.
+	ui.Briefing.commitToMission = function() return "COMMIT_MULTI_NO_PRIMARY" end
+	local H = boot(W, { skip_briefing = true, multi_role = "host" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	has(H.switch_status.skip_briefing, "failed: commitToMission -> COMMIT_MULTI_NO_PRIMARY")
+end)
+
+test("old_numeric_commit_success_counts", function(W)
+	-- QA XFA-2: builds from before 23.0 to 2024-04-17 returned 0 for success, and had no
+	-- COMMIT_SUCCESS global (QA FR2-1: the test models that era).
+	COMMIT_SUCCESS = nil
+	ui.Briefing.commitToMission = function() return 0 end
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 6)
+	eq(H.switch_status.skip_briefing, "done", "done")
+end)
+
+test("briefing_skip_without_commit_is_reported_not_fatal", function(W)
+	rawset(ui.Briefing, "commitToMission", nil)
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 6)
+	has(H.switch_status.skip_briefing, "no ui.Briefing.commitToMission")
+end)
+
+test("fiction_skip_without_mn_names_is_reported_not_fatal", function(W)
+	rawset(mn, "hasCommandBriefing", nil)
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_FICTION_VIEWER"
+	frames(H, 2)
+	has(H.switch_status.skip_command_briefing, "no mn.hasCommandBriefing")
+	eq(#W.posted, 0, "screen left up")
+end)
+
+test("lib_has_answers_absent_for_a_virtual_variable", function(W)
+	-- QA FR-5: ADE keeps virtual variables out of the member list; the stand-in must too.
+	local H = boot(W)
+	eq(H.lib_has(ui.PilotSelect, "WarningCount"), false, "virtual variable")
+	eq(H.lib_has(ui.PilotSelect, "createPilot"), true, "function")
+	eq(H.lib_has(ui, "PilotSelect"), true, "sublibrary")
+end)
+
+test("commit_with_no_result_is_reported_unconfirmed_not_done", function(W)
+	-- QA FR-1: builds from 2022-09-22 to a commit before 23.0 return nothing and have no
+	-- COMMIT_SUCCESS; nil == nil used to read as success.
+	COMMIT_SUCCESS = nil
+	ui.Briefing.commitToMission = function() return nil end
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 6)
+	has(H.switch_status.skip_briefing, "unconfirmed:", "says it cannot tell")
+	W.state = "GS_STATE_GAME_PLAY"
+	frames(H, 1)
+	eq(H.switch_status.skip_briefing, "done", "gameplay confirms it")
+end)
+
+test("command_briefing_skip_without_is_red_alert_mission_is_reported_not_fatal", function(W)
+	-- QA FR2-2: the one name that skip reads.
+	rawset(mn, "isRedAlertMission", nil)
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_CMD_BRIEF"
+	frames(H, 1)
+	has(H.switch_status.skip_command_briefing, "no mn.isRedAlertMission (2020-08)")
+	eq(#W.posted, 0, "screen left up")
+end)
+
+test("multiplayer_skip_refuses_an_engine_before_the_multiplayer_commit", function(W)
+	-- QA FR-7: COMMIT_SUCCESS arrived with the multiplayer commit (002783ce7c).
+	COMMIT_SUCCESS = nil
+	local n = 0
+	ui.Briefing.commitToMission = function() n = n + 1 return 0 end
+	local H = boot(W, { skip_briefing = true, multi_role = "host" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	has(H.switch_status.skip_briefing, "predates the multiplayer commit", "reported")
+	eq(n, 0, "no single-player commit in a multiplayer game")
+end)
+
+test("command_briefing_skip_needs_only_is_red_alert_mission", function(W)
+	-- QA FR-2: an engine with isRedAlertMission (2020-08) but not hasCommandBriefing (2022-08)
+	-- still skips a command briefing.
+	rawset(mn, "hasCommandBriefing", nil)
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_CMD_BRIEF"
+	frames(H, 1)
+	eq(W.posted[1], "GS_EVENT_START_BRIEFING", "skipped")
+	eq(H.switch_status.skip_command_briefing, "done", "done")
+end)
+
+test("stand_in_libraries_are_strict_like_the_engine", function(W)
+	-- The guard against a repeat of issue #63's mistake: a missing ba/ui name is fatal here too.
+	local _ = ui.NoSuchLibrary
+	truthy(W.fatal and string.find(W.fatal, "ui.NoSuchLibrary", 1, true), "ui read recorded")
+	W.fatal = nil
+	_ = ba.noSuchFunction
+	truthy(W.fatal and string.find(W.fatal, "ba.noSuchFunction", 1, true), "ba read recorded")
+	W.fatal = nil
 end)
 
 

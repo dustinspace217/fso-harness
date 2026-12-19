@@ -229,6 +229,9 @@ function M.install()
 		getFrametimeOverall = function() return W.frametime_overall end,
 		getMissionFrametime = function() return W.mission_frametime end,
 		getRealFrametime = function() return W.real_frametime end,
+		-- single player unless a test says otherwise; run.lua's boot sets the master of a
+		-- -startgame game for a session with a role (base.cpp)
+		getCurrentMPStatus = function() return W.mp_status or "SINGLEPLAYER" end,
 	}
 
 	-- Sexp stubs record every text they are given; the result comes from W.sexp_results[text]
@@ -325,6 +328,46 @@ function M.install()
 		Briefing = { commitToMission = function() W.committed = true return COMMIT_SUCCESS end },
 		MultiSync = { startCountdown = function() W.countdowns = (W.countdowns or 0) + 1 end },
 	}
+
+	-- Every engine library stand-in behaves like an ADE library (scripting/ade.cpp): a name it
+	-- lacks is the same fatal "Could not find index" as mn's (issue #63: an `and` guard on
+	-- ui.MultiSync passed here while it would have ended a real session), and its own functions and
+	-- sublibraries are listed in the raw metatable field __ademembers, which H.lib_has reads. Here
+	-- that list is the table itself, so a test removes a name with rawset(lib, name, nil) and
+	-- adds one by plain assignment. hv stays lenient: the engine's hook-variable indexer really
+	-- answers nil for a variable the hook did not set (hookvars.cpp).
+	-- The member list holds functions and sublibraries only, as ADE's does: data fields such as
+	-- ui.PilotSelect.WarningCount are virtual variables there (__virtvars), so they move out of
+	-- the raw table into a lookup the strict __index serves, and read absent to H.lib_has (QA
+	-- FR-5). Functions a test assigns later land in the raw table, so they count as members.
+	local function library(lib, libname)
+		local virt = {}
+		for k, v in pairs(lib) do
+			if type(v) ~= "function" and type(v) ~= "table" then virt[k] = v end
+		end
+		for k in pairs(virt) do rawset(lib, k, nil) end
+		local mt = getmetatable(lib) or {}
+		mt.__ademembers = lib
+		local inner = mt.__index
+		-- mn's lists (mn.Events ...) come from its own indexer here; in the engine they are
+		-- sublibraries in the member list (QA FR2-4). No bridge code asks lib_has for them.
+		mt.__index = function(t, k)
+			if virt[k] ~= nil then return virt[k] end
+			if inner then return inner(t, k) end
+			if not W.fatal then W.fatal = "read missing name " .. libname .. "." .. tostring(k) end
+			return nil
+		end
+		mt.__newindex = function(t, k, v)
+			if virt[k] ~= nil then virt[k] = v else rawset(t, k, v) end
+		end
+		return setmetatable(lib, mt)
+	end
+	for libname, lib in pairs({ ba = ba, ui = ui, cf = cf, mn = mn,
+	                            ["ui.PilotSelect"] = ui.PilotSelect, ["ui.Briefing"] = ui.Briefing,
+	                            ["ui.MultiSync"] = ui.MultiSync }) do
+		library(lib, libname)
+	end
+	getmetatable(engine).__ademembers = getmetatable(engine).__index
 
 	-- The engine's error() is fatal; record it and stop the frame like the engine would.
 	error = function(m)

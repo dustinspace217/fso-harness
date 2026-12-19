@@ -689,11 +689,19 @@ real match is reachable from the LAN like the stock game, but no LAN peer is set
 
 ## Limits (honest list)
 
-- **The briefing skips need an engine from 2022-09 or later.** `--skip-briefing` calls
-  `ui.Briefing.commitToMission` (FSO PR #4656, 2022-09); `--skip-command-briefing` reads
-  `mn.isRedAlertMission` (2020-08) at a command briefing and `mn.hasCommandBriefing` (#4584,
-  2022-08) at a fiction viewer. An engine without the name ends the session at that screen (a
-  name a Lua library lacks is fatal). Launches without these two skips are not affected.
+- **The briefing skips need an engine from 2022-09 or later; multiplayer automation one from
+  2024-04-17.** `--skip-briefing` calls `ui.Briefing.commitToMission` (FSO PR #4656, 2022-09);
+  `--skip-command-briefing` reads `mn.isRedAlertMission` (2020-08) and `mn.hasCommandBriefing`
+  (#4584, 2022-08). On an engine without one of these, the switch reports `failed: this engine
+  has no ...` and leaves that screen up; the session keeps running (the bridge asks the library's
+  member list, issue #63). In multiplayer the session given `--mission` (a `-startgame` host, or
+  the client that becomes a standalone's host) presses Launch through `ui.MultiSync.startCountdown`
+  (FSO PR #6077, 2024-04-02); without it the bridge reports the missing function and Launch is
+  left to a player. Committing a loadout in multiplayer goes through the multiplayer commit only
+  on engines from 2024-04-17 (FSO PR #6090); before that, commitToMission ran the single-player
+  commit there, so on such an engine a multiplayer `--skip-briefing` reports that and leaves the
+  screen up. Engines from 2022-09 to before 23.0 return nothing from commitToMission; the switch
+  then reads `unconfirmed: ...` until gameplay starts, then `done`.
 - **No exact replay.** A single-player game launch passes a `-seed` (`replay` and `compare` reuse
   it), with two exceptions: a build that was scanned and has no such flag runs unseeded whatever
   is asked, and a build that could not be scanned (a packed AppImage) gets a seed only when you
