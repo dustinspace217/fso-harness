@@ -331,6 +331,10 @@ def _running(monkeypatch, runner_start):
         rec.status, rec.runner_pid, rec.runner_start = "running", 10, runner_start
     session.update(s.id, mark)
     monkeypatch.setattr(launcher.scope, "stop", lambda unit, timeout=20: None)
+    # the group is in sight of this login: without this, Windows is asked about a job named after
+    # a session no process belongs to, and "no such job" sent stop down its other-login path
+    # ("asked") on CI's Windows machine (2026-12-19)
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)
     monkeypatch.setattr(launcher.procs, "in_group", lambda pid, unit: True)
     monkeypatch.setattr(launcher.procs, "gone", lambda pid: True)
     asked = []
