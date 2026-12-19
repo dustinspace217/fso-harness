@@ -515,8 +515,7 @@ every limit and its reason):
   options: a session launched without them must be stopped and launched again.
   - Menus and briefings: the launch skips (`skip_movies`, `dismiss_popups`, `pilot:
     "create:NAME"`, `mission`, `skip_command_briefing`, `skip_briefing`) take a mission from the
-    main hall into gameplay. A mission with a fiction viewer stops there until the skip for it
-    lands (PR #64); until then use `post_event`, below.
+    main hall into gameplay; `skip_command_briefing` also passes a fiction viewer (PR #64).
   - A screen the skips do not cover: `post_event` (needs `allow_eval`) with the event that
     screen's own button posts (event names as in the engine's `code/gamesequence/gamesequence.h`),
     only where the button does nothing else: the fiction viewer's Accept, for one, is
