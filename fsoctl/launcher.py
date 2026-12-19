@@ -1809,7 +1809,8 @@ def launch(req: LaunchRequest) -> dict:
     switches, warnings, sound, match, role, port, web_panel, holder_pid}; errors/last_error/
     switches come
     from the bridge heartbeat (contract C3); sound is {sink, streams} for a --sound session.
-    Every failure after the session exists stops it and carries details["id"] (QA CR-5, TA-4).
+    Every failure after the session exists stops it and carries details["id"] (QA CR-5, TA-4);
+    a failure also carries the live --pilot-source warning in details["launch_warnings"] (#75).
     """
     # Before the lock, the cleanup and the session count: on an OS without the feature the
     # answer is the refusal, whatever else is wrong (QA Plan B, TA-10).
@@ -1818,7 +1819,11 @@ def launch(req: LaunchRequest) -> dict:
     # the engine cannot use is refused with nothing made in it (QA XFK-3; issue #75 QA WP-1).
     _check_run_folder()
     live_source = _live_source_note(req)        # before the copy _start makes (issue #75)
-    sess, refreshed = _start(req)
+    try:
+        sess, refreshed = _start(req)
+    except HarnessError as e:      # e.g. the copy itself failing on a file mid-rewrite (QA FRW-1)
+        _keep_live_source(e, live_source)
+        raise
     try:
         hb = _wait_ready(req, sess.id)
         sess = session.load(sess.id)

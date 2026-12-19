@@ -897,9 +897,25 @@ def test_the_live_source_note_comes_before_the_copy_and_survives_a_failed_launch
         launcher.launch(LaunchRequest(binary="/bin/true", campaign="FreeSpace2",
                                       pilot_mode="existing", pilot_name="Camp",
                                       pilot_source=str(players)))
-    assert order[:2] == ["note", "copy"], order
+    assert order == ["note", "copy"], order
     assert any("still running" in w for w in e.value.details.get("launch_warnings", [])), \
         e.value.details
+    # the OSError branch keeps it too, and so does a failure inside _start (QA FRW-1, FRW-2)
+    def os_fail(self, timeout, alive):
+        raise OSError("gone")
+    monkeypatch.setattr(channel.Channel, "wait_ready", os_fail)
+    monkeypatch.setattr(launcher, "_copy_pilot", copy)
+    for broken in (None, "copy"):
+        if broken:
+            def no_copy(*a, **k):
+                raise HarnessError(EXIT_LAUNCH, "Camp.json could not be read", "x")
+            monkeypatch.setattr(launcher, "_copy_pilot", no_copy)
+        with pytest.raises(HarnessError) as e:
+            launcher.launch(LaunchRequest(binary="/bin/true", campaign="FreeSpace2",
+                                          pilot_mode="existing", pilot_name="Camp",
+                                          pilot_source=str(players)))
+        assert any("still running" in w for w in e.value.details.get("launch_warnings", [])), \
+            (broken, e.value.details)
 
 
 def test_stop_asks_for_the_closing_look_first(tmp_runtime, scopes, monkeypatch):
