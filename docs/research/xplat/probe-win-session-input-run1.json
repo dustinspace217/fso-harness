@@ -1,0 +1,49 @@
+{
+    "binary": "C:\\FS2\\fs2_open_26_2_0_x64_SSE2.exe",
+    "desktop": "fso-harness-se01a7de7",
+    "pilot_screen": true,
+    "windows": [
+        262988
+    ],
+    "windows_error": null,
+    "mouse_before": "640,360",
+    "mouse_move_posted": {
+        "after": "640,360",
+        "error": null,
+        "reached": false
+    },
+    "mouse_button_posted": {
+        "reached": true,
+        "value": "true",
+        "error": null
+    },
+    "keys_posted": {
+        "reached": false,
+        "detail": {
+            "pre": null,
+            "posted": true
+        },
+        "error": null,
+        "state_after": "GS_STATE_INITIAL_PLAYER_SELECT"
+    },
+    "keys_after_foreground": {
+        "reached": false,
+        "detail": {
+            "pre": {
+                "set": false,
+                "error": 0,
+                "foreground_is_engine": false
+            },
+            "posted": true
+        },
+        "error": null,
+        "state_after": "GS_STATE_INITIAL_PLAYER_SELECT"
+    },
+    "sendinput": {
+        "detail": {
+            "sent": 0,
+            "last_error": 5
+        },
+        "error": null
+    }
+}

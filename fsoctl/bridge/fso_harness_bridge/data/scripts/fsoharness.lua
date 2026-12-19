@@ -1546,11 +1546,50 @@ H.on_state("GS_STATE_MULTI_START_GAME", function()
 	H.event("multi start-game accept -> " .. tostring(ok))
 end, "multi_join")
 
+-- The fiction viewer (a story text screen some missions show before the command briefing) waits
+-- for Accept like the briefings (issue #60: an unattended launch with every skip sat there until
+-- its wait timed out). skip_command_briefing takes the fiction viewer and the command briefing;
+-- skip_briefing takes the briefing or the red alert screen. So skip_briefing alone leaves this
+-- screen up, as it leaves the command briefing up. Alternative considered: its own skip_fiction
+-- switch; rejected because every existing caller that asks for every skip would have to learn a
+-- new name before its launches worked.
+-- The event is the one the screen's own Accept button posts (fiction_viewer_exit in
+-- missionui/fictionviewer.cpp): command briefing, else red alert, else briefing; the skips for
+-- those screens then take over. ui.FictionViewer has no accept function, hence the copy.
+-- mn.hasCommandBriefing (FSO PR #4584, 2022-08) and mn.isRedAlertMission (2020-08) are read with
+-- no guard: a name a library lacks is a fatal "Could not find index" (scripting/ade.cpp), so an
+-- `and` guard would end the session itself (QA CR-1). The briefing skips support engines from
+-- 2022-09 on (README Limits): skip_briefing has always needed ui.Briefing.commitToMission (FSO PR
+-- #4656), and skip_command_briefing needs isRedAlertMission at a command briefing and
+-- hasCommandBriefing at a fiction viewer. A binary scan for the two names was tried and dropped
+-- as cost beyond that floor (QA WP-1/WP-3); on an older engine these skips end the session at
+-- the screen that reads the missing name.
+H.on_state("GS_STATE_FICTION_VIEWER", function()
+	if not H.switches.skip_command_briefing then return end
+	local next_event = "GS_EVENT_START_BRIEFING"
+	if mn.hasCommandBriefing() then next_event = "GS_EVENT_CMD_BRIEF"
+	elseif mn.isRedAlertMission() then next_event = "GS_EVENT_RED_ALERT" end
+	local ok = ba.postGameEvent(ba.GameEvents[next_event])
+	H.event("skip fiction viewer: " .. next_event .. " -> " .. tostring(ok))
+	if not ok then
+		H.set_switch("skip_command_briefing", "failed: postGameEvent " .. next_event .. " returned false")
+	elseif next_event ~= "GS_EVENT_CMD_BRIEF" then
+		-- No command briefing follows, so this was the switch's whole job. With one, its own skip
+		-- below reports the outcome.
+		H.set_switch("skip_command_briefing", "done")
+	end
+end, "skip_command_briefing")
+
+-- Like the fiction viewer's, this posts what the screen's own exit posts (cmd_brief_exit in
+-- missionui/missioncmdbrief.cpp): the red alert screen for a red-alert mission, else the briefing
+-- (QA CR-2; until 2026-12-16 it always posted the briefing, which the spec never said).
 H.on_state("GS_STATE_CMD_BRIEF", function()
 	if not H.switches.skip_command_briefing then return end
-	local ok = ba.postGameEvent(ba.GameEvents["GS_EVENT_START_BRIEFING"])
-	H.event("skip command briefing -> " .. tostring(ok))
-	H.set_switch("skip_command_briefing", ok and "done" or "failed: postGameEvent returned false")
+	local next_event = mn.isRedAlertMission() and "GS_EVENT_RED_ALERT" or "GS_EVENT_START_BRIEFING"
+	local ok = ba.postGameEvent(ba.GameEvents[next_event])
+	H.event("skip command briefing: " .. next_event .. " -> " .. tostring(ok))
+	H.set_switch("skip_command_briefing",
+		ok and "done" or ("failed: postGameEvent " .. next_event .. " returned false"))
 end, "skip_command_briefing")
 
 -- WHY a few frames before committing: the probe committed on the fifth briefing frame and that
@@ -1581,7 +1620,8 @@ H.on_state("GS_STATE_BRIEFING", function()
 end, "skip_briefing")
 
 -- Red-alert missions show the red alert screen instead of the briefings; its Continue button posts
--- GS_EVENT_ENTER_GAME (redalert.cpp red_alert_button_pressed). Not exercised by the test mission.
+-- GS_EVENT_ENTER_GAME (redalert.cpp red_alert_button_pressed) in single player (multiplayer:
+-- issue #63). Exercised by tests/test_fiction_engine.py's red-alert cells (WP-7).
 H.on_state("GS_STATE_RED_ALERT", function()
 	if not H.switches.skip_briefing then return end
 	local ok = ba.postGameEvent(ba.GameEvents["GS_EVENT_ENTER_GAME"])
