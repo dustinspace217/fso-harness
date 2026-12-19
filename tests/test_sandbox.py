@@ -216,6 +216,13 @@ def test_find_engine_returns_the_inits_child_and_its_pidfd():
     try:
         pid, fd = sandbox.find_engine(init.pid, lambda: init.poll() is None, 5.0)
         try:
+            # sh forks the child before it execs sleep, and find_engine may see it in between:
+            # the pid (and pidfd) are the same after the exec, so wait for it (bounded) before
+            # reading its command line. Read too early, this failed about one run in five.
+            deadline = time.monotonic() + 5
+            while (not Path(f"/proc/{pid}/cmdline").read_bytes().startswith(b"sleep")
+                   and time.monotonic() < deadline):
+                time.sleep(0.01)
             assert Path(f"/proc/{pid}/cmdline").read_bytes().startswith(b"sleep")
             assert Path(f"/proc/self/fdinfo/{fd}").read_text().count(f"Pid:\t{pid}") == 1
         finally:
