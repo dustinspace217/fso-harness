@@ -10,11 +10,11 @@ import os
 import secrets
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from . import paths, platform
-from .errors import EXIT_NOT_FOUND, EXIT_TIMEOUT, HarnessError
+from .errors import EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_TIMEOUT, HarnessError
 
 # Created in the run folder by `fsoctl stop` just before it stops the scope, so the runner (which
 # gets SIGTERM from that stop) can record ended_by="stop" rather than "signal".
@@ -277,12 +277,26 @@ def update(sid: str, fn: Callable[[Session], None]) -> Session:
     return sess
 
 
+def from_record(record: dict, where: str) -> Session:
+    """Build a Session from a record read from disk. A field this copy does not know means the
+    record was written by a newer fso-harness sharing the runtime folder; say so as a refusal (a
+    JSON reply) instead of a TypeError traceback (issue #31 QA CR-4/XFA-5/SL-6). Records stay
+    strict on purpose: see match.load."""
+    unknown = sorted(set(record) - {f.name for f in fields(Session)})
+    if unknown:
+        raise HarnessError(EXIT_REFUSED, f"{where} has fields this fso-harness does not know: "
+                           f"{', '.join(unknown)}", "it was written by a newer copy sharing this "
+                           "runtime folder: update this copy, or give each its own "
+                           "FSO_HARNESS_RUNTIME")
+    return Session(**record)
+
+
 def load(sid: str) -> Session:
     """Read a session by id; raise EXIT_NOT_FOUND if it doesn't exist."""
     record = _read_record(paths.session_dir(sid) / "session.json")
     if record is None:
         raise HarnessError(EXIT_NOT_FOUND, f"no session {sid}", "use `fsoctl list`")
-    return Session(**record)
+    return from_record(record, f"session {sid}")
 
 
 def list_sessions() -> list[Session]:
@@ -291,7 +305,7 @@ def list_sessions() -> list[Session]:
     for d in sorted(paths.runtime_root().iterdir()):
         record = _read_record(d / "session.json", look_again=paths.is_session_id(d.name))
         if record is not None:
-            out.append(Session(**record))
+            out.append(from_record(record, f"session {d.name}"))
     return sorted(out, key=lambda s: s.created)
 
 

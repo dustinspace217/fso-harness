@@ -9,10 +9,13 @@ diverge finds the first second two traces differ.
 """
 import json
 
+from pathlib import Path
+
 import pytest
 
 from fsoctl import channel, game, launcher, observe, paths, record, session
 from fsoctl.errors import EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
+from fsoctl.platform import safefs
 from tests.fake_bridge import FakeBridge
 
 GP = "GS_STATE_GAME_PLAY"
@@ -319,13 +322,17 @@ def test_advance_is_refused_in_multiplayer(obs):
     assert e.value.code == EXIT_REFUSED and sent == []
 
 
-def test_a_timed_out_advance_is_cancelled_and_reaped(obs):
+def test_a_timed_out_advance_is_cancelled_and_reaped(obs, monkeypatch):
     s, sent, answers, reaped = obs
     answers += [_timeout(), {"cancelled": True}]
+    taken = []
+    monkeypatch.setattr(channel.Channel, "take_late_reply",
+                        lambda self, seq, within: taken.append((seq, within)) and None)
     with pytest.raises(HarnessError) as e:
         observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
     assert e.value.code == EXIT_TIMEOUT and "cancelled" in e.value.message
-    assert sent[1] == ("advance_cancel", {"seq": 9}, 5) and reaped == [9]
+    assert sent[1] == ("advance_cancel", {"seq": 9}, 5)
+    assert taken == [(9, observe._CANCEL_REAP_SEC)] and reaped == []
 
 
 # ---- diverge ----------------------------------------------------------------------------------
@@ -682,13 +689,37 @@ def test_a_cap_marker_just_past_the_page_does_not_mark_it(tmp_runtime, monkeypat
     assert observe.events(s.id, 0, 4)["dropped"] is True
 
 
-def test_a_cancelled_advance_s_late_reply_is_waited_for_long_enough(obs, monkeypatch):
-    # issue #31 item 2: below 30 fps the cancelled advance replies after more than 2 s.
+def test_a_cancelled_advance_reports_what_its_late_reply_says(obs, monkeypatch):
+    # issue #31 QA XFA-4: the cancel can land after the advance stopped for its own reason.
     s, _, answers, _ = obs
-    windows = []
-    monkeypatch.setattr(channel.Channel, "reap_reply",
-                        lambda self, seq, within=2.0: windows.append(within) or True)
+    late = {"ok": True, "result": {"stopped_because": "time", "mission_time": 31.0,
+                                   "paused": True}}
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: late)
     answers += [_timeout(), {"cancelled": True}]
-    with pytest.raises(HarnessError):
+    with pytest.raises(HarnessError) as e:
         observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
-    assert windows == [observe._CANCEL_REAP_SEC] and observe._CANCEL_REAP_SEC >= 10
+    assert "stopped (time) at mission time 31.0, paused=True" in e.value.message
+
+
+def test_a_failed_cancel_does_not_wait_for_a_reply_that_cannot_come(obs, monkeypatch):
+    # issue #31 QA CR-2/SL-1: the long window only after a cancel that worked.
+    s, _, answers, reaped = obs
+    monkeypatch.setattr(channel.Channel, "take_late_reply",
+                        lambda self, seq, within: pytest.fail("waited for a late reply"))
+    answers += [_timeout(), HarnessError(EXIT_TIMEOUT, "no reply", "h")]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert "advance_cancel failed too" in e.value.message and reaped == []
+
+
+def test_take_late_reply_reads_and_removes_it(tmp_runtime):
+    sess = session.new_session(kind="game", binary="/x", fs2path="/g", mods=[], mission="m",
+                               renderer="opengl", width=1, height=1, switches={},
+                               allow_eval=False, extra_args=[])
+    ch = channel.Channel(sess)
+    (Path(ch.base) / channel.REL).mkdir(parents=True)
+    assert ch.take_late_reply(4, within=0.1) is None
+    rel = f"{channel.REL}/res-000004.json"
+    safefs.write_atomic(ch.base, rel, b'{"ok": true, "result": {"paused": true}}')
+    assert ch.take_late_reply(4, within=0.1) == {"ok": True, "result": {"paused": True}}
+    assert ch.take_late_reply(4, within=0.1) is None

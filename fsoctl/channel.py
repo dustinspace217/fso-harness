@@ -278,6 +278,32 @@ class Channel:
                 return False
             time.sleep(_POLL_SEC)
 
+    def take_late_reply(self, seq: int, within: float) -> dict | None:
+        """Wait up to `within` seconds for command `seq`'s late reply; read it, delete it, return
+        its body ({} when it is not a JSON object), or None when none came.
+
+        For a command the caller gave up on and cancelled (issue #31): the reply says what the
+        command did after all, which the caller's error can then report instead of guessing."""
+        res_rel = f"{REL}/res-{seq:06d}.json"
+        deadline = time.monotonic() + within
+        while True:   # bounded: returns at the deadline
+            try:
+                data, _ = safefs.read(self.base, res_rel)
+            except FileNotFoundError:
+                data = None
+            except OSError:
+                return None              # busy or unusable: the cleanup below cannot run either
+            if data is not None:
+                self._drop(res_rel)
+                try:
+                    body = json.loads(data)
+                except BAD_JSON:
+                    return {}
+                return body if isinstance(body, dict) else {}
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(_POLL_SEC)
+
     def _timeout_error(self, seq: int, cmd: str, cmd_rel: str, timeout: float) -> HarnessError:
         """Withdraw an unanswered command if the bridge has not taken it; return the error to raise.
 
