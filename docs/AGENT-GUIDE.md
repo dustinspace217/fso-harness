@@ -359,9 +359,10 @@ Flies a campaign mission after mission, from its first briefing or from a saved 
 what each handoff carried over (issue #68).
 
 - Start: `launch --campaign FreeSpace2.fc2 --pilot create:Camp` plus the skips you want
-  (`--skip-movies --skip-command-briefing --skip-briefing --dismiss-popups`). The bridge loads the
-  campaign onto the pilot at the main hall and starts its current mission, as the ready room's
-  Continue does. `status` shows switch `campaign`: `done` once the mission's first screen (or a
+  (`--skip-movies --skip-command-briefing --skip-briefing`, and `--allow-eval` for the loop and
+  main-hall steps below). The bridge loads the campaign onto the pilot at the main hall and starts
+  its current mission, as the ready room's Continue does. `status`'s `heartbeat.switches.campaign`
+  (the launch reply's `switches.campaign` is only the name asked for) reads `done` once the mission's first screen (or a
   loop offer: a pilot that declined a loop and stopped in the next mission gets that offer again,
   as the ready room's Continue gives it; that record's `mission` and `previous` both name the
   mission that offered it) is up,
@@ -382,6 +383,9 @@ what each handoff carried over (issue #68).
   - A mission flagged for no debriefing accepts before the bridge gets a frame, so it leaves no
     debriefing record (unless it was lost and must be replayed); the next briefing's `previous`
     names it.
+  - A mission flagged for no briefing commits before the bridge gets a frame too: no briefing or
+    red_alert record for it. The debriefing before it named it as `next`, and the next briefing's
+    `allowed_*` lists carry its unlocks.
   - Launch with `--skip-movies` for campaign play: a cutscene before the debriefing runs frames
     before the debriefing is set up, and the record's `next` would then name the mission just
     flown.
@@ -395,8 +399,9 @@ what each handoff carried over (issue #68).
 - Finish a mission as you would any other (fly it, or `sexp` for test endings). At the
   debriefing, Accept is `keys ctrl+Return` (the button's own hotkey); there is no Lua way that is
   safe on the stock screen (On Windows, below). A lost mission cannot be accepted: the engine
-  asks "Return to Debriefing / Go to Flight Deck / Replay Mission", which `dismiss_popups`
-  answers with the first; to replay, `answer_popup` 2 on a session launched without it.
+  asks "Return to Debriefing / Go to Flight Deck / Replay Mission"; `answer_popup` 2 replays it
+  (so do not launch a campaign with `--dismiss-popups`, which answers with the first). Or `stop`
+  and continue from the saved point (below): the save was made when the mission started.
 - A loop offer (`loop_brief`) waits for a choice. On the stock screen: decline with
   `post_event GS_EVENT_START_GAME` (exactly what its Decline posts); take the loop by clicking its
   Accept (`screenshot` first). Do not use `ui.LoopBrief.setLoopChoice` there: it closes the
@@ -412,7 +417,9 @@ what each handoff carried over (issue #68).
   root, which is in memory on Linux, so copy the two pilot files (`<name>.json`,
   `<name>.<campaign>.csg`) somewhere lasting to keep a save past a reboot. `replay` of such a
   session starts from the pilot it was launched with, not from where it ended.
-- To start at a later mission of a fresh campaign, from the main hall (`allow_eval`):
+- To start at a later mission of a fresh campaign, from the main hall (`allow_eval`; a
+  `--campaign` session leaves the main hall at once, so first `post_event GS_EVENT_END_GAME`
+  during the mission and wait for GS_STATE_MAIN_MENU):
   `lua 'return ca.jumpToMission("SM1-01.fs2", false, true)'` (false: earlier missions count as
   skipped; true: keep the campaign's own loadout instead of unlocking every class). Check that it
   returns true: a wrong name returns false after marking every mission skipped, until the

@@ -1673,11 +1673,19 @@ H.on_state("GS_STATE_MAIN_MENU", function()
 		return
 	end
 	H.set_switch("campaign", "starting")
-	local frames = 0
+	local frames, total = 0, 0
 	H.timers[#H.timers + 1] = {
 		tick = function()
 			if CAMPAIGN_STARTED[H.state_name()] then
 				H.set_switch("campaign", "done")
+				return true
+			end
+			-- Backstop (Power of Ten rule 2, QA WP-8): a start parked off the main hall (an agent
+			-- in the tech room first, a load that never ends) would otherwise stay "starting".
+			total = total + 1
+			if total >= 50 * H.CAMPAIGN_START_FRAMES then
+				H.set_switch("campaign", "failed: " .. name .. " reached no mission screen in " ..
+					total .. " frames (the game left the main hall for something else)")
 				return true
 			end
 			-- Only the main hall's own frames count: every failure leaves it up, and a mission
@@ -1794,6 +1802,7 @@ H.on_state("GS_STATE_BRIEFING", function()
 			if H.in_dialog then return false end
 			seen = seen + 1
 			if seen < H.CAMPAIGN_POOL_FRAME then return false end
+			if not mn.isInCampaign() then return true end   -- a simulator mission: no record (WP-6)
 			local rec = { allowed_ships = allowed(tb.ShipClasses),
 			              allowed_weapons = allowed(tb.WeaponClasses) }
 			if rawget(_G, "ScpuiSystem") ~= nil then

@@ -192,7 +192,8 @@ def launch_request_for(sess: session.Session, binary: str | None = None,
                        renderer: str | None = None):
     """Rebuild the LaunchRequest a session was started with (optionally another binary/renderer).
 
-    An existing pilot is copied again from the source session's private prefs folder.
+    An existing pilot is copied again from the source session's copy of the pilot as it was at
+    launch (launcher.PILOT_AT_LAUNCH), or for an older record from its private prefs folder.
     """
     from .launcher import LaunchRequest  # noqa: PLC0415 - launcher imports channel imports record
     sw = sess.switches

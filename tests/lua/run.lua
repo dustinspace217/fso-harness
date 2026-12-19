@@ -3341,6 +3341,28 @@ test("campaign_start_that_falls_back_to_the_main_hall_is_not_done", function(W)
 	has(H.switch_status.campaign, "the campaign is over or has no missions")
 end)
 
+test("campaign_start_parked_off_the_main_hall_ends_failed", function(W)
+	-- QA WP-8: every loop has a bound; a start that leaves the main hall for something else.
+	local H = campaign_boot(W)
+	H.CAMPAIGN_START_FRAMES = 2
+	frames(H, 1)
+	W.state = "GS_STATE_TECH_MENU"
+	frames(H, 90)
+	eq(H.switch_status.campaign, "starting", "below the backstop")
+	frames(H, 20)
+	has(H.switch_status.campaign, "reached no mission screen")
+end)
+
+test("a_simulator_briefing_reads_no_pools", function(W)
+	-- QA WP-6: the campaign check comes before the pool read (pools off: a read would be fatal).
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.in_campaign = false
+	W.state, W.pools_live = "GS_STATE_BRIEFING", false
+	frames(H, 3)
+	eq(#campaign_records(H), 0, "none")
+end)
+
 test("campaign_resumed_at_a_loop_offer_is_started", function(W)
 	-- QA FR-1: a pilot whose last mission offered a loop starts at the loop offer.
 	local H = campaign_boot(W)
