@@ -254,6 +254,8 @@ function M.install()
 		evaluateSEXP = function(t) return sexp_result(t, false) end,
 		evaluateNumericSEXP = function(t) return sexp_result(t, 0) end,
 		runSEXP = function(t) W.runs[#W.runs + 1] = t return sexp_result(t, true) end,
+		hasCommandBriefing = function() return W.cmd_brief == true end,
+		isRedAlertMission = function() return W.red_alert == true end,
 	}
 	-- Lists read W's tables at the moment they are indexed, so tests can change them later.
 	setmetatable(mn, { __index = function(_, k)
@@ -263,6 +265,11 @@ function M.install()
 		if k == "ShipRegistry" then return M.list(W.registry) end
 		if k == "Wings" then return M.list(W.wings) end
 		if k == "Weapons" then return M.list(W.weapons, false) end
+		-- The engine's mn is a library: a name it lacks is a fatal "Could not find index"
+		-- (scripting/ade.cpp), which no pcall catches (QA 2026-12-16 CR-1/TA-1: an `and` guard on
+		-- a missing mn name passed here while it would have ended a real session).
+		if not W.fatal then W.fatal = "read missing name mn." .. tostring(k) end
+		return nil
 	end })
 
 	-- engine.addHook records each subscription in W.hooks_added (name -> the bridge's function),

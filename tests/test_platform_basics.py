@@ -34,11 +34,11 @@ def test_unsupported_names_feature_platform_and_tracker(monkeypatch):
 
 def test_needs_linux_passes_on_linux_and_refuses_elsewhere(monkeypatch):
     monkeypatch.setattr(platform, "NAME", "linux")
-    assert platform.needs_linux("the keys verb", "Plan C") is None
+    assert platform.needs_linux("an editor session", "Plan C") is None
     monkeypatch.setattr(platform, "NAME", "macos")
     with pytest.raises(HarnessError) as e:
-        platform.needs_linux("the keys verb", "Plan C")
-    assert e.value.message == "the keys verb is not available on macos"
+        platform.needs_linux("an editor session", "Plan C")
+    assert e.value.message == "an editor session is not available on macos"
 
 
 HOLDER = """

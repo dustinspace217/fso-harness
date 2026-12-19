@@ -173,6 +173,10 @@ def _end_hints(sess: session.Session, sig: str | None, core: dict | None) -> lis
     return hints
 
 
+_CHANGED_HINT = ("the engine file was replaced or removed after this session started; a debugger "
+                 "reads whatever is at its path now, so the frames may be wrong or missing")
+
+
 def report(sid: str) -> dict:
     """Collect exit info, core, backtrace, log problems, popups and heartbeat for a session."""
     sess = session.load(sid)
@@ -191,6 +195,11 @@ def report(sid: str) -> dict:
     sig = exit_info.get("signal")
     core = _find_core(sess, sig)
     hints = _end_hints(sess, sig, core)
+    # Said on every path, debugger or not (issue #51 QA CR-2, FR-5, XFA-8): a debugger reads the
+    # file at the path now, and a reader comparing builds needs to know too.
+    changed = launcher.engine_file_changed(sess)
+    if changed:
+        hints.append(_CHANGED_HINT)
     backtrace = None
     if sess.network == "sandbox":
         # Phase B (attacker seat): even with init files and auto-load off, gdb on the host would
@@ -199,7 +208,7 @@ def report(sid: str) -> dict:
                      "debugger would parse its binary and core on the host")
     elif core and core.get("corefile") == "present":
         backtrace = _backtrace(core)
-        if not backtrace:
+        if not backtrace and not changed:
             hints.append("gdb produced no backtrace; is gdb installed?")
     if not logs.exists(sess, "fso"):
         hints.append("release build: no fs2_open.log; a debug build (FSO_BIN_DEBUG) logs much more")
@@ -224,6 +233,8 @@ def _report_from_dump(sess: session.Session) -> dict:
     except OSError as e:        # the search refused (too many files): say so, keep reporting
         hints.append(str(e))
     hints += crashes.end_hints(sess, dump, launcher._gone(sess))
+    if launcher.engine_file_changed(sess):
+        hints.append(_CHANGED_HINT)                                 # issue #51 QA XFA-8
     backtrace = None
     if dump and crashes.find_debugger() is None:
         hints.append(crashes.NO_DEBUGGER)

@@ -68,6 +68,20 @@ def check_keys(keys: list[str]) -> list[str]:
     return keys
 
 
+# Why the input verbs refuse on Windows, and what works instead (issue #61; measured 2026-12-16,
+# docs/research/2026-11-16-xplat-vm-results.md "Probe 13"): a session's window is on a desktop of
+# its own, never the foreground one, so SDL sends it no key (SDL 3.4 WIN_UpdateFocus gives keyboard
+# focus only to the foreground window; SetForegroundWindow and SendInput are refused from that
+# desktop), and a posted mouse move reads back at the window's centre, so a click cannot be aimed.
+# Input to a visible window on the user's desktop is not built. Refused by design (the owner's
+# ruling, 2026-12-16); the hint names the scripted routes instead. needs_linux prefixes
+# "tracked in ", so the hint says the issue is closed.
+_WINDOWS_INPUT = ("issue #61 (closed: refused by design): keys reach only the foreground window, "
+                  "a posted click cannot be aimed, and input to the user's desktop (visible) is "
+                  "not built; drive the game by script instead (launch skips, post_event, sexp, "
+                  "lua, pilot, autopilot): `guide windows`")
+
+
 def _x(sess: session.Session, *args: str) -> str:
     """Run an X tool against the session display (never the user's) and return its stdout."""
     env = {**os.environ, "DISPLAY": sess.display or ""}
@@ -209,7 +223,7 @@ def _focus(sess: session.Session) -> None:
 
 def keys(sid: str, names: list[str], hold_ms: int = 0) -> dict:
     """Press keys via XTEST, each optionally held for hold_ms milliseconds."""
-    platform.needs_linux("the keys verb", "Plan C")
+    platform.needs_linux("the keys verb", _WINDOWS_INPUT)
     if not 0 <= hold_ms <= HOLD_MS_MAX:
         raise HarnessError(EXIT_USAGE, f"bad hold_ms {hold_ms}",
                            f"use 0 (a tap) to {HOLD_MS_MAX} milliseconds")
@@ -256,7 +270,7 @@ def click(sid: str, x: int, y: int, button: int = 1, double: bool = False) -> di
 
     double=True makes two shorter held presses sized for FSO's 250 ms double-click window.
     """
-    platform.needs_linux("the click verb", "Plan C")
+    platform.needs_linux("the click verb", _WINDOWS_INPUT)
     sess = launcher.require_running(sid)
     _move(sess, x, y)
     if double:
@@ -272,7 +286,7 @@ def drag(sid: str, start: tuple[int, int], end: tuple[int, int], button: int = 1
 
     start and end are (x, y) window coordinates.
     """
-    platform.needs_linux("the drag verb", "Plan C")
+    platform.needs_linux("the drag verb", _WINDOWS_INPUT)
     sess = launcher.require_running(sid)
     (x1, y1), (x2, y2) = start, end
     mid = ((x1 + x2) // 2, (y1 + y2) // 2)
@@ -299,7 +313,7 @@ def move(sid: str, x: int, y: int) -> dict:
     `xdotool getmouselocation`. WHY a separate verb: hovering (tooltips, highlighted buttons,
     UI that reacts to a resting pointer) had no tool; click and drag always press.
     """
-    platform.needs_linux("the move verb", "Plan C")
+    platform.needs_linux("the move verb", _WINDOWS_INPUT)
     sess = launcher.require_running(sid)
     _move(sess, x, y)
     out = _x(sess, "xdotool", "getmouselocation", "--shell")
@@ -313,6 +327,61 @@ def move(sid: str, x: int, y: int) -> dict:
     return {"moved": [x, y], "pointer": pointer}
 
 
+# The repair the warning names differs: Linux has the move verb; Windows has no input verb yet
+# (#61), so only a relaunch gives the engine a first move there (QA CR-3).
+_PRIME_NOTE = ("pointer: the engine got no first mouse move ({}); a mod script that keeps the "
+               "pointer from On Mouse Moved (axui, proBox) may read none until {} (#62)")
+# Two moves: the first after the pointer enters gives the engine no delta (see prime_pointer).
+_PRIME_REPAIR = {"linux": "you `move` the pointer twice, to two different points",
+                 "windows": "a relaunch"}
+
+
+def prime_pointer(sess: session.Session) -> str | None:
+    """Give a game session's engine its first mouse move; return a warning when it could not.
+
+    WHY (issue #62): a player's game always sees the pointer move; a harness session never does
+    until an agent moves it (measured 2026-12-16: 0 On Mouse Moved calls by gameplay, Linux and
+    Windows). Mods that keep the position only from that hook (axui.lua registers it when the
+    script loads, axui.lua:9, and sets its position nowhere else; used by proBox in tss, Solaris,
+    tvwp) then compare nil and end the session at the first click. launch calls this right after
+    the bridge's first frame, on a startup screen, never in flight: a pilot the harness creates
+    flies with the mouse (managepilot.cpp Use_mouse_to_fly), and a move there is a steering input.
+
+    Linux: warp into the window's middle (a real cursor may start anywhere), then move 2 px. The
+    engine runs the hook only for a non-zero delta (io/mouse.cpp mouse_event), the first motion
+    after the pointer enters gives none (SDL clears its last position on a new mouse focus), and
+    a window drawn up to twice the game's render size would scale 1 px down to 0 (QA CR-4, TA-10).
+    Windows: two posted moves to the engine's window (on the session's own desktop, or on the
+    user's for --visible: a posted message moves no real pointer). Measured in the VM
+    (probe-results section 29): the hook runs once, on the second move (position cx + 2, cy),
+    before gameplay begins. SDL's leave handling may then put the engine's pointer where the
+    user's real cursor maps into the window (SDL 3.4 SDL_windowsevents.c, read, not seen to run
+    the hook), so its resting place on Windows can depend on the user's mouse.
+    Measured on both systems: the move lands before On Gameplay Start (SM1-01 with every skip).
+    A standalone has no window and is skipped. A failure is a warning, not a failed launch: the
+    game itself runs either way.
+    """
+    if sess.kind != "game" or sess.role == "standalone":
+        return None
+    if platform.NAME not in _PRIME_REPAIR:
+        return None                       # no session runs on any other system yet
+    repair = _PRIME_REPAIR[platform.NAME]
+    try:
+        if platform.NAME == "linux":
+            _move(sess, sess.width // 2, sess.height // 2)
+            _x(sess, "xdotool", "mousemove_relative", "--", "2", "0")
+        else:
+            from .platform import win_desktop  # noqa: PLC0415 - imports Windows-only DLLs on use
+            cx, cy = sess.width // 2, sess.height // 2
+            points = [(cx, cy), (cx + 2, cy)]
+            if not win_desktop.on_desktop(sess.desktop, lambda: win_desktop.post_mouse_move(
+                    sess.engine_pid or 0, points)):
+                return _PRIME_NOTE.format("no engine window took the move", repair)
+    except (HarnessError, OSError) as e:
+        return _PRIME_NOTE.format(e, repair)
+    return None
+
+
 def focus_neutral(sess: session.Session, x: int, y: int) -> None:
     """Click a neutral spot (window coordinates) so a closed modal no longer swallows input."""
     _move(sess, x, y)
@@ -321,7 +390,7 @@ def focus_neutral(sess: session.Session, x: int, y: int) -> None:
 
 def scroll(sid: str, x: int, y: int, clicks: int) -> dict:
     """Scroll the wheel at (x, y): positive clicks = up (button 4), negative = down (button 5)."""
-    platform.needs_linux("the scroll verb", "Plan C")
+    platform.needs_linux("the scroll verb", _WINDOWS_INPUT)
     if abs(clicks) > _SCROLL_MAX:   # refused, not clamped: the result must match what was sent
         raise HarnessError(EXIT_USAGE, f"scroll of {clicks} clicks is over the {_SCROLL_MAX} cap",
                            f"split it into calls of at most {_SCROLL_MAX}")

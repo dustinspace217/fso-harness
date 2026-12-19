@@ -19,12 +19,13 @@ import hashlib
 import itertools
 import json
 import os
+import re
 import secrets
 import shutil
 import time
 from pathlib import Path
 
-from . import launcher, paths, platform, release, shadowdir
+from . import features, launcher, paths, platform, release, shadowdir
 from .cli import register
 from .errors import EXIT_ENGINE, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
@@ -46,13 +47,13 @@ _LUA_LAST = "--- @alias json_encodeexception"
 _HTML_END = "</html>"
 
 
+_SHA_RE = re.compile(rf"^[0-9a-f]{{{features.SHA_DIGITS}}}$")
+
+
 def _file_hash(path: Path) -> str:
-    """Return the first 12 hex digits of the file's sha256 (read in 1 MiB chunks)."""
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()[:12]
+    """Return the name of the build in the file (features.file_sha12: one definition, so the
+    name a launch records is the name a reference is filed under, issue #51 QA FR-1)."""
+    return features.file_sha12(path)
 
 
 def _mod_fingerprint(fs2: Path, mods: list[str]) -> list[tuple[str, int, int]]:
@@ -86,20 +87,28 @@ def _mod_fingerprint(fs2: Path, mods: list[str]) -> list[tuple[str, int, int]]:
     return sorted(out)
 
 
-def cache_dir(binary: str, mods: list[str]) -> Path:
+def cache_dir(binary: str, mods: list[str], fs2: Path | None = None,
+              engine_hash: str | None = None) -> Path:
     """Return the cache folder for this engine binary, FS2PATH, mod list and mod contents.
 
     WHY all four (cross-family X-5): mods add sexps and Lua API through their tables and scripts,
     so a changed mod under the same name, or another game folder with same-named mods, must not
     be served the old reference. For an unpacked release the engine is hashed, not its AppRun
-    script, which can be the same text in two releases (issue #17).
+    script, which can be the same text in two releases (issue #17). `fs2`: a session's own game
+    folder (issue #51), else today's FS2PATH. `engine_hash`: the engine's hash as a session's
+    launch recorded it (issue #51 QA CR-1), so the lookup is for the engine that runs even when
+    the file at the path has been rebuilt since; else the file is hashed now.
     """
-    fs2 = paths.fs2path()
+    fs2 = fs2 or paths.fs2path()
     key = json.dumps([str(fs2), mods, _mod_fingerprint(fs2, mods)])
     mods_hash = hashlib.sha256(key.encode()).hexdigest()[:8]
     base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    engine = Path(release.engine_of(binary)[0] or binary)
-    return base / "fso-harness" / "docs" / f"{_file_hash(engine)}-{mods_hash}"
+    if engine_hash is None:
+        engine_hash = _file_hash(Path(release.engine_of(binary)[0] or binary))
+    elif not _SHA_RE.fullmatch(engine_hash):  # it becomes a folder name (QA FR-10, FR2-6)
+        raise HarnessError(EXIT_USAGE, f"not a build hash: {engine_hash!r}",
+                           "the session record's engine_hash is damaged")
+    return base / "fso-harness" / "docs" / f"{engine_hash}-{mods_hash}"
 
 
 def _json_reason(text: str) -> str | None:
@@ -184,6 +193,24 @@ def _generate(exe: str, mods: list[str], dest: Path) -> None:
                         extra_args=["-output_sexps", "-output_script_lua", "-output_script_json"])
     sid = launcher.launch(req)["id"]
     try:
+        # The name the reference is filed under came from the file before this launch; the
+        # engine that writes it is the one this launch scanned, and on Linux the running image
+        # is checked against that scan. A rebuild landing between the two would file one build's
+        # API under another's name (issue #51 QA FR-4, FR2-4, XFA-3): refused, as is a launch
+        # whose build cannot be named. Where the running image cannot be compared (Windows, a
+        # wrapper, a packed AppImage), a file that still carries the launch's stamp after the
+        # engine started shows nothing replaced it in between; one that changed is refused,
+        # even if the change came after the start (the safe side, QA FR3-1).
+        gen = launcher.session.load(sid)
+        ran = gen.switches.get("engine_hash")
+        if ran is None:
+            raise HarnessError(EXIT_ENGINE, "the launch could not hash the engine file, so its "
+                               "reference cannot be named", "check that the file is readable")
+        runs = launcher.runs_launched_file(gen)
+        if (not dest.name.startswith(f"{ran}-") or runs is False
+                or (runs is None and launcher.engine_file_changed(gen))):
+            raise HarnessError(EXIT_ENGINE, "the engine file changed while its API reference "
+                               "was being made", "run api_docs again once the build is done")
         _wait_written(shadow, sid)
         launcher.quit(sid)   # a clean exit: every file the engine had open is closed
     finally:
@@ -231,13 +258,14 @@ def _cache_valid(dest: Path) -> bool:
         return False
 
 
-def cached_reference(binary: str, mods: list[str]) -> Path | None:
+def cached_reference(binary: str, mods: list[str], fs2: Path | None = None,
+                     engine_hash: str | None = None) -> Path | None:
     """Return this build's reference folder if a complete cache already exists, else None.
 
     Never generates (that launches the engine); the `lua` verb's pre-send check uses this and
     reports itself skipped when it returns None.
     """
-    dest = cache_dir(binary, mods)
+    dest = cache_dir(binary, mods, fs2, engine_hash)
     return dest if _cache_valid(dest) else None
 
 

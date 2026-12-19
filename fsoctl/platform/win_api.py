@@ -64,6 +64,7 @@ WAIT_OBJECT_0, WAIT_TIMEOUT = 0x00000000, 0x00000102   # WaitForSingleObject res
 GENERIC_ALL = 0x10000000                       # CreateDesktopW / OpenDesktopW: every right
 UOI_NAME = 2                                   # GetUserObjectInformationW: the object's name
 WM_CLOSE = 0x0010                              # "please close", as the window's X button sends
+WM_MOUSEMOVE = 0x0200                          # the pointer moved; lParam = client x | y << 16
 PW_CLIENTONLY = 0x1                            # PrintWindow: the client area, no frame
 PW_RENDERFULLCONTENT = 0x2                     # PrintWindow: include GPU-drawn content
 LIST_MODULES_ALL = 0x03                        # EnumProcessModulesEx: 32- and 64-bit modules

@@ -9,15 +9,24 @@ import os
 import subprocess
 from pathlib import Path
 
+from .errors import EXIT_ENGINE, HarnessError
+
 _TIMEOUT = 10
 
 
 def _xdotool(display: str, *args: str) -> subprocess.CompletedProcess:
-    """Run xdotool against `display` (never the user's display)."""
+    """Run xdotool against `display` (never the user's display). A hang becomes a HarnessError,
+    as in xinput._x: a raw TimeoutExpired is no harness error, so callers that turn harness errors
+    into warnings (the launch's first mouse move, issue #62 review FR-1) or into replies could not
+    see it, and it stopped a launch instead."""
     env = {**os.environ, "DISPLAY": display}
     env.pop("WAYLAND_DISPLAY", None)
-    return subprocess.run(["xdotool", *args], env=env, capture_output=True, text=True,
-                          timeout=_TIMEOUT, check=False)
+    try:
+        return subprocess.run(["xdotool", *args], env=env, capture_output=True, text=True,
+                              timeout=_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        raise HarnessError(EXIT_ENGINE, f"xdotool gave no answer in {_TIMEOUT} s",
+                           "is the session still running? `fsoctl status <id>`") from None
 
 
 def windows(display: str, pid: int) -> list[tuple[str, str]]:

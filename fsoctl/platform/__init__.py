@@ -7,7 +7,7 @@ sys.platform itself:
     platform.scope.start(...)        # systemd scope on Linux, Job Object on Windows
     platform.locks.lock_exclusive(f)
     platform.procs.pid_alive(pid)    # /proc on Linux, a process handle on Windows
-    platform.needs_linux("the keys verb", "Plan C")
+    platform.needs_linux("an editor session", "Plan C")
 
 Where a caller's own logic differs by OS (which command line, which words in a hint, whether
 to retry), it asks a capability flag below when the difference is a property of the OS
@@ -90,6 +90,9 @@ PREFS_PATH_ASCII_ONLY = NAME == "windows"
 # runs (measured over ssh). Only there does the launcher also ask about a session's
 # recorded runner and engine before it calls the session gone (launcher._gone).
 GROUPS_PER_LOGIN = NAME == "windows"
+# /proc/<pid>/exe names a running process's own image, even after the file at its path was
+# replaced (launcher.runs_launched_file, issue #51). Linux only.
+PROC_EXE = NAME == "linux"
 
 # True where the OS itself ends a process group at its time limit (a systemd scope's
 # RuntimeMaxSec). A Windows job can cap CPU time but has no wall-clock limit: there the

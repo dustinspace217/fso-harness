@@ -664,3 +664,54 @@ fires ("HEnd Never"). Each was read with the bridge's own `is-event-true-delay` 
   `code/mission/missiongoals.cpp`).
 - So On State End is the one moment the bridge's `-delay` reads (`H.event_status`) give the
   run's own last statuses. The bridge's final look (`H.final_look`) is taken there.
+
+## 28. The screens before a mission, and what their own buttons post (2026-12-16, issue #60)
+
+Measured on a 26.3 build (tests/test_fiction_engine.py, scratch copies of SM1-01) and read from
+source (`freespace2/freespace.cpp` GS_EVENT_START_GAME, `missionui/fictionviewer.cpp`,
+`missionui/missioncmdbrief.cpp`, `missionui/redalert.cpp`):
+- After loading, a single-player mission shows the fiction viewer when it has a stage whose
+  `$Formula` is true, else the command briefing, else the red alert screen, else the briefing.
+  Multiplayer clients take the same route (`network/multimsgs.cpp`).
+- The fiction viewer's Accept (`fiction_viewer_exit`) posts GS_EVENT_CMD_BRIEF when the mission
+  has a command briefing, else GS_EVENT_RED_ALERT for a red-alert mission, else
+  GS_EVENT_START_BRIEFING. The command briefing's exit (`cmd_brief_exit`) posts GS_EVENT_RED_ALERT
+  for a red-alert mission, else GS_EVENT_START_BRIEFING. The red alert screen's Continue posts
+  GS_EVENT_ENTER_GAME in single player (`multi_ts_commit_pressed` in multiplayer).
+- Lua sees the two facts the choice needs as `mn.hasCommandBriefing()` (FSO PR #4584, 2022-08)
+  and `mn.isRedAlertMission()` (fs2open 8e108f7745, 2020-08); `ui.FictionViewer` has no accept
+  function. `ui.Briefing.commitToMission` (PR #4656, 2022-09) is newer than both. Reading a name
+  a library lacks (`mn.x` on an older build) is a fatal "Could not find index" (`scripting/ade.cpp`).
+- A mission with no command briefing passes straight through that state: `cmd_brief_init`
+  returns early with no stages and `cmd_brief_do_frame` calls `cmd_brief_exit`
+  (missioncmdbrief.cpp).
+- `+Red Alert:` in the mission info sets the red-alert flag after `+Flags:` is read
+  (`missionparse.cpp` parse_mission_info): a test mission becomes red-alert by that line, not by a
+  bit in `+Flags`. A red-alert mission started with `-start_mission` (no campaign) still shows the
+  red alert screen, and GS_EVENT_ENTER_GAME from it starts the mission.
+- A fiction viewer's text file is read from the mod's `data/fiction` folder (`$File:` names it).
+
+## 29. The engine's first mouse move (2026-12-16, issue #62)
+
+Measured with a scratch mod counting the `On Mouse Moved` hook from Game Init and snapshotting the
+count at `On Gameplay Start` (tests/test_prime_pointer_engine.py), SM1-01 with every skip:
+- Without the harness's move: 0 hook calls by gameplay, on Linux (26.3, Weston and Xvfb) and on
+  Windows (VM, 26.2.0, the session's own desktop). A player's game normally gets moves from the
+  real mouse.
+- Mods that keep the pointer only from that hook then hold nil: axui.lua (tss, Solaris, tvwp and
+  other mods) sets MouseX/MouseY only in its hook (axui.lua:9, 1273) and compares them at a click
+  (proBox `$On Mouse Released` -> `AXUI:IsMouseOver`, axui.lua:1297), which ends the session.
+- The hook runs only for a non-zero delta (`io/mouse.cpp` mouse_event); the delta is SDL's, and
+  SDL clears its last position on a new mouse focus, so the first motion after the pointer enters
+  carries none (SDL 3.4 `SDL_mouse.c`). `io.forceMousePosition` moves nothing unless the window is
+  in front (`mouse_force_pos`, `os_foreground`).
+- With the move (xinput.prime_pointer, right after the bridge's first frame): Linux, a warp into
+  the window then 2 px: 1+ calls, all before On Gameplay Start (both displays). Windows, two posted
+  WM_MOUSEMOVE: 1 call, before On Gameplay Start, at (cx + 2, cy), the second post; no other
+  call before gameplay.
+- Issue #61's probe on a hidden Windows desktop (single posted moves, the position read with
+  io.getMouseX a second later and inside an On Mouse Moved hook): every reading was the window
+  centre (640,360), not the posted point; a posted WM_LBUTTONDOWN reached the engine; posted keys
+  did not (SetForegroundWindow returned false, even after AttachThreadInput), and SendInput from
+  that desktop returned 0 with error 5.
+

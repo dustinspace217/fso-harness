@@ -14,6 +14,7 @@ class FakeUser:
     def __init__(self, fail=(), station="WinSta0", windows=(), busy_closes=0):
         self.fail, self.station, self.windows = set(fail), station, list(windows)
         self.calls, self.closed, self.posted = [], [], []
+        self.posted_full, self.refuse = [], set()
         self.busy_closes = busy_closes     # how many CloseDesktop calls fail first
 
     def CreateDesktopW(self, *arguments):
@@ -63,7 +64,8 @@ class FakeUser:
 
     def PostMessageW(self, hwnd, message, wparam, lparam):
         self.posted.append((hwnd, message))
-        return 1
+        self.posted_full.append((hwnd, message, wparam, lparam))
+        return hwnd not in self.refuse
 
 
 @pytest.fixture
@@ -153,6 +155,17 @@ def test_ask_close_posts_a_close_message_to_each_window(user):
     u = user(windows=[(1, 100, 1), (4, 100, 1)])
     assert win_desktop.ask_close(100) == 2
     assert u.posted == [(1, win_api.WM_CLOSE), (4, win_api.WM_CLOSE)]
+
+
+def test_post_mouse_move_posts_each_point_in_order_to_each_window_of_the_process(user):
+    # issue #62, QA TA-2: the message is WM_MOUSEMOVE (not a click), x is the low word, every
+    # window of the process gets every point, and the count is of posts Windows accepted
+    u = user(windows=[(1, 100, 1), (2, 200, 1), (4, 100, 1)])
+    u.refuse = {4}
+    assert win_desktop.post_mouse_move(100, [(640, 360), (642, 360)]) == 2
+    assert u.posted_full == [(1, 0x0200, 0, 640 | 360 << 16), (1, 0x0200, 0, 642 | 360 << 16),
+                             (4, 0x0200, 0, 640 | 360 << 16), (4, 0x0200, 0, 642 | 360 << 16)]
+    assert win_api.WM_MOUSEMOVE == 0x0200
 
 
 # ---- gaps a mutation run found (QA Plan B, MU-18): each test names what it pins ----

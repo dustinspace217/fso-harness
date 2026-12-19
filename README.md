@@ -396,10 +396,15 @@ itself opens no port and adds no firewall rule.
   outside ASCII in the account's name the line was not tried).
 - **No editor sessions yet** (`launch --qtfred`, every `fred_*` tool). The editor is driven
   through its windows, and that route is the next piece of work.
-- **No input tools yet** (`keys`, `click`, `drag`, `move`, `scroll`). Posted key presses
-  reached the engine only while its window was the foreground one (measured), which a
-  hidden session's never is. A `--visible` session refuses them too: real input to a window
-  on your desktop is not built or measured. Scripts (`lua`, `sexp`) need no input.
+- **No input tools, by design** (`keys`, `click`, `drag`, `move`, `scroll`; issue #61).
+  Posted key presses reached the engine only while its window was the foreground one
+  (measured), which a hidden session's never is, and a posted click reads back at the window's
+  centre (measured 2026-12-16, docs/research/2026-11-16-xplat-vm-results.md "Probe 13"), so it
+  cannot be aimed. A `--visible` session refuses them too: real input to a window
+  on your desktop is not built or measured. Scripts (`lua`, `sexp`) need no input. The one
+  input every game session gets is the launch's first mouse move (issue #62): two mouse-move
+  messages posted to the game window, hidden or `--visible`; a posted message moves no real
+  pointer.
 - **No `--sound`.** Per-session audio is built on PipeWire; the Windows route is not built.
 - **No matches** (the multiplayer bench), **no `--network private`, no `--network
   sandbox`.** The last two are Linux namespaces and bwrap, which Windows does not have.
@@ -454,7 +459,7 @@ reports them.
 | | |
 |---|---|
 | **Sessions** | `launch`, `status`, `stop`, `list`, `cleanup` |
-| **Startup stages** (launch flags, each independent) | `--skip-movies`, `--pilot chooser\|existing:NAME\|create:NAME`, `--dismiss-popups`, `--mission` (skips the main hall), `--skip-command-briefing`, `--skip-briefing` |
+| **Startup stages** (launch flags, each independent) | `--skip-movies`, `--pilot chooser\|existing:NAME\|create:NAME`, `--dismiss-popups`, `--mission` (skips the main hall), `--skip-command-briefing` (also skips a fiction viewer, which comes before it), `--skip-briefing` (also the red alert screen) |
 | **Look** | `screenshot` (crop/scale), `log` (tail, grep, problems: warnings/errors/asserts/Lua errors), `state` (game state, mission time, player, ships with position/forward vector/hull/shields/target, goals, events) |
 | **Act** | `sexp` (eval / number / run), `pilot` (axes and fire for N mission seconds), `autopilot on\|off`, `time` (compression %, pause, resume), `keys`, `click`, `drag`, `scroll`, `answer_popup`, `lua` and `post_event` (only with `--allow-eval`, audited) |
 | **Wait** | `wait_for` state / mission_time / event_true / event_false / goal / destroyed / departed / collision / damage (with target, attacker, lethal filters) / log regex (always bounded); `advance` (run N mission seconds or until a condition or interrupt, then pause) |
@@ -684,6 +689,11 @@ real match is reachable from the LAN like the stock game, but no LAN peer is set
 
 ## Limits (honest list)
 
+- **The briefing skips need an engine from 2022-09 or later.** `--skip-briefing` calls
+  `ui.Briefing.commitToMission` (FSO PR #4656, 2022-09); `--skip-command-briefing` reads
+  `mn.isRedAlertMission` (2020-08) at a command briefing and `mn.hasCommandBriefing` (#4584,
+  2022-08) at a fiction viewer. An engine without the name ends the session at that screen (a
+  name a Lua library lacks is fatal). Launches without these two skips are not affected.
 - **No exact replay.** A single-player game launch passes a `-seed` (`replay` and `compare` reuse
   it), with two exceptions: a build that was scanned and has no such flag runs unseeded whatever
   is asked, and a build that could not be scanned (a packed AppImage) gets a seed only when you

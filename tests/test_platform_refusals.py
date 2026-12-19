@@ -1,10 +1,11 @@
 """What Plan B does not do on Windows refuses by name (exit 7), before anything is created or
 looked up: never a traceback, never a silent no-op (plan Review Focus 5)."""
 import json
+import re
 
 import pytest
 
-from fsoctl import cli, fred, launcher, match, platform, xinput
+from fsoctl import cli, fred, guide, launcher, match, platform, xinput
 from fsoctl.errors import EXIT_NOT_FOUND, EXIT_REFUSED, HarnessError
 from fsoctl.launcher import LaunchRequest
 
@@ -26,11 +27,11 @@ REFUSED = [
     ("match create", "Plan E", lambda: match.create("x")),
     ("an editor session (kind=qtfred)", "Plan C",
      lambda: launcher._validate(LaunchRequest(NO_BINARY, kind="qtfred"))),
-    ("the keys verb", "Plan C", lambda: xinput.keys(NO_SESSION, ["a"])),
-    ("the click verb", "Plan C", lambda: xinput.click(NO_SESSION, 1, 1)),
-    ("the drag verb", "Plan C", lambda: xinput.drag(NO_SESSION, (1, 1), (2, 2))),
-    ("the move verb", "Plan C", lambda: xinput.move(NO_SESSION, 1, 1)),
-    ("the scroll verb", "Plan C", lambda: xinput.scroll(NO_SESSION, 1, 1, 1)),
+    ("the keys verb", xinput._WINDOWS_INPUT, lambda: xinput.keys(NO_SESSION, ["a"])),
+    ("the click verb", xinput._WINDOWS_INPUT, lambda: xinput.click(NO_SESSION, 1, 1)),
+    ("the drag verb", xinput._WINDOWS_INPUT, lambda: xinput.drag(NO_SESSION, (1, 1), (2, 2))),
+    ("the move verb", xinput._WINDOWS_INPUT, lambda: xinput.move(NO_SESSION, 1, 1)),
+    ("the scroll verb", xinput._WINDOWS_INPUT, lambda: xinput.scroll(NO_SESSION, 1, 1, 1)),
     ("the fred_open verb", "Plan C", lambda: fred.open("sm1-01")),
     ("the fred_save verb", "Plan C", lambda: fred.save(NO_SESSION)),
     ("the fred_camera verb", "Plan C", lambda: fred.camera(NO_SESSION)),
@@ -67,7 +68,8 @@ def test_a_refused_verb_exits_7_with_json_and_no_traceback(monkeypatch, tmp_runt
     assert cli.main(["--json", "keys", NO_SESSION, "a"]) == 7
     out = json.loads(capsys.readouterr().out)
     assert out == {"ok": False, "code": 7, "message": "the keys verb is not available on windows",
-                   "hint": "tracked in Plan C"}
+                   "hint": f"tracked in {xinput._WINDOWS_INPUT}"}
+    assert "issue #61" in out["hint"] and "`guide windows`" in out["hint"]
     assert cli.main(["--json", "match", "create"]) == 7
     assert "match create is not available on windows" in capsys.readouterr().out
 
@@ -92,3 +94,27 @@ def test_launch_refuses_before_it_cleans_up_or_counts_sessions(monkeypatch, tmp_
     with pytest.raises(HarnessError) as e:
         launcher.launch(LaunchRequest(NO_BINARY, sound=True))
     assert e.value.code == EXIT_REFUSED and e.value.message == "--sound is not available on windows"
+
+
+def test_the_input_refusal_names_a_guide_section_that_resolves():
+    # QA TA-1: the guide pointer is the part of the refusal an agent acts on; a renamed or a
+    # second matching heading would leave it pointing nowhere
+    name = re.search(r"`guide ([^`]+)`", xinput._WINDOWS_INPUT).group(1)
+    text = guide.GUIDE.read_text(encoding="utf-8")
+    heading = guide.match(guide.sections(text), name)
+    section = guide.section_text(text, heading)
+    # and it lists answer_popup, which the hint does not name (QA WP-10). Text pins, not proofs:
+    # the post_event limit (QA WP-1) and the warning against the debriefing shortcut (QA FR2-1)
+    assert "issue #61" in section and "answer_popup" in section
+    assert "only where the button does nothing else" in section
+    assert "`ui.Debriefing.acceptMission()` is for scripted debriefings" in section
+
+
+def test_the_input_verbs_refuse_before_they_check_their_arguments(monkeypatch, tmp_runtime):
+    # QA TA-4: a Windows caller with a bad argument still gets the refusal
+    monkeypatch.setattr(platform, "NAME", "windows")
+    for call in (lambda: xinput.keys(NO_SESSION, ["a"], hold_ms=-1),
+                 lambda: xinput.scroll(NO_SESSION, 1, 1, 10**6)):
+        with pytest.raises(HarnessError) as e:
+            call()
+        assert e.value.code == EXIT_REFUSED
