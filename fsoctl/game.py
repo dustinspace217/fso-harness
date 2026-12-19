@@ -265,11 +265,13 @@ def _cancel_after_timeout(sid: str, err: HarnessError) -> HarnessError:
     # its own just before, and that reply says why or how it failed (issue #31 QA FR-5, FR2-4,
     # as observe._cancel_advance). A tampered channel is kept in details (QA FR2-5).
     details = {**err.details, "pilot_cancel": res}
+    sess = session.load(sid)         # outside the read: a missing record is not a channel fault
     try:
-        late = channel.Channel(session.load(sid)).take_late_reply(seq, within=2.0)
+        late = channel.Channel(sess).take_late_reply(seq, within=2.0)
     except HarnessError as c:
         late = None
-        details["late_reply"] = {"error": c.message, "kind": c.details.get("kind")}
+        details["late_reply"] = {"source": "channel", "error": c.message,
+                                 "kind": c.details.get("kind")}
     if isinstance(late, dict) and not res.get("cancelled"):
         result = late.get("result")
         if not late.get("ok"):
@@ -512,26 +514,33 @@ def _bridge_wait(sid: str, sess: session.Session, kind: str, value: Any,
         if e.code != EXIT_TIMEOUT or "seq" not in e.details:
             raise
         last: Any = None
+        ended = ""
         if e.details.get("fate") == "taken_unknown":
             try:
-                last = call(sid, "wait_cancel", {"seq": e.details["seq"]}, timeout=5).get("last")
+                cancel = call(sid, "wait_cancel", {"seq": e.details["seq"]}, timeout=5)
+                last = cancel.get("last")
             except HarnessError:
-                last = "(wait_cancel failed; the bridge may still be testing the condition)"
-            # A wait met between the last reply check and the cancel has its reply on disk (the
-            # bridge answers and drops the wait in one tick): read it, and report it met, not
-            # "not met" (issue #31 QA FR2-2).
-            try:
-                late = channel.Channel(sess).take_late_reply(e.details["seq"], within=1.0)
-            except HarnessError:
-                late = None          # an unusable channel: nothing to read, the timeout stands
+                cancel, last = None, ("(wait_cancel failed; the bridge may still be testing the "
+                                      "condition)")
+            # Only a cancel that found no wait leaves a reply: the bridge answers and drops a
+            # wait in one tick, so the wait ended between the last reply check and the cancel,
+            # met or failed (issue #31 QA FR2-2, WP-4). A cancelled wait gets no reply.
+            late = None
+            if cancel is not None and not cancel.get("cancelled"):
+                try:
+                    late = channel.Channel(sess).take_late_reply(e.details["seq"], within=1.0)
+                except HarnessError as c:
+                    ended = f"; its reply could not be read: {c.message}"
             res = late.get("result") if isinstance(late, dict) and late.get("ok") else None
             if isinstance(res, dict) and res.get("met"):
                 return {"met": True, "after_sec": round(time.monotonic() - start, 2),
                         "detail": res.get("detail"), "frame": res.get("frame"),
                         "mission_time": res.get("t"), "note": "met as the wait timed out"}
+            if isinstance(late, dict) and not late.get("ok"):
+                ended = f"; the wait failed: {late.get('error', 'unreadable')}"
         what = _WAIT_WHAT.get(kind, repr(_clip(str(value))))
         raise HarnessError(EXIT_TIMEOUT, f"{kind} {what} not met in {timeout:.0f}s "
-                           f"(last: {_clip(str(last))})",
+                           f"(last: {_clip(str(last))}){ended}",
                            "take a screenshot or check `fsoctl state`") from None
     if not isinstance(r, dict) or "met" not in r:
         return None

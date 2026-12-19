@@ -275,14 +275,14 @@ def _late_advance_note(late: dict | None, cancelled: bool = True) -> str:
             f"{r.get('mission_time')}, paused={r.get('paused')}")
 
 
-def _take_late(ch: channel.Channel, seq: int, within: float) -> dict | None:
-    """Channel.take_late_reply, with an unusable channel turned into a reply-shaped error, so the
-    note says the channel was the problem and not that the cancel failed (issue #31 QA FR-3).
-    The error's kind rides along ("kind"), for the caller's details (QA FR2-5)."""
+def late_reply(ch: channel.Channel, seq: int, within: float) -> tuple[dict | None, dict | None]:
+    """Read a cancelled command's late reply: (reply or None, channel error or None). A channel
+    that cannot be read is kept apart from the reply (a bridge error reply has a "kind" too, QA
+    WP-2/WP-3), as {"source": "channel", "error", "kind"} for the caller's details (QA FR2-5)."""
     try:
-        return ch.take_late_reply(seq, within=within)
+        return ch.take_late_reply(seq, within=within), None
     except HarnessError as e:
-        return {"ok": False, "error": e.message, "kind": e.details.get("kind")}
+        return None, {"source": "channel", "error": e.message, "kind": e.details.get("kind")}
 
 
 def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
@@ -290,27 +290,35 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
     advance did when its late reply says so."""
     seq = err.details["seq"]
     ch = channel.Channel(sess)
+    details = dict(err.details)
+    hint = ("time compression or a slow machine can make mission seconds long in wall time; "
+            "pass a larger timeout")
     try:
         res = game.call(sess.id, "advance_cancel", {"seq": seq}, timeout=5)
-        if res.get("cancelled"):
-            late = _take_late(ch, seq, _CANCEL_REAP_SEC)
-            note = _late_advance_note(late)
-        else:
-            # No advance left to cancel: it ended between the last reply check and the bridge
-            # reading the cancel (commands are read before timers run), so its reply is on disk
-            # already and says how it ended (issue #31 QA FR-1).
-            late = _take_late(ch, seq, 2.0)
-            note = (f"advance_cancel: {res.get('reason', 'nothing to cancel')}"
-                    if late is None else _late_advance_note(late, cancelled=False))
     except HarnessError as c:
-        late = None
-        note = f"advance_cancel failed too ({c.message}); the advance may still be running"
-    details = dict(err.details)
-    if isinstance(late, dict) and late.get("kind"):
-        details["late_reply"] = {"error": late.get("error"), "kind": late["kind"]}
-    return HarnessError(EXIT_TIMEOUT, f"{err.message}; {note}",
-                        "time compression or a slow machine can make mission seconds long in "
-                        "wall time; pass a larger timeout", details=details)
+        return HarnessError(EXIT_TIMEOUT, f"{err.message}; advance_cancel failed too "
+                            f"({c.message}); the advance may still be running", hint,
+                            details=details)
+    cancelled = bool(res.get("cancelled"))
+    # Not cancelled: it ended between the last reply check and the bridge reading the cancel
+    # (commands are read before timers run), so its reply is on disk already (QA FR-1).
+    late, bad = late_reply(ch, seq, _CANCEL_REAP_SEC if cancelled else 2.0)
+    if bad:
+        details["late_reply"] = bad
+        note = ("cancelled" if cancelled else f"advance_cancel: {res.get('reason')}") + \
+            f"; its reply could not be read: {bad['error']}"
+    elif late is None:
+        note = (_late_advance_note(None) if cancelled
+                else f"advance_cancel: {res.get('reason', 'nothing to cancel')}")
+    else:
+        note = _late_advance_note(late, cancelled=cancelled)
+        if late.get("ok") and isinstance(late.get("result"), dict):
+            # The advance answered after all: its result is here, and running it again would
+            # run the mission further (QA WP-1).
+            details["late_result"] = late["result"]
+            hint = ("the advance's own reply came after the timeout and is in "
+                    "details.late_result; do not repeat the advance to get it")
+    return HarnessError(EXIT_TIMEOUT, f"{err.message}; {note}", hint, details=details)
 
 
 def advance(sid: str, req: Advance) -> dict:

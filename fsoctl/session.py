@@ -10,7 +10,8 @@ import os
 import secrets
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 from . import paths, platform
@@ -282,7 +283,7 @@ def from_record(record: dict, where: str) -> Session:
     record was written by a newer fso-harness sharing the runtime folder; say so as a refusal (a
     JSON reply) instead of a TypeError traceback (issue #31 QA CR-4/XFA-5/SL-6). Records stay
     strict on purpose: see match.load."""
-    unknown = sorted(set(record) - {f.name for f in fields(Session)})
+    unknown = sorted(set(record) - {f.name for f in dataclass_fields(Session)})
     if unknown:
         raise HarnessError(EXIT_REFUSED, f"{where} has fields this fso-harness does not know: "
                            f"{', '.join(unknown)}", "it was written by another copy sharing this "

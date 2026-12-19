@@ -259,25 +259,6 @@ class Channel:
             if not platform.BUSY_FILES_REFUSE:
                 raise
 
-    def reap_reply(self, seq: int, within: float = 2.0) -> bool:
-        """Delete command `seq`'s late reply file, waiting up to `within` seconds for it.
-
-        Returns True if a reply was found and removed. WHY (QA SL2-8, Y-12): a timed-out command
-        that the bridge took still answers when it finishes (a cancelled pilot does at once), and
-        nobody reads that file; repeated timeouts would pile them up in the channel folder.
-        """
-        res_rel = f"{REL}/res-{seq:06d}.json"
-        deadline = time.monotonic() + within
-        while True:   # bounded: returns at the deadline
-            try:
-                if safefs.unlink(self.base, res_rel):
-                    return True
-            except OSError:
-                return False             # the channel folder is not usable: nothing to reap
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(_POLL_SEC)
-
     def take_late_reply(self, seq: int, within: float) -> dict | None:
         """Wait up to `within` seconds for command `seq`'s late reply; read it, delete it, return
         its body ({} when it is not a JSON object), or None when none came.

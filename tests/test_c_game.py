@@ -300,3 +300,18 @@ def test_a_cancel_that_found_no_flight_says_how_it_ended(live, monkeypatch, late
         assert said in err.message
     else:
         assert "ended before" not in err.message
+
+
+def test_an_unreadable_late_flight_reply_is_named_a_channel_fault(live, monkeypatch):
+    # issue #31 QA WP-10(a)
+    monkeypatch.setattr(game, "call", lambda sid, cmd, args=None, timeout=None:
+                        {"cancelled": False, "reason": "no matching flight"})
+
+    def bad(self, seq, within):
+        raise HarnessError(EXIT_REFUSED, "channel tampered", "h",
+                           details={"kind": channel.TAMPERED})
+    monkeypatch.setattr(channel.Channel, "take_late_reply", bad)
+    err = game._cancel_after_timeout(live.id, HarnessError(EXIT_TIMEOUT, "no reply", "h",
+                                                           details={"seq": 3}))
+    assert err.details["late_reply"] == {"source": "channel", "error": "channel tampered",
+                                         "kind": channel.TAMPERED}
