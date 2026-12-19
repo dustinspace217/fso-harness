@@ -622,6 +622,14 @@ def events(id: str, since: int = 0, limit: int = 200, kinds: list[str] | None = 
 
 
 @mcp.tool()
+def checks(id: str, file: str) -> str:
+    """Evaluate a check file (JSON list of {name, expect|forbid, after?, within?, unless_seen?};
+    guide checks) over this run's events: verdict passed, failed or inconclusive (what should
+    set a check off never happened), first_unmet, and each check's verdict. Live or stopped."""
+    return _ctl("checks", *_pos(id, file), timeout=120)
+
+
+@mcp.tool()
 def damage(id: str, target: str | None = None, limit: int = 50) -> str:
     """Damage ledger for this run of the mission: target, attacker, weapon, hull and shield
     damage, hits, lethal hits; largest first. available=false: the build lacks the hook."""

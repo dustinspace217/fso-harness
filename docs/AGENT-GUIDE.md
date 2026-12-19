@@ -184,6 +184,35 @@ A Lua script that makes random choices (the example pilot does) should not use `
 which every loaded script shares and may reseed: give it a stream of its own seeded from the
 launch's seed (examples/pilot/pilot.lua `make_rng`).
 
+## Judge a run with checks
+
+Write what the run should and should not do in a check file once, then let `checks <id> <file>`
+judge it, live or after the stop, instead of holding the expectations in your own context and
+reading `events` yourself. The same file judges a `replay` or each run of a `compare`: run
+`checks` on each session id.
+
+A check file is a JSON list of checks:
+```json
+[{"name": "cargo destroyed", "expect": {"kind": "goal", "name": "Destroy cargo", "status": "complete"}},
+ {"name": "Alpha 1 survives", "forbid": {"kind": "death", "ship": "Alpha 1"}},
+ {"name": "the wing jumps in soon after the message",
+  "after": {"kind": "message", "name": "Beta arrives"},
+  "expect": {"kind": "arrive", "ship": "Beta 1"}, "within": 30,
+  "unless_seen": {"kind": "death", "ship": "Alpha 1"}}]
+```
+- `expect` or `forbid` (one of them): a record of that `kind` whose fields equal the ones given
+  (goal and event `name` and `status`, death and arrival `ship`, message `name`, state `to`;
+  `events` lists the kinds). `after`: the window starts at its first match. `within`: the window's
+  length in mission seconds. `unless_seen`: a match in the window waives the check.
+- Each check is `passed`, `failed` or `inconclusive`: `after` never happened, `unless_seen`
+  happened, the window is still open, or the event log dropped records so an absence cannot be
+  trusted. The reply's `verdict` is `failed` if any check failed, else `inconclusive` if any was,
+  and `first_unmet` names the first check that did not pass. A failed check is a finding: the
+  command still exits 0.
+- Only the current run counts (records from its last `mission` record on), and a run is over at
+  its `mission_end` record or when the engine stops. Unknown keys are refused, so a typo never
+  reads as "never matched".
+
 ## Fly a mission
 
 1. Read the mission's events and goals first: `state` lists them with their status.
