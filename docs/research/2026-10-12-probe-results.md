@@ -696,7 +696,8 @@ source (`freespace2/freespace.cpp` GS_EVENT_START_GAME, `missionui/fictionviewer
   `ui.MultiSync`, `ui.MultiSync.startCountdown`, `ba.postGameEvent`, `engine.addHook` present, a
   made-up name absent. Virtual variables (`ba.MultiplayerMode`) are not in it.
 - (issue #63, from the engine's history) `ui.Briefing.commitToMission` arrived 2022-09-22
-  (5f183832e1) calling `commit_pressed()` and returning a number (0 = success);
+  (5f183832e1) calling `commit_pressed()` and returning nothing ("WIP, do not use!"); by
+  release_23_0_0 it returned `commit_pressed(true)`'s number (0 = success);
   `ui.MultiSync.startCountdown` 2024-04-02 (052b4b29e9, PR #6077); the multiplayer branch
   (`multi_ts_commit_pressed()`) and the `COMMIT_*` results 2024-04-17 (002783ce7c, PR #6090).
   The red alert screen's Continue calls `multi_ts_commit_pressed()` in multiplayer

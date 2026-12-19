@@ -3407,6 +3407,49 @@ test("fiction_skip_without_mn_names_is_reported_not_fatal", function(W)
 	eq(#W.posted, 0, "screen left up")
 end)
 
+test("lib_has_answers_absent_for_a_virtual_variable", function(W)
+	-- QA FR-5: ADE keeps virtual variables out of the member list; the stand-in must too.
+	local H = boot(W)
+	eq(H.lib_has(ui.PilotSelect, "WarningCount"), false, "virtual variable")
+	eq(H.lib_has(ui.PilotSelect, "createPilot"), true, "function")
+	eq(H.lib_has(ui, "PilotSelect"), true, "sublibrary")
+end)
+
+test("commit_with_no_result_is_reported_unconfirmed_not_done", function(W)
+	-- QA FR-1: builds from 2022-09-22 to a commit before 23.0 return nothing and have no
+	-- COMMIT_SUCCESS; nil == nil used to read as success.
+	COMMIT_SUCCESS = nil
+	ui.Briefing.commitToMission = function() return nil end
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 6)
+	has(H.switch_status.skip_briefing, "unconfirmed", "says it cannot tell")
+	truthy(H.switch_status.skip_briefing ~= "done", "not plain done")
+end)
+
+test("multiplayer_skip_refuses_an_engine_before_the_multiplayer_commit", function(W)
+	-- QA FR-7: COMMIT_SUCCESS arrived with the multiplayer commit (002783ce7c).
+	COMMIT_SUCCESS = nil
+	local n = 0
+	ui.Briefing.commitToMission = function() n = n + 1 return 0 end
+	local H = boot(W, { skip_briefing = true, multi_role = "host" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	has(H.switch_status.skip_briefing, "predates the multiplayer commit", "reported")
+	eq(n, 0, "no single-player commit in a multiplayer game")
+end)
+
+test("command_briefing_skip_needs_only_is_red_alert_mission", function(W)
+	-- QA FR-2: an engine with isRedAlertMission (2020-08) but not hasCommandBriefing (2022-08)
+	-- still skips a command briefing.
+	rawset(mn, "hasCommandBriefing", nil)
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_CMD_BRIEF"
+	frames(H, 1)
+	eq(W.posted[1], "GS_EVENT_START_BRIEFING", "skipped")
+	eq(H.switch_status.skip_command_briefing, "done", "done")
+end)
+
 test("stand_in_libraries_are_strict_like_the_engine", function(W)
 	-- The guard against a repeat of issue #63's mistake: a missing ba/ui name is fatal here too.
 	local _ = ui.NoSuchLibrary

@@ -335,14 +335,30 @@ function M.install()
 	-- that list is the table itself, so a test removes a name with rawset(lib, name, nil) and
 	-- adds one by plain assignment. hv stays lenient: the engine's hook-variable indexer really
 	-- answers nil for a variable the hook did not set (hookvars.cpp).
+	-- The member list holds functions and sublibraries only, as ADE's does: data fields such as
+	-- ui.PilotSelect.WarningCount are virtual variables there (__virtvars), so they move out of
+	-- the raw table into a lookup the strict __index serves, and read absent to H.lib_has (QA
+	-- FR-5). Functions a test assigns later land in the raw table, so they count as members.
 	local function library(lib, libname)
+		local virt = {}
+		for k, v in pairs(lib) do
+			if type(v) ~= "function" and type(v) ~= "table" then virt[k] = v end
+		end
+		for k in pairs(virt) do rawset(lib, k, nil) end
 		local mt = getmetatable(lib) or {}
 		mt.__ademembers = lib
-		if not mt.__index then
-			mt.__index = function(_, k)
-				if not W.fatal then W.fatal = "read missing name " .. libname .. "." .. tostring(k) end
-				return nil
+		local inner = mt.__index
+		mt.__index = function(t, k)
+			if virt[k] ~= nil then return virt[k] end
+			if inner then
+				if type(inner) == "function" then return inner(t, k) end
+				return inner[k]
 			end
+			if not W.fatal then W.fatal = "read missing name " .. libname .. "." .. tostring(k) end
+			return nil
+		end
+		mt.__newindex = function(t, k, v)
+			if virt[k] ~= nil then virt[k] = v else rawset(t, k, v) end
 		end
 		return setmetatable(lib, mt)
 	end

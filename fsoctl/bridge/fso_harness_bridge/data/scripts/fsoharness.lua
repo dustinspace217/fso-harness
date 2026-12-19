@@ -53,20 +53,6 @@ H.CLAIMS_MAX = 1000
 -- Raise a refusal the bridge can catch: assert is the standard Lua one (error is not, see above).
 -- The message carries msg and hint between \1 markers so run_command can split them again.
 -- Replies built from it say kind "refused" (contract C2: the caller's request was not acceptable).
--- True if the engine library `lib` has a function or sublibrary called `name`, asked without the
--- library's own lookup: reading a name a library lacks is a fatal "Could not find index"
--- (scripting/ade.cpp) that no pcall catches, so `lib.name and ...` ends the session on the very
--- build such a guard is for (issue #63). ADE keeps a library's functions and sublibraries in the
--- raw table getmetatable(lib).__ademembers, which rawget reads without that lookup (probed on a
--- 26.1 build 2026-12-18: ui.MultiSync, ui.MultiSync.startCountdown, ba.postGameEvent,
--- engine.addHook present; a made-up name absent; probe-results 28). Virtual variables
--- (ba.MultiplayerMode) are not in that table: never ask this for one.
-function H.lib_has(lib, name)
-	local mt = getmetatable(lib)
-	local members = type(mt) == "table" and rawget(mt, "__ademembers")
-	return type(members) == "table" and rawget(members, name) ~= nil
-end
-
 function H.raise(msg, hint)
 	assert(false, "\1" .. tostring(msg) .. "\1" .. tostring(hint or ""))
 end
@@ -76,6 +62,23 @@ end
 function H.raise_script(msg, hint)
 	assert(false, "\2" .. tostring(msg) .. "\2" .. tostring(hint or ""))
 end
+
+-- True if the engine library `lib` has a function or sublibrary called `name`, asked without the
+-- library's own lookup: reading a name a library lacks is a fatal "Could not find index"
+-- (scripting/ade.cpp) that no pcall catches, so `lib.name and ...` ends the session on the very
+-- build such a guard is for (issue #63). ADE keeps a library's functions and sublibraries in the
+-- raw table getmetatable(lib).__ademembers, which rawget reads without that lookup (probed on a
+-- 26.1 build 2026-12-18: ui.MultiSync, ui.MultiSync.startCountdown, ba.postGameEvent,
+-- engine.addHook present; a made-up name absent; probe-results 28). Virtual variables
+-- (ba.MultiplayerMode) are not in that table: never ask this for one. A deprecated function is
+-- (ade.cpp puts a closure there that raises), so present is not the same as callable; none of the
+-- names the bridge asks is deprecated (QA FR P2).
+function H.lib_has(lib, name)
+	local mt = getmetatable(lib)
+	local members = type(mt) == "table" and rawget(mt, "__ademembers")
+	return type(members) == "table" and rawget(members, name) ~= nil
+end
+
 
 -- Split an error value from pcall into (message, hint, kind). Errors from H.raise are "refused";
 -- H.raise_script and every plain Lua error (a bridge bug, or a runtime error in caller Lua) are
@@ -1586,21 +1589,15 @@ end, "multi_join")
 -- The event is the one the screen's own Accept button posts (fiction_viewer_exit in
 -- missionui/fictionviewer.cpp): command briefing, else red alert, else briefing; the skips for
 -- those screens then take over. ui.FictionViewer has no accept function, hence the copy.
--- mn.hasCommandBriefing (FSO PR #4584, 2022-08) and mn.isRedAlertMission (2020-08) are read with
--- no guard: a name a library lacks is a fatal "Could not find index" (scripting/ade.cpp), so an
--- `and` guard would end the session itself (QA CR-1). The briefing skips support engines from
--- 2022-09 on (README Limits): skip_briefing has always needed ui.Briefing.commitToMission (FSO PR
--- #4656), and skip_command_briefing needs isRedAlertMission at a command briefing and
--- hasCommandBriefing at a fiction viewer. A binary scan for the two names was tried and dropped
--- as cost beyond that floor (QA WP-1/WP-3); on an older engine these skips end the session at
--- the screen that reads the missing name.
--- Returns true when mn has both names the two skips below read; else marks the switch failed and
--- leaves the screen up (issue #63: an older engine used to end the session here).
-local function briefing_names_or_fail()
-	for _, name in ipairs({ "hasCommandBriefing", "isRedAlertMission" }) do
+-- The names the two skips read are asked first through H.lib_has (issue #63): a build without one
+-- has the switch report it and the screen left up, where reading it was fatal. The fiction viewer
+-- needs both, the command briefing only isRedAlertMission (QA FR-2).
+local MN_SINCE = { hasCommandBriefing = "FSO PR #4584, 2022-08", isRedAlertMission = "2020-08" }
+local function mn_names_or_fail(names)
+	for _, name in ipairs(names) do
 		if not H.lib_has(mn, name) then
 			H.set_switch("skip_command_briefing", "failed: this engine has no mn." .. name ..
-				" (FSO 2022-08); the screen is left up")
+				" (" .. MN_SINCE[name] .. "); the screen is left up")
 			return false
 		end
 	end
@@ -1609,7 +1606,7 @@ end
 
 H.on_state("GS_STATE_FICTION_VIEWER", function()
 	if not H.switches.skip_command_briefing then return end
-	if not briefing_names_or_fail() then return end
+	if not mn_names_or_fail({ "hasCommandBriefing", "isRedAlertMission" }) then return end
 	local next_event = "GS_EVENT_START_BRIEFING"
 	if mn.hasCommandBriefing() then next_event = "GS_EVENT_CMD_BRIEF"
 	elseif mn.isRedAlertMission() then next_event = "GS_EVENT_RED_ALERT" end
@@ -1629,7 +1626,7 @@ end, "skip_command_briefing")
 -- (QA CR-2; until 2026-12-16 it always posted the briefing, which the spec never said).
 H.on_state("GS_STATE_CMD_BRIEF", function()
 	if not H.switches.skip_command_briefing then return end
-	if not briefing_names_or_fail() then return end
+	if not mn_names_or_fail({ "isRedAlertMission" }) then return end
 	local next_event = mn.isRedAlertMission() and "GS_EVENT_RED_ALERT" or "GS_EVENT_START_BRIEFING"
 	local ok = ba.postGameEvent(ba.GameEvents[next_event])
 	H.event("skip command briefing: " .. next_event .. " -> " .. tostring(ok))
@@ -1645,19 +1642,36 @@ H.BRIEFING_COMMIT_FRAME = 5
 -- Commit the loadout as the screen's own Commit/Continue does (ui.Briefing.commitToMission) and
 -- record the result as skip_briefing's outcome; `what` names the screen in the bridge's event.
 -- Used by the briefing and the multiplayer red alert skips (QA SL-6: one copy of the result
--- rules). A build without the function is reported, not fatal (issue #63, H.lib_has). Success is
--- COMMIT_SUCCESS; builds from 2022-09 to 2024-04-17 returned a number, 0 for success (FSO
--- 002783ce7c, QA XFA-2), so 0 counts too.
+-- rules). A build without the function is reported, not fatal (issue #63, H.lib_has).
+-- What commitToMission returns changed three times (fetched from the engine's history, QA FR-1):
+-- from 5f183832e1 (2022-09-22) nothing; from a commit before 23.0 a number, 0 for success; from
+-- 002783ce7c (2024-04-17, PR #6090) a COMMIT_* value, with COMMIT_SUCCESS a global from then on.
+-- Each is read for what it is; nothing (nil) cannot say whether the commit went through, and is
+-- reported as such rather than as success (it used to pass only because COMMIT_SUCCESS was nil too).
+-- In multiplayer, only 002783ce7c onwards commits the multiplayer way (multi_ts_commit_pressed),
+-- and COMMIT_SUCCESS came with it, so its absence there means an engine the skip cannot serve.
 local function commit_and_report(what)
 	if not (H.lib_has(ui, "Briefing") and H.lib_has(ui.Briefing, "commitToMission")) then
 		H.set_switch("skip_briefing", "failed: this engine has no ui.Briefing.commitToMission "
 			.. "(FSO 2022-09); the screen is left up")
 		return
 	end
+	local success = rawget(_G, "COMMIT_SUCCESS")
+	if H.switches.multi_role ~= nil and success == nil then
+		H.set_switch("skip_briefing", "failed: this engine predates the multiplayer commit (FSO "
+			.. "2024-04-17); the screen is left up")
+		return
+	end
 	local r = ui.Briefing.commitToMission()
 	H.event(what .. ": commitToMission -> " .. tostring(r))
-	if r == COMMIT_SUCCESS or r == 0 then H.set_switch("skip_briefing", "done")
-	else H.set_switch("skip_briefing", "failed: commitToMission -> " .. tostring(r)) end
+	if r == nil then
+		H.set_switch("skip_briefing", "done (unconfirmed: this engine's commitToMission returns no "
+			.. "result; wait for GS_STATE_GAME_PLAY)")
+	elseif (success ~= nil and r == success) or r == 0 then
+		H.set_switch("skip_briefing", "done")
+	else
+		H.set_switch("skip_briefing", "failed: commitToMission -> " .. tostring(r))
+	end
 end
 
 H.on_state("GS_STATE_BRIEFING", function()
