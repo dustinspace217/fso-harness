@@ -3353,8 +3353,43 @@ test("campaign_start_parked_off_the_main_hall_ends_failed", function(W)
 	has(H.switch_status.campaign, "reached no mission screen")
 end)
 
+test("a_long_load_or_cutscene_does_not_trip_the_start_backstop", function(W)
+	-- QA FR4-3: GS_STATE_START_GAME frames (a briefing cutscene runs them fast) and popup frames
+	-- do not count toward the backstop.
+	local H = campaign_boot(W)
+	H.CAMPAIGN_START_FRAMES = 2
+	frames(H, 1)
+	W.state = "GS_STATE_START_GAME"
+	frames(H, 150)
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 1)
+	eq(H.switch_status.campaign, "done", "started")
+end)
+
+test("main_hall_popup_frames_leave_the_main_hall_s_own_answer", function(W)
+	local H = campaign_boot(W)
+	H.CAMPAIGN_START_FRAMES = 2
+	frames(H, 150, true)                           -- a popup over the main hall
+	frames(H, 3)
+	has(H.switch_status.campaign, "did not start in")
+end)
+
+test("end_game_is_refused_where_the_engine_would_end", function(W)
+	-- QA FR4-2: the pause screen is where advance leaves a mission
+	local H = boot(W, {})
+	W.files["data/cache"]["allow_eval"] = ""
+	H.allow_eval = true
+	W.state = "GS_STATE_GAME_PAUSED"
+	local r = call(W, H, 1, "post_event", { name = "GS_EVENT_END_GAME" })
+	eq(r.ok, false, "refused"); has(r.error, "would end the engine"); eq(#W.posted, 0, "not posted")
+	W.state = "GS_STATE_DEBRIEF"
+	eq(call(W, H, 2, "post_event", { name = "GS_EVENT_END_GAME" }).ok, true, "from the debriefing")
+end)
+
 test("a_simulator_briefing_reads_no_pools", function(W)
-	-- QA WP-6: the campaign check comes before the pool read (pools off: a read would be fatal).
+	-- QA WP-6: the campaign check comes before the pool read: no read for a record that will not
+	-- be written (QA FR4-6: the stand-in's pools are off, so a read shows as fatal here; in a real
+	-- simulator briefing they are live).
 	local H = campaign_boot(W)
 	frames(H, 1)
 	W.in_campaign = false

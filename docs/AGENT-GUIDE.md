@@ -359,10 +359,12 @@ Flies a campaign mission after mission, from its first briefing or from a saved 
 what each handoff carried over (issue #68).
 
 - Start: `launch --campaign FreeSpace2.fc2 --pilot create:Camp` plus the skips you want
-  (`--skip-movies --skip-command-briefing --skip-briefing`, and `--allow-eval` for the loop and
-  main-hall steps below). The bridge loads the campaign onto the pilot at the main hall and starts
-  its current mission, as the ready room's Continue does. `status`'s `heartbeat.switches.campaign`
-  (the launch reply's `switches.campaign` is only the name asked for) reads `done` once the mission's first screen (or a
+  (`--skip-movies --skip-command-briefing --skip-briefing --dismiss-popups`, and `--allow-eval`
+  for the loop and main-hall steps below; without `--dismiss-popups` a new pilot's tips popup
+  holds the main hall and the start waits behind it). The bridge loads the campaign onto the
+  pilot at the main hall and starts its current mission, as the ready room's Continue does.
+  `status`'s `heartbeat.switches.campaign` (the launch reply's `switches.campaign` is only the
+  name asked for) reads `starting` while it waits, `done` once the mission's first screen (or a
   loop offer: a pilot that declined a loop and stopped in the next mission gets that offer again,
   as the ready room's Continue gives it; that record's `mission` and `previous` both name the
   mission that offered it) is up,
@@ -399,9 +401,11 @@ what each handoff carried over (issue #68).
 - Finish a mission as you would any other (fly it, or `sexp` for test endings). At the
   debriefing, Accept is `keys ctrl+Return` (the button's own hotkey); there is no Lua way that is
   safe on the stock screen (On Windows, below). A lost mission cannot be accepted: the engine
-  asks "Return to Debriefing / Go to Flight Deck / Replay Mission"; `answer_popup` 2 replays it
-  (so do not launch a campaign with `--dismiss-popups`, which answers with the first). Or `stop`
-  and continue from the saved point (below): the save was made when the mission started.
+  asks "Return to Debriefing / Go to Flight Deck / Replay Mission", which `--dismiss-popups`
+  answers with the first. To replay it, click the debriefing's Replay Mission button
+  (`screenshot` first; for a mission that must be replayed it asks nothing more,
+  missiondebrief.cpp debrief_replay_pressed; read from the source, not run). Or `stop` and
+  continue from the saved point (below).
 - A loop offer (`loop_brief`) waits for a choice. On the stock screen: decline with
   `post_event GS_EVENT_START_GAME` (exactly what its Decline posts); take the loop by clicking its
   Accept (`screenshot` first). Do not use `ui.LoopBrief.setLoopChoice` there: it closes the
@@ -419,7 +423,8 @@ what each handoff carried over (issue #68).
   session starts from the pilot it was launched with, not from where it ended.
 - To start at a later mission of a fresh campaign, from the main hall (`allow_eval`; a
   `--campaign` session leaves the main hall at once, so first `post_event GS_EVENT_END_GAME`
-  during the mission and wait for GS_STATE_MAIN_MENU):
+  from gameplay or the debriefing, never from the pause screen or a briefing, where the engine
+  would end (the bridge refuses it there), and wait for GS_STATE_MAIN_MENU):
   `lua 'return ca.jumpToMission("SM1-01.fs2", false, true)'` (false: earlier missions count as
   skipped; true: keep the campaign's own loadout instead of unlocking every class). Check that it
   returns true: a wrong name returns false after marking every mission skipped, until the

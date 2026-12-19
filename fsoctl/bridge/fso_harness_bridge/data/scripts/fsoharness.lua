@@ -764,11 +764,22 @@ H.handlers.lua = function(args)
 	return { value = tostring(fn()) }
 end
 
+-- States the engine accepts GS_EVENT_END_GAME from; from any other it calls Error(), which ends a
+-- -noninteractive session (freespace.cpp game_process_event; the paused screen is one, and it is
+-- where `advance` leaves a mission). Issue #68 QA FR4-2.
+H.END_GAME_FROM = { GS_STATE_GAME_PLAY = true, GS_STATE_DEATH_DIED = true,
+                    GS_STATE_DEATH_BLEW_UP = true, GS_STATE_DEBRIEF = true,
+                    GS_STATE_MULTI_DOGFIGHT_DEBRIEF = true }
+
 H.handlers.post_event = function(args)
 	require_eval()
 	local ev = ba.GameEvents[args.name]
 	if not (ev and ev:isValid()) then
 		H.raise("unknown game event " .. tostring(args.name), "names as in gamesequence.h")
+	end
+	if args.name == "GS_EVENT_END_GAME" and not H.END_GAME_FROM[H.state_name()] then
+		H.raise("GS_EVENT_END_GAME from " .. H.state_name() .. " would end the engine",
+		        "post it from gameplay (resume a paused mission first) or the debriefing")
 	end
 	H.audit("post_event", args.name)
 	return { posted = ba.postGameEvent(ev) }
@@ -1681,8 +1692,14 @@ H.on_state("GS_STATE_MAIN_MENU", function()
 				return true
 			end
 			-- Backstop (Power of Ten rule 2, QA WP-8): a start parked off the main hall (an agent
-			-- in the tech room first, a load that never ends) would otherwise stay "starting".
-			total = total + 1
+			-- in the tech room first) would otherwise stay "starting". Only frames of such a
+			-- screen count: the main hall has its own window below, and the mission load screen
+			-- (GS_STATE_START_GAME) runs frames fast through a briefing cutscene, which must not
+			-- fail a start that then succeeds; popup frames count nowhere (QA FR4-3).
+			if not H.in_dialog and H.state_name() ~= "GS_STATE_MAIN_MENU"
+				and H.state_name() ~= "GS_STATE_START_GAME" then
+				total = total + 1
+			end
 			if total >= 50 * H.CAMPAIGN_START_FRAMES then
 				H.set_switch("campaign", "failed: " .. name .. " reached no mission screen in " ..
 					total .. " frames (the game left the main hall for something else)")
