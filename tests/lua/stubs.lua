@@ -324,6 +324,38 @@ function M.install()
 		},
 		Briefing = { commitToMission = function() W.committed = true return COMMIT_SUCCESS end },
 		MultiSync = { startCountdown = function() W.countdowns = (W.countdowns or 0) + 1 end },
+		ShipWepSelect = {},
+	}
+
+	-- Campaign play (issue #68). The loadout pools read through a pointer the engine sets only
+	-- while a briefing is open (common_select_init) and dereferences unchecked (ui.cpp), so a read
+	-- with W.pools_live unset is recorded as fatal, as the real read would end the game.
+	W.campaign, W.loaded_campaigns = "FreeSpace2", {}
+	W.ship_classes = { M.handle({ Name = "GTF Ulysses" }), M.handle({ Name = "GTF Myrmidon" }) }
+	W.weapon_classes = { M.handle({ Name = "Subach HL-7" }), M.handle({ Name = "Rockeye" }) }
+	W.ship_pool, W.weapon_pool = { 2, -1 }, { 0, 15 }
+	local function pool(counts, what)
+		return setmetatable({}, { __index = function(_, i)
+			if not W.pools_live and not W.fatal then W.fatal = "read " .. what .. " outside a briefing" end
+			return counts[i]
+		end })
+	end
+	ui.ShipWepSelect.Ship_Pool = pool(W.ship_pool, "Ship_Pool")
+	ui.ShipWepSelect.Weapon_Pool = pool(W.weapon_pool, "Weapon_Pool")
+	tb = { ShipClasses = W.ship_classes, WeaponClasses = W.weapon_classes }
+	W.player_handle = M.handle({
+		loadCampaign = function(_, name)
+			W.loaded_campaigns[#W.loaded_campaigns + 1] = name
+			if W.load_fails then return false end
+			W.campaign = name
+			return true
+		end,
+		getCampaignFilename = function() return W.campaign end,
+	})
+	ba.getCurrentPlayer = function() return W.player_handle end
+	ca = {
+		getPrevMissionFilename = function() return W.prev_mission end,
+		getNextMissionFilename = function() return W.next_mission end,
 	}
 
 	-- The engine's error() is fatal; record it and stop the frame like the engine would.

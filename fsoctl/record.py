@@ -196,7 +196,7 @@ def launch_request_for(sess: session.Session, binary: str | None = None,
         pilot_source=str(players) if sw.get("pilot_mode") == "existing" else None,
         dismiss_popups=sw.get("dismiss_popups", False),
         skip_command_briefing=sw.get("skip_command_briefing", False),
-        skip_briefing=sw.get("skip_briefing", False),
+        skip_briefing=sw.get("skip_briefing", False), campaign=sw.get("campaign"),
         noninteractive=sw.get("noninteractive", True), allow_eval=sess.allow_eval,
         extra_args=extra, kind=sess.kind, cwd=_replay_cwd(sess),
         # A record with no network field predates it: its engine ran on the real network, which

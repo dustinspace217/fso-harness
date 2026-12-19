@@ -3281,6 +3281,159 @@ test("heartbeat_counts_gameplay_frames", function(W)
 end)
 
 
+-- ---- issue #68: campaign play ----------------------------------------------------------------
+-- A --campaign session loads the campaign at the main hall and starts it once; each handoff screen
+-- leaves one "campaign" event record, and the pools are read only on a briefing frame.
+
+local function campaign_boot(W, extra)
+	local sw = { campaign = "FreeSpace2", pilot_mode = "create" }
+	for k, v in pairs(extra or {}) do sw[k] = v end
+	W.state, W.in_mission = "GS_STATE_MAIN_MENU", false
+	return boot(W, sw)
+end
+
+local function campaign_records(H)
+	return H.read_events(0, 100, { "campaign" }).events
+end
+
+test("campaign_is_loaded_and_started_once_at_the_main_hall", function(W)
+	local H = campaign_boot(W)
+	eq(H.switch_status.campaign, "pending", "pending before the main hall")
+	frames(H, 3)
+	eq(#W.loaded_campaigns, 1, "loaded once")
+	eq(W.loaded_campaigns[1], "FreeSpace2", "name")
+	eq(#W.posted, 1, "posted once")
+	eq(W.posted[1], "GS_EVENT_NEW_CAMPAIGN", "the ready room's event")
+	eq(H.switch_status.campaign, "starting", "starting until the main hall closes")
+	W.state = "GS_STATE_CMD_BRIEF"
+	frames(H, 1)
+	eq(H.switch_status.campaign, "done", "done once the main hall is left")
+end)
+
+test("campaign_is_not_started_again_on_a_return_to_the_main_hall", function(W)
+	-- A lost mission or the campaign's end comes back here; starting again is the agent's call.
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 1)
+	W.state = "GS_STATE_MAIN_MENU"
+	frames(H, 2)
+	eq(#W.loaded_campaigns, 1, "loaded once")
+	eq(#W.posted, 1, "posted once")
+end)
+
+test("campaign_that_the_player_cannot_load_is_reported", function(W)
+	W.load_fails = true
+	local H = campaign_boot(W)
+	frames(H, 1)
+	has(H.switch_status.campaign, "failed: loadCampaign(FreeSpace2) returned false")
+	eq(#W.posted, 0, "nothing posted")
+	eq(H.errors, 1, "counted as a bridge error")
+end)
+
+test("campaign_whose_start_never_leaves_the_main_hall_is_reported", function(W)
+	-- The engine stays at the main hall when it cannot load the file (mission_load_up_campaign).
+	local H = campaign_boot(W)
+	H.CAMPAIGN_START_FRAMES = 4
+	frames(H, 6)
+	has(H.switch_status.campaign, "failed: still at the main hall 4 frames after starting FreeSpace2")
+end)
+
+test("campaign_start_refused_by_the_engine_is_reported", function(W)
+	ba.postGameEvent = function() return false end
+	local H = campaign_boot(W)
+	frames(H, 1)
+	has(H.switch_status.campaign, "failed: postGameEvent GS_EVENT_NEW_CAMPAIGN")
+end)
+
+test("no_campaign_switch_means_no_load_and_no_records", function(W)
+	W.state, W.in_mission = "GS_STATE_MAIN_MENU", false
+	local H = boot(W, { pilot_mode = "create" })
+	frames(H, 2)
+	W.state, W.pools_live = "GS_STATE_BRIEFING", true
+	frames(H, 3)
+	eq(#W.loaded_campaigns, 0, "nothing loaded")
+	eq(#campaign_records(H), 0, "no records")
+	eq(H.switch_status.campaign, nil, "no status")
+end)
+
+test("briefing_record_carries_the_pools_read_on_its_second_frame", function(W)
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.state, W.pools_live, W.mission_file = "GS_STATE_BRIEFING", true, "SM1-02"
+	W.prev_mission, W.next_mission = "SM1-01.fs2", "SM1-02.fs2"
+	frames(H, 1)
+	eq(#campaign_records(H), 0, "not on the first frame")
+	frames(H, 3)
+	local r = campaign_records(H)
+	eq(#r, 1, "one record per briefing")
+	eq(r[1].screen, "briefing", "screen")
+	eq(r[1].campaign, "FreeSpace2", "campaign")
+	eq(r[1].mission, "SM1-02", "mission")
+	eq(r[1].previous, "SM1-01", "previous, without .fs2")
+	eq(r[1].next, nil, "no next before the debriefing")
+	eq(r[1].ships["GTF Ulysses"], 2, "ship pool")
+	eq(r[1].ships["GTF Myrmidon"], nil, "a class not offered (-1) is left out")
+	eq(r[1].weapons["Rockeye"], 15, "weapon pool")
+	eq(r[1].weapons["Subach HL-7"], nil, "an empty class is left out")
+end)
+
+test("briefing_record_comes_before_the_skip_commits", function(W)
+	local H = campaign_boot(W, { skip_briefing = true })
+	frames(H, 1)
+	W.state, W.pools_live = "GS_STATE_BRIEFING", true
+	local at_commit
+	ui.Briefing.commitToMission = function()
+		at_commit = #campaign_records(H)
+		W.pools_live = false   -- the briefing closes on commit, and the pools with it
+		return COMMIT_SUCCESS
+	end
+	frames(H, 8)
+	eq(at_commit, 1, "the record was taken before commit")
+end)
+
+test("briefing_record_waits_out_a_popup_frame", function(W)
+	-- On a dialog frame the screen under the popup did not run; the read waits for its own frames.
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.state, W.pools_live = "GS_STATE_BRIEFING", true
+	frames(H, 4, true)
+	eq(#campaign_records(H), 0, "nothing on popup frames")
+	frames(H, 2)
+	eq(#campaign_records(H), 1, "taken on the briefing's own frames")
+end)
+
+test("debriefing_and_red_alert_records_never_read_the_pools", function(W)
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.state, W.mission_file, W.next_mission = "GS_STATE_DEBRIEF", "SM1-01", "SM1-02.fs2"
+	frames(H, 3)
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 3)
+	local r = campaign_records(H)
+	eq(#r, 2, "one each")
+	eq(r[1].screen, "debriefing", "debriefing")
+	eq(r[1].next, "SM1-02", "the mission Accept goes to")
+	eq(r[1].ships, nil, "no pools")
+	eq(r[2].screen, "red_alert", "red alert")
+	eq(r[2].ships, nil, "no pools")
+end)
+
+test("a_second_briefing_leaves_a_second_record", function(W)
+	-- A replayed mission or the next one: each entry is its own handoff.
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.pools_live = true
+	for _ = 1, 2 do
+		W.state = "GS_STATE_BRIEFING"
+		frames(H, 3)
+		W.state = "GS_STATE_GAME_PLAY"
+		frames(H, 1)
+	end
+	eq(#campaign_records(H), 2, "two records")
+end)
+
+
 -- ---- runner -----------------------------------------------------------------------------------
 
 if arg[2] == "--list" then

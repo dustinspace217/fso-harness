@@ -205,6 +205,7 @@ local function init_switch_status()
 	if H.switches.skip_command_briefing then H.switch_status.skip_command_briefing = "pending" end
 	if H.switches.skip_briefing then H.switch_status.skip_briefing = "pending" end
 	if H.switches.multi_role == "client" then H.switch_status.multi_join = "pending" end
+	if H.switches.campaign then H.switch_status.campaign = "pending" end
 end
 
 -- On Game Init: read the startup switches and the eval opt-in the harness left in the channel.
@@ -1628,6 +1629,118 @@ H.on_state("GS_STATE_RED_ALERT", function()
 	H.event("skip red alert screen -> " .. tostring(ok))
 	H.set_switch("skip_briefing", ok and "done" or "failed: postGameEvent returned false")
 end, "skip_briefing")
+
+-- ---- campaign play (issue #68) ------------------------------------------------------------------
+-- A session launched with --campaign starts at the main hall with the harness's pilot. There the
+-- bridge loads the campaign onto that pilot (player:loadCampaign, FSO 2021-03: the call the
+-- campaign room makes; with a pilot copied from an earlier session it keeps that pilot's progress)
+-- and posts GS_EVENT_NEW_CAMPAIGN, the event the ready room posts, which starts the campaign's
+-- current mission (freespace.cpp: mission_load_up_campaign, then readyroom_continue_campaign).
+-- The skip switches then carry it through the screens before the mission as for --mission.
+-- Once per session: the main hall is also where a campaign's end and a lost mission return, and
+-- starting the campaign again from there is the agent's choice, not the bridge's.
+-- A file the engine cannot load leaves the game at the main hall (NEW_CAMPAIGN does nothing when
+-- mission_load_up_campaign fails), so the switch fails when the main hall is still up
+-- CAMPAIGN_START_FRAMES frames later.
+H.CAMPAIGN_START_FRAMES = 300
+H.on_state("GS_STATE_MAIN_MENU", function()
+	local name = H.switches.campaign
+	if not name or H.switch_status.campaign ~= "pending" then return end
+	local loaded = ba.getCurrentPlayer():loadCampaign(name)
+	H.event("campaign: loadCampaign " .. name .. " -> " .. tostring(loaded))
+	if loaded ~= true then
+		H.set_switch("campaign", "failed: loadCampaign(" .. name .. ") returned " .. tostring(loaded))
+		return
+	end
+	local posted = ba.postGameEvent(ba.GameEvents["GS_EVENT_NEW_CAMPAIGN"])
+	if not posted then
+		H.set_switch("campaign", "failed: postGameEvent GS_EVENT_NEW_CAMPAIGN returned false")
+		return
+	end
+	H.set_switch("campaign", "starting")
+	local frames = 0
+	H.timers[#H.timers + 1] = {
+		tick = function()
+			if H.state_name() ~= "GS_STATE_MAIN_MENU" then
+				H.set_switch("campaign", "done")
+				return true
+			end
+			frames = frames + 1
+			if frames < H.CAMPAIGN_START_FRAMES then return false end
+			H.set_switch("campaign", "failed: still at the main hall " .. H.CAMPAIGN_START_FRAMES ..
+				" frames after starting " .. name .. "; the engine could not load the campaign file " ..
+				"(check its name and the mods; the engine log says why)")
+			return true
+		end,
+		on_error = function(err) H.set_switch("campaign", "failed: " .. (H.decode_error(err))) end,
+	}
+end, "campaign")
+
+-- Classes with a count above zero in a loadout pool, as { class name = count }. `pool` is
+-- ui.ShipWepSelect.Ship_Pool or Weapon_Pool (FSO PR #4698, 2022-09), indexed by class number;
+-- a class the mission does not offer reads -1 (ships) or 0 (weapons). The counts are what is
+-- left in the pool after the default loadout filled the player's wings (SM1-01, probed 2026-12-18:
+-- the mission's +Weaponry Pool lists Rockeye 35, the briefing's pool held 15).
+local function pool_counts(pool, classes)
+	local out = setmetatable({}, { __jsontype = "object" })
+	for i = 1, #classes do
+		local n = pool[i]
+		if n and n > 0 then out[classes[i].Name] = n end
+	end
+	return out
+end
+
+-- A campaign mission name without its ".fs2", as mn.getMissionFilename gives the current one
+-- (the campaign library's names keep the extension); json null for none.
+local function bare(name)
+	if name == nil then return json.null end
+	return (string.gsub(name, "%.[Ff][Ss]2$", ""))
+end
+
+-- What every campaign record carries: the screen it was taken on, the campaign, the mission and
+-- the one before it. On a debriefing also `next`, the mission Accept goes to (debrief_init
+-- evaluates it; before that the campaign's "next" is the mission being played, so it is left out).
+local function campaign_fields(screen)
+	local rec = { screen = screen, campaign = ba.getCurrentPlayer():getCampaignFilename(),
+	              mission = mn.getMissionFilename(), previous = bare(ca.getPrevMissionFilename()) }
+	if screen == "debriefing" then rec.next = bare(ca.getNextMissionFilename()) end
+	return rec
+end
+
+-- One "campaign" event record per handoff screen of a --campaign session, read on that screen's
+-- second frame (the frame the screen itself runs after its init; never on a dialog frame):
+--   * briefing: plus the ship and weapon pools the player may choose from. The pools are read
+--     ONLY here: the engine sets them up when the briefing opens (common_select_init) and clears
+--     them when the loadout screens close (common_select_close), and Ship_Pool/Weapon_Pool read through that pointer without a check
+--     (ui.cpp), so a read on any other screen ends the game. That is why the bridge reads them
+--     and not the agent: with skip_briefing the briefing is gone before a `lua` command could land.
+--     The record comes before skip_briefing commits (its frame 5, H.BRIEFING_COMMIT_FRAME).
+--   * debriefing: `next` is the mission the campaign goes to on Accept (debrief_init evaluates it).
+--   * red alert: a red-alert mission has no briefing, so no pools.
+local CAMPAIGN_SCREENS = { GS_STATE_BRIEFING = "briefing", GS_STATE_DEBRIEF = "debriefing",
+                           GS_STATE_RED_ALERT = "red_alert" }
+for state, screen in pairs(CAMPAIGN_SCREENS) do
+	H.on_state(state, function()
+		if not H.switches.campaign then return end
+		local seen = 0
+		H.timers[#H.timers + 1] = {
+			tick = function()
+				if H.state_name() ~= state then return true end
+				if H.in_dialog then return false end
+				seen = seen + 1
+				if seen < 2 then return false end
+				local rec = campaign_fields(screen)
+				if screen == "briefing" then
+					rec.ships = pool_counts(ui.ShipWepSelect.Ship_Pool, tb.ShipClasses)
+					rec.weapons = pool_counts(ui.ShipWepSelect.Weapon_Pool, tb.WeaponClasses)
+				end
+				H.log_event("campaign", rec)
+				return true
+			end,
+			on_error = function(err) H.note_error(err) end,
+		}
+	end)
+end
 
 -- ---- repeatability and observability (2026-12-05) -----------------------------------------------
 -- Dustin's three asks for the harness: repeatable runs (seeded AI), cheap runs, and an agent that

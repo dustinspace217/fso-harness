@@ -58,7 +58,7 @@ _RUNNER_POLL = 0.1
 _SIDE_NAME = re.compile(r"^[0-9a-f]{8}$")   # token_hex(4), how fred/docs/frame_stats name them
 _SWITCH_NAMES = ("skip_movies", "pilot_mode", "pilot_name", "dismiss_popups",
                  "skip_command_briefing", "skip_briefing", "noninteractive",
-                 "pilot_multi", "multi_role", "multi_launch")
+                 "pilot_multi", "multi_role", "multi_launch", "campaign")
 ROLES = ("standalone", "host", "client")
 DEFAULT_GAME_PORT = 7808                      # DEFAULT_GAME_PORT in the engine's psnet2.h
 DEFAULT_WEB_PORT = 8080                       # webapiPort in the engine's multi_options.h
@@ -102,6 +102,9 @@ class LaunchRequest:
     # can reuse it); 0 passes no -seed (the engine seeds from the clock). Ignored by multiplayer
     # sessions and qtFRED: the engine seeds a netgame from the netgame itself.
     seed: int | None = None
+    # A campaign file (e.g. "FreeSpace2.fc2", issue #68): the bridge loads it at the main hall and
+    # starts its current mission, as the ready room's Continue does. Takes the place of --mission.
+    campaign: str | None = None
 
     @property
     def pilot_multi(self) -> bool:
@@ -952,6 +955,32 @@ def _check_mission_name(req: LaunchRequest) -> None:
                            "_ . - and no leading - or .)")
 
 
+def _check_campaign(req: LaunchRequest) -> None:
+    """Refuse (EXIT_USAGE) a --campaign the bridge could not carry out, and normalise its name.
+
+    The bridge loads the campaign onto the session's pilot at the main hall (issue #68), so the
+    session needs a pilot the harness creates or copies (the chooser would wait for a human), no
+    -start_mission (which skips the main hall) and a single-player game. The name keeps the
+    mission names' rules (a plain file name); ".fc2" is dropped because the engine adds it
+    (cf_add_ext in mission_campaign_load) and the pilot file stores the bare name.
+    """
+    if req.campaign is None:
+        return
+    if req.kind != "game" or req.role is not None or req.mission:
+        raise HarnessError(EXIT_USAGE, "--campaign is for a single-player game session, without "
+                           "--mission, --role or --qtfred",
+                           "a campaign starts at its own first (or saved) mission")
+    if not _MISSION_RE.fullmatch(req.campaign):
+        raise HarnessError(EXIT_USAGE, f"campaign {req.campaign!r} is not a plain file name",
+                           "pass the campaign's file name, e.g. FreeSpace2.fc2")
+    if req.pilot_mode == "chooser":
+        raise HarnessError(EXIT_USAGE, "--campaign needs a pilot the harness sets up",
+                           "pass --pilot create:NAME, or existing:NAME with --pilot-source to "
+                           "continue a campaign from an earlier session's pilot")
+    if req.campaign.lower().endswith(".fc2"):
+        req.campaign = req.campaign[:-4]
+
+
 def _check_multi_values(req: LaunchRequest) -> None:
     """Refuse (EXIT_USAGE) multiplayer values that could carry extra flags or config lines."""
     if req.game_name is not None and not _GAME_NAME_RE.fullmatch(req.game_name):
@@ -1028,6 +1057,7 @@ def _validate(req: LaunchRequest) -> None:
     _check_folders(req)
     _check_extra_args(req)
     _check_mission_name(req)
+    _check_campaign(req)
     # Role first (QA CR-9): it checks --match/--role pairing before anything reads the match,
     # which the network check does for a match session.
     _check_role(req)
@@ -2340,6 +2370,8 @@ def _configure_launch(p: argparse.ArgumentParser) -> None:
     p.add_argument("--binary", help="engine or qtFRED binary (default $FSO_BIN / $QTFRED_BIN)")
     p.add_argument("--qtfred", action="store_true", help="launch qtFRED instead of the game")
     p.add_argument("--mission", help="mission file, e.g. SM1-01.fs2 (skips the main hall)")
+    p.add_argument("--campaign", help="campaign file, e.g. FreeSpace2.fc2: start its current "
+                   "mission from the main hall (needs --pilot create:NAME or existing:NAME)")
     p.add_argument("--mods", default="", help="comma-separated mod folders, e.g. MVPS-4.7.3")
     p.add_argument("--vulkan", action="store_true", help="use the Vulkan renderer")
     p.add_argument("--display", choices=display.CHOICES, default="auto",
@@ -2400,7 +2432,7 @@ def _cli_launch(args: argparse.Namespace) -> dict:
         ready_timeout=args.ready_timeout, match=args.match, role=args.role, port=args.port,
         connect=args.connect, game_name=args.game_name, closed=args.closed,
         network=args.network, sound=args.sound, visible=args.visible, display=args.display,
-        seed=args.seed)
+        seed=args.seed, campaign=args.campaign)
     # The update notice is asked for HERE, before a session exists, and only for `fsoctl launch`:
     # the check can wait on the network, and a cancel during that wait must have nothing to leak
     # (inside launch() it would come after the engine is up, outside launch's own cleanup); and

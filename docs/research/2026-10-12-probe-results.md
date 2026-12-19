@@ -691,3 +691,34 @@ source (`freespace2/freespace.cpp` GS_EVENT_START_GAME, `missionui/fictionviewer
   red alert screen, and GS_EVENT_ENTER_GAME from it starts the mission.
 - A fiction viewer's text file is read from the mod's `data/fiction` folder (`$File:` names it).
 
+## 30. Campaigns from the main hall, the handoff screens and the loadout pools (2026-12-18, issue #68)
+
+Measured on a 26.1 build with the stock FreeSpace 2 campaign (tests/test_campaign_engine.py) and
+read from source (`scripting/api/objs/player.cpp` loadCampaign, `freespace2/freespace.cpp`
+GS_EVENT_NEW_CAMPAIGN, `missionui/missionscreencommon.cpp`, `scripting/api/libs/ui.cpp`,
+`missionui/missiondebrief.cpp`):
+- `player:loadCampaign(name)` (fs2open e9b2047769, 2021-03) stores the name on the pilot, loads the
+  campaign with the pilot's save, and posts GS_EVENT_MAIN_MENU; it returns true for any valid
+  player, whether or not the file loaded. GS_EVENT_NEW_CAMPAIGN (the ready room's Continue) then
+  starts the campaign's current mission; when the campaign cannot be loaded it does nothing and the
+  game stays at the main hall. A new pilot's Training-1 started this way with every skip.
+- The campaign file is saved as each mission starts (the pilot's `NAME.<campaign>.csg` changed as
+  SM1-01 began), so a second session given the first one's `data/players` and the same campaign
+  starts at the mission the first had reached.
+- `ui.ShipWepSelect.Ship_Pool` / `Weapon_Pool` (FSO PR #4698, 2022-09) read through `Ss_pool` /
+  `Wl_pool`, which `common_select_init` sets when a briefing opens and `common_select_close` clears
+  (through `common_reset_team_pointers`); the indexers dereference them unchecked, so a read outside a briefing ends the game. Read
+  on the briefing's second frame they held what the default loadout left: SM1-01's `+Weaponry Pool`
+  lists Subach HL-7 4, Akheton SDG 4, Rockeye 35, Tempest 970, and the pool read Akheton SDG 4,
+  Rockeye 15, Tempest 650. A class the mission does not offer reads -1 (ships) or 0 (weapons).
+- `ca.getNextMissionFilename()` names the mission being played until the debriefing opens
+  (`debrief_init` calls `mission_campaign_eval_next_mission`); there it names where Accept goes.
+  Training-1 ended at once (goals failed) named Training-1 again. Names from `ca` keep ".fs2";
+  `mn.getMissionFilename()` does not.
+- The stock debriefing's Accept is Ctrl+Enter (`set_hotkey(KEY_CTRLED+KEY_ENTER)`); a failed mission
+  raises "You have failed this mission and cannot accept" (Return to Debriefing / Go to Flight Deck
+  / Replay Mission). Both the hotkey and a click raised it. `ui.Debriefing.acceptMission` calls
+  `debrief_close` itself and is meant for scripted debriefings.
+- `ca.jumpToMission(file, false, true)` from the main hall marks earlier missions skipped, keeps the
+  campaign's loadout and posts GS_EVENT_START_GAME; SM1-01's briefing then reported previous
+  Training-3.

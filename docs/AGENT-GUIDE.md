@@ -353,6 +353,39 @@ launch's seed (examples/pilot/pilot.lua `make_rng`).
    `last_row_t` beside `now` (a gap means rows stopped, e.g. no player ship). 60 s at 1 Hz is
    about 4.6 KB.
 
+## Play a campaign
+
+Flies a campaign mission after mission, from its first briefing or from a saved pilot, and says
+what each handoff carried over (issue #68).
+
+- Start: `launch --campaign FreeSpace2.fc2 --pilot create:Camp` plus the skips you want
+  (`--skip-movies --skip-command-briefing --skip-briefing --dismiss-popups`). The bridge loads the
+  campaign onto the pilot at the main hall and starts its current mission, as the ready room's
+  Continue does. `status` shows switch `campaign`: `done` once the main hall is left, `failed: ...`
+  when the engine could not load the file (a wrong name, or a mod missing).
+- Each handoff leaves one record: `events --kinds campaign`. `screen` is `briefing`, `debriefing`
+  or `red_alert`; every record has `campaign`, `mission` and `previous`; a debriefing has `next`
+  (where Accept goes: a lost mission that the campaign repeats names itself); a briefing has
+  `ships` and `weapons`, the classes left in the loadout pool after the default loadout, with
+  their counts.
+- Never read `ui.ShipWepSelect.Ship_Pool` or `Weapon_Pool` with `lua` yourself: they exist only
+  while a briefing is open, and a read at any other moment ends the game (no pcall catches it).
+  The briefing record is the safe copy.
+- Finish a mission as you would any other (fly it, or `sexp` for test endings). At the
+  debriefing, Accept is `keys ctrl+Return` (the button's own hotkey); there is no Lua way that is
+  safe on the stock screen (On Windows, below). A lost mission cannot be accepted: the engine
+  asks "Return to Debriefing / Go to Flight Deck / Replay Mission", which `dismiss_popups`
+  answers with the first; to replay, `answer_popup` 2 on a session launched without it.
+- Continue later from a saved point: the engine saves the pilot's campaign file when each mission
+  starts. Launch again with `--campaign <same> --pilot existing:<name> --pilot-source
+  <old run folder>/prefs/data/players` (`status <old id>` names the run folder; it stays until
+  `cleanup`). That session starts at the mission the old one had reached. A run folder lives on
+  the runtime root, which is in memory on Linux: copy the two pilot files somewhere lasting to
+  keep a save past a reboot.
+- To start at a later mission of a fresh campaign, from the main hall (`allow_eval`):
+  `lua 'return ca.jumpToMission("SM1-01.fs2", false, true)'` (false: earlier missions count as
+  skipped; true: keep the campaign's own loadout instead of unlocking every class).
+
 ## Reproduce a multiplayer bug
 
 Every multiplayer session runs inside a *match*. By default a match is on the machine's real
@@ -445,6 +478,7 @@ every limit and its reason):
   "channel tampered" is the other message, and means what it says on every system.
 - A session whose `ended_by` is "runner_lost", "runner_error" or "abandoned_start" was ended
   by the harness itself, not by the game: `crash_report` says which and where to look.
+- A `--campaign` session stops at its first debriefing: Accept needs `keys`, refused here.
 
 ## Things that will surprise you
 
