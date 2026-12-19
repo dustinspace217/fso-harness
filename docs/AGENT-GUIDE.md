@@ -403,10 +403,15 @@ what each handoff carried over (issue #68).
   debriefing, Accept is `keys ctrl+Return` (the button's own hotkey); there is no Lua way that is
   safe on the stock screen (On Windows, below). A lost mission cannot be accepted: the engine
   asks "Return to Debriefing / Go to Flight Deck / Replay Mission", which `--dismiss-popups`
-  answers with the first. To replay it, `post_event GS_EVENT_START_GAME` at the debriefing
+  answers with the first. To replay it on the stock screen, `post_event GS_EVENT_START_GAME` at
+  the debriefing
   (`allow_eval`; exactly what its Replay Mission button posts for a mission that must be
   replayed, missiondebrief.cpp debrief_replay_pressed; read from the source, not run), or click
-  that button (`screenshot` first; Linux only). Or `stop` and continue from the saved point
+  that button (`screenshot` first; Linux only). It replays a won mission too, without asking:
+  Accept is `keys ctrl+Return`. Under SCPUI (MVPS 5) a raw event skips the debriefing's close
+  (the lost attempt's stats stay in the pilot), so the bridge refuses it there; replay with
+  `lua 'ui.Debriefing.clearMissionStats() ui.Debriefing.replayMission(true)'`, what SCPUI's own
+  button does (read from its source, not run). Or `stop` and continue from the saved point
   (below).
 - A loop offer (`loop_brief`) waits for a choice. On the stock screen: decline with
   `post_event GS_EVENT_START_GAME` (exactly what its Decline posts); take the loop by clicking its
@@ -425,8 +430,8 @@ what each handoff carried over (issue #68).
   session starts from the pilot it was launched with, not from where it ended.
 - To start at a later mission of a fresh campaign, from the main hall (`allow_eval`; a
   `--campaign` session leaves the main hall at once, so first `post_event GS_EVENT_END_GAME`
-  from gameplay or the debriefing, never from the pause screen or a briefing, where the engine
-  would end (the bridge refuses it there), and wait for GS_STATE_MAIN_MENU):
+  from gameplay or the stock debriefing (not SCPUI's), never from the pause screen or a
+  briefing, where the engine would end (the bridge refuses it there), and wait for GS_STATE_MAIN_MENU):
   `lua 'return ca.jumpToMission("SM1-01.fs2", false, true)'` (false: earlier missions count as
   skipped; true: keep the campaign's own loadout instead of unlocking every class). Check that it
   returns true: a wrong name returns false after marking every mission skipped, until the

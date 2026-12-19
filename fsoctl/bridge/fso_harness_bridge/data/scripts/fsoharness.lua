@@ -786,11 +786,22 @@ H.handlers.post_event = function(args)
 		H.raise(which .. " ends the engine from every state (game_process_event has no case for it)",
 		        "it is listed by the engine but never handled")
 	end
+	-- Under SCPUI the debriefing's On State End override returns before the engine's
+	-- debrief_close, so leaving it by a raw event keeps the lost attempt's stats in the pilot and
+	-- a set Debrief_inited (a debug build asserts at the next debriefing). SCPUI's own buttons
+	-- close it through ui.Debriefing (freespace.cpp game_leave_state; ctrlr_debrief.lua; ui.cpp
+	-- replayMission). Issue #68 QA FR6-1.
+	if (which == "GS_EVENT_START_GAME" or which == "GS_EVENT_END_GAME")
+		and H.state_name() == "GS_STATE_DEBRIEF" and rawget(_G, "ScpuiSystem") ~= nil then
+		H.raise(which .. " from SCPUI's debriefing skips its close",
+		        "replay: lua 'ui.Debriefing.clearMissionStats() ui.Debriefing.replayMission(true)'; "
+		        .. "accept: its own Accept button")
+	end
 	if which == "GS_EVENT_END_GAME" and not H.END_GAME_FROM[H.state_name()] then
 		H.raise("GS_EVENT_END_GAME from " .. H.state_name() .. " would end the engine",
 		        "post it from gameplay (resume a paused mission first) or the debriefing")
 	end
-	H.audit("post_event", args.name)
+	H.audit("post_event", which)                 -- the event it resolved to (QA FR6-5)
 	return { posted = ba.postGameEvent(ev) }
 end
 

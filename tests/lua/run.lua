@@ -3391,11 +3391,27 @@ test("events_that_end_the_engine_are_refused_however_they_are_named", function(W
 	local H = boot(W, {})
 	H.allow_eval = true
 	W.state = "GS_STATE_GAME_PAUSED"
-	eq(call(W, H, 1, "post_event", { name = "gs_event_end_game" }).ok, false, "lowercase name")
+	local low = call(W, H, 1, "post_event", { name = "gs_event_end_game" })
+	eq(low.ok, false, "lowercase name"); has(low.error, "would end the engine")   -- QA FR6-2
+	eq(call(W, H, 3, "post_event", { name = "GS_EVENT_TOGGLE_FULLSCREEN" }).ok, false,
+	   "fullscreen toggle (QA FR6-3)")
 	W.state = "GS_STATE_GAME_PLAY"
 	local r = call(W, H, 2, "post_event", { name = "GS_EVENT_TOGGLE_GLIDE" })
 	eq(r.ok, false, "glide"); has(r.error, "from every state")
 	eq(#W.posted, 0, "nothing posted")
+end)
+
+test("raw_events_are_refused_at_scpui_s_debriefing", function(W)
+	-- QA FR6-1: SCPUI's override skips debrief_close; its own replay goes through ui.Debriefing
+	local H = boot(W, {})
+	H.allow_eval = true
+	W.state = "GS_STATE_DEBRIEF"
+	eq(call(W, H, 1, "post_event", { name = "GS_EVENT_START_GAME" }).ok, true, "stock: allowed")
+	rawset(_G, "ScpuiSystem", {})
+	local r = call(W, H, 2, "post_event", { name = "GS_EVENT_START_GAME" })
+	eq(r.ok, false, "SCPUI: refused"); has(r.hint, "replayMission")
+	eq(call(W, H, 3, "post_event", { name = "GS_EVENT_END_GAME" }).ok, false, "END_GAME too")
+	eq(#W.posted, 1, "only the stock one posted")
 end)
 
 test("a_start_parked_under_a_popup_off_the_main_hall_stays_starting", function(W)
