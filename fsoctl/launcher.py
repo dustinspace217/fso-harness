@@ -6,7 +6,6 @@ then check which renderer really came up and fail loudly on a Vulkan request tha
 Vulkan.
 """
 import argparse
-import contextlib
 import errno
 import json
 import os
@@ -1805,19 +1804,28 @@ def _runner_is_ours(sess: session.Session) -> bool:
 _CLOSING_LOOK_SEC = 2.0
 
 
-def _closing_look(sess: session.Session) -> None:
+def _closing_look(sess: session.Session) -> str:
     """Ask a running game's bridge for its closing look before the engine is ended (issue #32
-    item 11: stop's SIGTERM runs no engine code, so the last second's goal and event changes were
-    never compared). Bounded by _CLOSING_LOOK_SEC; any failure is ignored, since a stop must go
-    on whatever the bridge says (a hung engine, an older bridge without the command)."""
-    if sess.kind != "game" or sess.status not in ("starting", "running") or not alive(sess):
-        return
+    item 11: a stop from the pause screen closes no mission, so the last second's goal and event
+    changes were never compared; the bridge skips the look where the engine's own final look
+    runs). Bounded by _CLOSING_LOOK_SEC. Returns what happened, for stop's reply (QA CR-7):
+    "looked", "not needed: <why>", "skipped: <why>" or "failed: <why>". A failure never stops
+    the stop (a hung engine, an older bridge without the command)."""
+    if sess.kind != "game" or sess.status != "running":
+        return "skipped: not a running game"     # "starting": no bridge to ask yet (QA CR-10)
     if not sess.switches.get("observe"):
-        return                      # a bridge from before the observation commands
-    # deliberate: the stop runs regardless, so a failed or slow look is not an error
-    with contextlib.suppress(HarnessError, OSError):
-        _ = channel.Channel(sess).send("closing_look", timeout=_CLOSING_LOOK_SEC,
-                                       alive=lambda: alive(sess))   # outcome not needed
+        return "skipped: this bridge predates the event log"
+    try:
+        if not alive(sess):
+            return "skipped: the engine is not running"
+        res = channel.Channel(sess).send("closing_look", timeout=_CLOSING_LOOK_SEC,
+                                         alive=lambda: alive(sess))
+    except Exception as e:      # deliberate: nothing here may keep a stop from running
+        # (a scope query that times out raises subprocess errors, not only HarnessError; QA XFA-1)
+        return f"failed: {e.message if isinstance(e, HarnessError) else e}"
+    if not res.get("looked"):
+        return f"not needed: {res.get('why', 'nothing to look at')}"
+    return "looked" if res.get("saved", True) else "looked, but the event log could not be written"
 
 
 def _stop_runner_first(sess: session.Session) -> str:
@@ -1889,6 +1897,8 @@ def stop(sid: str) -> dict:
         if e.code != EXIT_NOT_FOUND:
             raise
         return _stop_scope_only(sid, e)
+    # Before the marker: on Windows the runner closes the engine as soon as it sees it (QA CR-3)
+    closing_look = _closing_look(sess)
     marker_error = None
     try:
         (session.run_dir(sess) / session.STOP_MARKER).touch()
@@ -1905,7 +1915,6 @@ def stop(sid: str) -> dict:
     # forced end must not read as "runs in another login". Only where group names are per
     # login can a group be out of sight at all.
     out_of_sight = platform.GROUPS_PER_LOGIN and scope.is_gone(sess.scope)
-    _closing_look(sess)
     runner_first = _stop_runner_first(sess)
     _stop_group(sess, marker_left=marker_error is None)
     # Not seen here, and its runner runs: a session of another login (_gone).
@@ -1963,7 +1972,7 @@ def stop(sid: str) -> dict:
         return {"id": sid, "status": "stopped", "exit_info": None, "runner_first": runner_first,
                 "note": note}
     out = {"id": sid, "status": sess.status, "exit_info": sess.exit_info,
-           "runner_first": runner_first}
+           "runner_first": runner_first, "closing_look": closing_look}
     if marker_error:
         out["note"] = (f"the stop marker could not be written ({marker_error}); the process "
                        "group was stopped directly")

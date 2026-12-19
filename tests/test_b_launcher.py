@@ -813,11 +813,15 @@ def test_stop_asks_for_the_closing_look_first(tmp_runtime, scopes, monkeypatch):
     # issue #32 item 11: stop's SIGTERM runs no engine code, so the last second is compared first.
     s = _mk(status="running", switches={"observe": 1})
     order = []
-    monkeypatch.setattr(launcher, "_closing_look", lambda sess: order.append("look"))
+    monkeypatch.setattr(launcher, "_closing_look", lambda sess: order.append("look") or "looked")
+    real_touch = Path.touch
+    monkeypatch.setattr(Path, "touch", lambda self, *a, **k: order.append("marker")
+                        or real_touch(self, *a, **k))
     monkeypatch.setattr(launcher, "_stop_runner_first",
                         lambda sess: order.append("runner") or "stopped")
-    launcher.stop(s.id)
-    assert order[:2] == ["look", "runner"]
+    out = launcher.stop(s.id)
+    # before the marker: on Windows the runner closes the engine when it sees it (QA CR-3)
+    assert order[:3] == ["look", "marker", "runner"] and out["closing_look"] == "looked"
 
 
 def test_closing_look_is_bounded_and_never_stops_a_stop(tmp_runtime, monkeypatch):
@@ -829,9 +833,34 @@ def test_closing_look_is_bounded_and_never_stops_a_stop(tmp_runtime, monkeypatch
     monkeypatch.setattr(channel.Channel, "send", send)
     monkeypatch.setattr(launcher, "alive", lambda sess: True)
     s = _mk(status="running", switches={"observe": 1})
-    launcher._closing_look(s)                      # the timeout is swallowed
+    assert launcher._closing_look(s) == "failed: no reply"
     assert sent == [("closing_look", launcher._CLOSING_LOOK_SEC)]
-    for skip in (_mk(status="running", switches={}), _mk(kind="qtfred", status="running"),
+    for skip in (_mk(status="running", switches={}),
+                 _mk(kind="qtfred", status="running", switches={"observe": 1}),
+                 _mk(status="starting", switches={"observe": 1}),   # no bridge yet (QA CR-10)
                  _mk(status="exited", switches={"observe": 1})):
-        launcher._closing_look(skip)
-    assert len(sent) == 1, "no look without the command, for qtFRED, or for an ended session"
+        assert launcher._closing_look(skip).startswith("skipped")
+    assert len(sent) == 1, "no look without the command, for qtFRED, starting or ended sessions"
+
+
+def test_closing_look_survives_any_error_and_says_what_happened(tmp_runtime, monkeypatch):
+    # QA XFA-1: a scope query that times out raises outside HarnessError; QA CR-7: stop says.
+    s = _mk(status="running", switches={"observe": 1})
+
+    def boom(sess):
+        raise subprocess.TimeoutExpired("systemctl", 5)
+    monkeypatch.setattr(launcher, "alive", boom)
+    assert launcher._closing_look(s).startswith("failed:")
+    monkeypatch.setattr(launcher, "alive", lambda sess: True)
+    for reply, said in (({"looked": True, "saved": True}, "looked"),
+                        ({"looked": True, "saved": False}, "looked, but the event log could not "
+                                                          "be written"),
+                        ({"looked": False, "why": "x"}, "not needed: x")):
+        monkeypatch.setattr(channel.Channel, "send", lambda self, *a, _r=reply, **k: _r)
+        assert launcher._closing_look(s) == said
+
+
+def test_closing_look_is_not_journaled(tmp_runtime):
+    # QA CR-2/SL-1/XFA-6: replay would re-issue it into a run that goes on.
+    from fsoctl import record  # noqa: PLC0415 - only this test needs it
+    assert "closing_look" in record.UNJOURNALED

@@ -1,6 +1,5 @@
 """Group C fix-wave tests for game.py: wait_for injection refusal (SA-1), qtFRED refusal (CR-15),
 byte-offset log waits (SF-6 / CR-3), and pilot_cancel on a pilot timeout (SL-5)."""
-import json
 import threading
 import time
 
@@ -53,21 +52,19 @@ def test_sexp_delimiters_in_names_are_refused(live, value):
     assert e.value.code == EXIT_REFUSED and fb.cmds == []
 
 
-def test_script_shaped_name_needs_eval(live):
-    # No delimiter, but contains "eval": the same gate as the sexp verb.
+def test_a_name_holding_eval_reaches_the_bridge_without_the_opt_in(live):
+    # issue #32 item 6 / QA CR-5: the bridge quotes the name into a fixed operator, so the letters
+    # "eval" in it run nothing; the opt-in is for sexp text the caller writes, not for names.
     with FakeBridge(channel.Channel(live).dir) as fb, pytest.raises(HarnessError) as e:
-        game.wait_for(live.id, "destroyed", "script-eval-num", timeout=2)
-    assert e.value.code == EXIT_REFUSED and "allow-eval" in e.value.hint and fb.cmds == []
+        game.wait_for(live.id, "destroyed", "script-eval-num", timeout=0.5)
+    assert e.value.code == EXIT_TIMEOUT and "check" in fb.cmds
+    assert not (session.run_dir(live) / "audit.log").exists(), "and writes no audit line"
 
 
-def test_script_shaped_name_with_eval_is_audited(tmp_runtime, monkeypatch):
-    s = _sess(allow=True)
-    monkeypatch.setattr(game.launcher, "require_running", lambda sid: s)
-    monkeypatch.setattr(game.launcher, "alive", lambda sess: True)
-    with FakeBridge(channel.Channel(s).dir), pytest.raises(HarnessError):
-        game.wait_for(s.id, "destroyed", "Evaluator 1", timeout=0.5)   # fake never says "met"
-    entry = json.loads((session.run_dir(s) / "audit.log").read_text().splitlines()[0])
-    assert entry["kind"] == "wait_for-script" and entry["text"] == "destroyed Evaluator 1"
+def test_a_name_that_could_close_its_string_is_still_refused(live):
+    with FakeBridge(channel.Channel(live).dir) as fb, pytest.raises(HarnessError) as e:
+        game.wait_for(live.id, "event_true", 'a" ( script-eval-num', timeout=0.5)
+    assert e.value.code == EXIT_REFUSED and fb.cmds == []
 
 
 def test_plain_names_still_reach_the_bridge(live):

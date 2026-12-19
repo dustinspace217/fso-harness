@@ -344,8 +344,9 @@ def check_wait_name(sid: str, kind: str, value: Any) -> None:
     """Refuse (EXIT_REFUSED) an event/ship name that could change the sexp the bridge builds.
 
     Receives the wait kind and its value; returns nothing. Over-long names are EXIT_USAGE. A name
-    containing "eval" passes the same --allow-eval gate (and audit) as the sexp verb, matching its
-    rule for script sexps.
+    holding the letters "eval" needs no --allow-eval: the bridge puts it, quoted, into a fixed
+    operator, so it cannot run Lua (issue #32 item 6 and QA CR-5; the bridge refuses the same
+    characters and lengths).
     """
     if kind not in _NAME_KINDS:
         return
@@ -357,8 +358,6 @@ def check_wait_name(sid: str, kind: str, value: Any) -> None:
                            f"{bad.group()!r}, which a sexp would read as structure",
                            'names cannot contain " ! ( ) or control characters; list the real '
                            "names with `fsoctl state`")
-    if _SCRIPT_SEXP.search(text):
-        _gate(sid, "wait_for-script", f"{kind} {text}")
 
 
 def _log_start(sess: session.Session) -> dict:

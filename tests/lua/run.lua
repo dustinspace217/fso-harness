@@ -2736,6 +2736,29 @@ test("a_run_with_no_counted_frame_reads_zero_frames_not_minus_one", function(W)
 	eq(H.run_frames(), 0, "a popup frame counts none")
 end)
 
+test("an_event_name_too_long_for_the_engine_is_unwatched_not_fatal", function(W)
+	-- issue #32 QA SA-1/SL-4: past 8192 bytes the engine's sexp buffer ends the engine.
+	W.events = { stubs.handle({ Name = string.rep("a", 8200) }) }
+	local texts = {}
+	W.sexp_fn = function(text) texts[#texts + 1] = text return false end
+	local H = boot(W, { poll_events = true })
+	W.mission_time = 11
+	frames(H, 1)
+	for _, t in ipairs(texts) do truthy(#t < 8000, "no long sexp text sent") end
+	eq(#H.read_events(0, 100, { "events_unwatched" }).events, 1, "listed as unwatched")
+end)
+
+test("a_new_run_starts_with_no_end_reason", function(W)
+	-- QA SL-5/CR-4: reset where the run is noticed, so a death on its first frame keeps its reason.
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 20
+	frames(H, 2)
+	H.termination = "mission_end"
+	W.mission_time = 0.05                              -- restart
+	H.track_run(false)
+	eq(H.termination, nil, "reset with the run")
+end)
+
 test("closing_look_compares_the_last_second_before_a_stop", function(W)
 	-- issue #32 item 11: stop's SIGTERM runs no engine code, so fsoctl asks for this first.
 	local on = {}
@@ -2744,11 +2767,33 @@ test("closing_look_compares_the_last_second_before_a_stop", function(W)
 	W.mission_time = 11
 	frames(H, 1)                                     -- the run's first pass: the baseline
 	on.E1 = true                                     -- a change after the last pass
+	W.state = "GS_STATE_GAME_PAUSED"                 -- a stop from the pause screen
 	local r = call(W, H, 5, "closing_look", {})
-	eq(r.result.looked, true, "looked")
+	eq(r.result.looked, true, "looked"); eq(r.result.saved, true, "and wrote the log")
 	local e = H.read_events(0, 100, { "event" }).events
-	eq(#e, 1, "the change is logged"); eq(e[1].final_look, true, "marked as the run's last look")
-	eq(call(W, H, 6, "closing_look", {}).result.looked, false, "once a run")
+	eq(#e, 1, "the change is logged"); eq(e[1].closing_look, true, "marked as the stop's look")
+	eq(e[1].final_look, nil, "not as the mission's end")
+	eq(#H.read_events(0, 100, { "closing_look" }).events, 1, "the look leaves its own record")
+	truthy(cache(W)["events-0000.txt"] ~= nil, "on disk (QA SL-11)")
+	-- not latched (QA CR-1/SL-2): a stop that does not follow leaves the run's final look to run
+	eq(H.poll_mark.final, false, "the run's last look is still to come")
+	on.E2 = true
+	eq(call(W, H, 6, "closing_look", {}).result.looked, true, "a second look runs")
+	eq(#H.read_events(0, 100, { "event" }).events, 2, "and logs only the new change")
+end)
+
+test("closing_look_leaves_an_unpaused_stop_to_the_engine", function(W)
+	-- QA CR-1: from gameplay the stop's quit closes the mission, and On State End's look is
+	-- the better one (after the last simulated frame).
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11
+	frames(H, 1)
+	on.E1 = true
+	local r = call(W, H, 5, "closing_look", {})
+	eq(r.result.looked, false, "not looked"); has(r.result.why, "engine's own final look")
+	eq(#H.read_events(0, 100, { "event" }).events, 0, "nothing logged ahead of it")
 end)
 
 test("a_lost_events_chunk_keeps_the_file_numbers_without_a_gap", function(W)
