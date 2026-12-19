@@ -1,5 +1,6 @@
 """Issue #68: `launch --campaign` (the launch side; the bridge side is in tests/lua/run.lua and the
 engine run in tests/test_campaign_engine.py). Nothing here starts an engine."""
+import sys
 from typing import Any
 
 import pytest
@@ -7,6 +8,10 @@ import pytest
 from fsoctl import cli, launcher, record, scope, session
 from fsoctl.errors import EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
+
+# An executable file on every system CI runs (Windows has no /bin/true): the launch checks the
+# binary before the campaign options these tests are about.
+EXE = sys.executable
 
 
 @pytest.fixture
@@ -20,7 +25,7 @@ def fs2(tmp_path, monkeypatch):
 
 
 def _req(**kw) -> LaunchRequest:
-    base: dict[str, Any] = dict(binary="/bin/true", campaign="FreeSpace2.fc2", pilot_mode="create")
+    base: dict[str, Any] = dict(binary=EXE, campaign="FreeSpace2.fc2", pilot_mode="create")
     base.update(kw)
     return LaunchRequest(**base)
 
@@ -119,7 +124,7 @@ def test_cli_campaign_reaches_the_request(monkeypatch):
     # QA TA-3: through cli.main and _cli_launch, not only the parser.
     got = {}
     monkeypatch.setattr(launcher, "launch", lambda req: got.setdefault("req", req) and {})
-    monkeypatch.setenv("FSO_BIN", "/bin/true")
+    monkeypatch.setenv("FSO_BIN", EXE)
     cli.main(["launch", "--campaign", "FreeSpace2.fc2", "--pilot", "create:P"])
     assert got["req"].campaign == "FreeSpace2.fc2"
 
@@ -127,7 +132,7 @@ def test_cli_campaign_reaches_the_request(monkeypatch):
 def test_engine_campaign_flag_is_the_harness_s_own(tmp_runtime, fs2):
     # QA XFN-6: the engine's -campaign would start one the bridge does not follow.
     with pytest.raises(HarnessError) as e:
-        launcher._validate(LaunchRequest(binary="/bin/true", extra_args=["-campaign", "x"]))
+        launcher._validate(LaunchRequest(binary=EXE, extra_args=["-campaign", "x"]))
     assert "-campaign" in e.value.message
 
 
@@ -135,12 +140,12 @@ def test_engine_campaign_flag_is_the_harness_s_own(tmp_runtime, fs2):
 def test_names_longer_than_the_engine_buffers_are_refused(tmp_runtime, fs2, kw):
     # QA CR-3/TA-4/SL-4/XFA-8/XFN-5: a strcpy_s overflow is a fatal Error() in the engine.
     with pytest.raises(HarnessError) as e:
-        launcher._validate(LaunchRequest(binary="/bin/true", pilot_mode="create", **kw))
+        launcher._validate(LaunchRequest(binary=EXE, pilot_mode="create", **kw))
     assert e.value.code == EXIT_USAGE and "longer than" in e.value.message
 
 
 def test_names_at_the_engine_limits_are_accepted(tmp_runtime, fs2):
-    launcher._validate(LaunchRequest(binary="/bin/true", mission="a" * 27 + ".fs2",
+    launcher._validate(LaunchRequest(binary=EXE, mission="a" * 27 + ".fs2",
                                      pilot_mode="create", pilot_name="p" * 27))
 
 
