@@ -36,9 +36,10 @@ Per check:
 Every verdict is inconclusive when records after the run's start were lost (a later run's start
 may be among them; QA WP67-1). A verdict that rests on a record NOT being seen (expect failed,
 forbid passed, a seen hit whose waiver or window start might be missing) is inconclusive when the
-engine ended other than by a stop or its own exit, or stopped with neither the run's end nor a
-closing look logged after the run's last record (a crash: the disk copy lags up to about a real
-second; QA CR67-5/6, WP67-6). The run's verdict is failed if any check failed, else inconclusive
+engine stopped before the run's mission_end reached its disk copy, unless it ended cleanly (a
+stop, or its own exit with code 0) after a closing look that nothing later followed (a crash:
+the disk copy lags up to about a real second; QA CR67-5/6, WP67-6, FRW67-4). The run's verdict
+is failed if any check failed, else inconclusive
 if any was, else passed; `first_unmet` names the first check with the run's verdict (QA CR67-9);
 `final` says the verdict can no longer change. A failed check is a finding, not a failure of the
 command: exit 0 (project rule).
@@ -63,13 +64,9 @@ _PAGE = observe._EVENTS_MAX
 _MAX_PAGES = 2 * (observe.EVENT_FILES * 2 * observe.EVENT_CHUNK) // _PAGE + 2
 _KEYS = {"name", "expect", "forbid", "after", "within", "unless_seen"}
 _MATCHERS = ("expect", "forbid", "after", "unless_seen")
-# Kinds always read, whatever the checks name: a run's start and end, a clean stop's look, and
-# the records that say the disk copy lost records or stopped copying (QA WP67-1).
-_RUN_KINDS = ("mission", "mission_end", "closing_look", "events_write_failed",
-              "events_on_disk_full")
-_LOSS_KINDS = ("events_write_failed", "events_on_disk_full")
-# A clean end: a requested stop, or the engine's own exit (its quit runs the mission close).
-_CLEAN_ENDS = ("stop", "exit")
+# Kinds always read, whatever the checks name: a run's start and end, and a clean stop's look.
+# (Losses are located by the reader itself, see _read_all, not by marker records: QA FRW67-3.)
+_RUN_KINDS = ("mission", "mission_end", "closing_look")
 
 # Field types: S a string, N a number, B true or false, T true only (absent when false), a tuple
 # the strings it can be, X not matchable (an object or a list).
@@ -114,14 +111,16 @@ RECORD_FIELDS = {
 
 @dataclass
 class Read:
-    """What was read of a session's log, for evaluate(): the records in log order; `losses`, the
-    record numbers up to which a page that said records were dropped had read; whether the
-    engine had stopped and how (`ended_by`, from the session record); and, for a running
+    """What was read of a session's log, for evaluate(): the records in log order; `losses`, for
+    each page that said records were dropped, the highest record number that may be missing;
+    whether the engine had stopped, whether it ended cleanly (a stop, or its own exit with code
+    0: launcher._ended_cleanly) and whether its end is recorded at all; and, for a running
     session, its heartbeat's (run epoch, mission time) taken before the read (None if unknown)."""
     records: list
     losses: list = field(default_factory=list)
     engine_stopped: bool = False
-    ended_by: str | None = None
+    clean: bool = False
+    end_recorded: bool = False
     live: tuple | None = None
 
 
@@ -287,38 +286,44 @@ def evaluate(checks: list, read: Read) -> dict:
     over what was read (see Read)."""
     records = read.records
     starts = [i for i, r in enumerate(records) if r.get("k") == "mission"]
-    clean = read.ended_by in _CLEAN_ENDS
-    extra = {"engine_stopped": read.engine_stopped, "ended_by": read.ended_by}
+    # final: nothing read can change any more, which is so once the engine's end is recorded
+    # (a live session's next records can still change a verdict; QA FRW67-5)
+    extra = {"engine_stopped": read.engine_stopped,
+             "final": read.engine_stopped and read.end_recorded}
     if not starts:
         why = "no run in the log: none began, or its start was pushed out of the live log"
-        return _overall(_all(checks, why), {**extra, "run": None, "mission_end_seen": False,
-                                             "crash_suspected": read.engine_stopped and not clean})
+        return _overall(_all(checks, why), {
+            **extra, "run": None, "mission_end_seen": False,
+            "crash_suspected": read.engine_stopped and not read.clean})
     recs = records[starts[-1]:]
     i0 = recs[0].get("i", 0)
     # records after the run's start were lost: a later run's start may be among them (WP67-1)
-    lost = any(upper > i0 for upper in read.losses) or any(
-        r.get("k") in _LOSS_KINDS for r in recs)
+    lost = any(missing > i0 for missing in read.losses)
     ended = any(r.get("k") == "mission_end" for r in recs)
     times = [r["t"] for r in recs if _timed(r)]
     last_t = max(times, default=0.0)
     looks = [r["t"] for r in recs if r.get("k") == "closing_look" and _timed(r)]
     # a closing look counts only when nothing later happened (a stop that did not go through
-    # lets the run go on; QA WP67-6)
+    # lets the run go on; QA WP67-6). On a build without the end hooks the look is taken while
+    # time still runs, so a record flushed after it reads as "later" (QA FRW67-6, accepted:
+    # cautious, and only on older builds).
     looked = bool(looks) and looks[-1] >= last_t
     if read.live is not None and read.live[0] == recs[0].get("epoch") \
             and isinstance(read.live[1], int | float):
         # the clock of this run, read before the records: closes windows on a quiet stretch
         # that the kinds read never show (QA WP67-4)
         last_t = max(last_t, read.live[1])
-    short = read.engine_stopped and (not clean or not (ended or looked))
+    # the disk copy is complete to the run's end when its mission_end reached it (the end hook
+    # writes it), or after a clean stop's closing look; otherwise a crash may have cut it
+    # (QA FRW67-4: a limit kill after mission_end is complete; a crash after a look is not)
+    short = read.engine_stopped and not ended and not (read.clean and looked)
     run = {"mission": recs[0].get("mission"), "epoch": recs[0].get("epoch"), "i": i0}
     extra = {**extra, "run": run, "mission_end_seen": ended, "crash_suspected": short}
     if lost:
         return _overall(_all(checks, "records after this run's start were lost (a later run may "
                                      "have begun)"), extra)
     results = [_one(c, recs, last_t, ended or read.engine_stopped, not short) for c in checks]
-    final = (ended or read.engine_stopped) and not short
-    return _overall(results, {**extra, "final": final})
+    return _overall(results, extra)
 
 
 def _overall(results: list, extra: dict) -> dict:
@@ -328,7 +333,7 @@ def _overall(results: list, extra: dict) -> dict:
                else "inconclusive" if "inconclusive" in verdicts else "passed")
     first = next((r["name"] for r in results if r["verdict"] == verdict), None)
     return {"verdict": verdict, "first_unmet": None if verdict == "passed" else first,
-            "final": False, "checks": results, **extra}
+            "checks": results, **extra}
 
 
 def _kinds(checks: list) -> list:
@@ -337,18 +342,24 @@ def _kinds(checks: list) -> list:
     return sorted(named | set(_RUN_KINDS))
 
 
-def _read_all(sid: str, kinds: list) -> tuple[list, list]:
-    """Return (every record of `kinds` that `events` gives for session sid, the record number
-    each page that said records were dropped had read up to). Pages through the cursor, at most
-    _MAX_PAGES pages."""
-    records, losses, since = [], [], 0
+def _read_all(sid: str, kinds: list) -> tuple[list, list, bool]:
+    """Return (every record of `kinds` that `events` gives for session sid, for each page that
+    said records were dropped the highest record number that may be missing, whether any page
+    came from the disk copy). Pages through the cursor, at most _MAX_PAGES pages.
+
+    Where the loss is (QA FRW67-2): the live log loses its oldest records, [since, first), so
+    the highest missing number is first - 1; the disk copy says it (gap_last)."""
+    records, losses, since, from_files = [], [], 0, False
     for _ in range(_MAX_PAGES):
         page = observe.events(sid, since, _PAGE, kinds)
         records += page.get("events", [])
+        from_files = from_files or bool(page.get("from_files"))
         if page.get("dropped"):
-            losses.append(page.get("next") or since + 1)
+            missing = (page.get("gap_last") if page.get("from_files")
+                       else (page.get("first") or since + 1) - 1)
+            losses.append(missing if missing is not None else observe._AFTER_ALL)
         if not page.get("events") or page.get("next") in (None, since):
-            return records, losses
+            return records, losses, from_files
         since = page["next"]
     raise HarnessError(EXIT_FAILED, f"the event log did not end within {_MAX_PAGES} pages",
                        "a bridge bug: report it")
@@ -397,9 +408,15 @@ def run(sid: str, path: str) -> dict:
                            "goals or events", "run checks on the host's or a client's session")
     stopped = not launcher.alive(sess)
     live = None if stopped else _live_clock(sess)
-    records, losses = _read_all(sid, _kinds(checks))
-    sess = session.load(sid)           # ended_by is written when the engine ends
-    read = Read(records, losses, stopped, sess.ended_by if stopped else None, live)
+    records, losses, from_files = _read_all(sid, _kinds(checks))
+    if from_files and not stopped:
+        # the engine ended during the read and events served the lagging disk copy: judge it
+        # as stopped, without the clock taken from the live engine (QA FRW67-1)
+        stopped, live = True, None
+    sess = session.load(sid)           # its end is written when the engine ends
+    end_recorded = stopped and sess.ended_by is not None
+    read = Read(records, losses, stopped, stopped and launcher._ended_cleanly(sess),
+                end_recorded, live)
     return {"id": sid, **evaluate(checks, read)}
 
 

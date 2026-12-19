@@ -27,12 +27,11 @@ RUN = [_rec("mission", 0, mission="sm1-01", epoch=0, i=1),
 
 
 def _ev(cs, records=RUN, **kw):
-    """evaluate() over `records`; kw: stopped, losses, ended_by (default "stop" when stopped),
-    live."""
+    """evaluate() over `records`; kw: stopped, losses, clean (default: as stopped), live."""
     stopped = kw.get("stopped", False)
-    ended_by = kw.get("ended_by") or ("stop" if stopped else None)
+    clean = kw.get("clean", stopped)
     return checks.evaluate(cs, checks.Read(list(records), list(kw.get("losses", ())), stopped,
-                                           ended_by, kw.get("live")))
+                                           clean, stopped, kw.get("live")))
 
 
 def _one(check, records=RUN, **kw):
@@ -105,8 +104,8 @@ def test_unless_seen_waives_only_inside_the_window():
 
 
 def test_a_crash_never_decides_on_absence():
-    # QA CR67-5/6, WP67-6: the engine gone other than by a stop or its own exit, or with neither
-    # the run's end nor a closing look after its last record
+    # QA CR67-5/6, WP67-6, FRW67-4: stopped before the run's end reached the copy, unless a
+    # clean stop followed a closing look that nothing later followed
     forbid = {"name": "no losses", "forbid": {"kind": "death", "ship": "Alpha 1"}}
     r = _ev([forbid], RUN, stopped=True)
     assert r["checks"][0]["verdict"] == "inconclusive" and r["crash_suspected"] is True
@@ -114,17 +113,18 @@ def test_a_crash_never_decides_on_absence():
     r = _ev([forbid], looked, stopped=True)
     assert r["checks"][0]["verdict"] == "passed" and r["crash_suspected"] is False
     assert r["final"] is True
-    # a look the run went on after (the stop did not go through) does not count
+    assert _one(forbid, looked, stopped=True, clean=False)["verdict"] == "inconclusive", \
+        "a crash after the look"
     went_on = [*looked, _rec("arrive", 40, ship="Gamma 1", i=6)]
-    assert _one(forbid, went_on, stopped=True)["verdict"] == "inconclusive"
-    # an engine that ended other than by stop or exit (a limit, a signal): not trusted
+    assert _one(forbid, went_on, stopped=True)["verdict"] == "inconclusive", "the run went on"
+    # mission_end reached the copy: complete to the end, whatever ended the engine after it
     ended = [*RUN, _rec("mission_end", 40, i=5)]
-    assert _one(forbid, ended, stopped=True, ended_by="runtime_limit")["verdict"] == "inconclusive"
-    assert _one(forbid, ended, stopped=True, ended_by="exit")["verdict"] == "passed"
+    assert _one(forbid, ended, stopped=True, clean=False)["verdict"] == "passed"
     seen = {"name": "y", "expect": {"kind": "death", "ship": "Beta 2"}}
-    assert _one(seen, RUN, stopped=True, ended_by="oom")["verdict"] == "passed", "seen is real"
+    assert _one(seen, RUN, stopped=True, clean=False)["verdict"] == "passed", "seen is real"
     waivable = {**seen, "unless_seen": {"kind": "hud", "text": "x"}}
-    assert _one(waivable, RUN, stopped=True, ended_by="oom")["verdict"] == "inconclusive"
+    assert _one(waivable, RUN, stopped=True, clean=False)["verdict"] == "inconclusive"
+
 
 
 def test_losses_after_the_run_s_start_make_everything_inconclusive():
@@ -132,10 +132,8 @@ def test_losses_after_the_run_s_start_make_everything_inconclusive():
     # belong to an older run
     ended = [*RUN, _rec("mission_end", 40, i=5)]
     seen = {"name": "y", "expect": {"kind": "death", "ship": "Beta 2"}}
-    assert _one(seen, ended, losses=[9])["verdict"] == "inconclusive"
-    assert _one(seen, ended, losses=[1])["verdict"] == "passed", "a loss before the start only"
-    marker = [*ended, _rec("events_on_disk_full", 41, records=100000, i=6)]
-    assert _one(seen, marker)["verdict"] == "inconclusive"
+    assert _one(seen, ended, losses=[3])["verdict"] == "inconclusive"
+    assert _one(seen, ended, losses=[1])["verdict"] == "passed", "a loss up to the start only"
 
 
 
@@ -242,18 +240,22 @@ def test_the_record_table_matches_what_the_bridge_logs():
     seen: dict[str, set] = {k: set() for k in kinds}
     for m in re.finditer(r'H\.log_event\("([a-z_]+)",\s*\{([^{}]*)\}', src):
         seen[m.group(1)] |= set(re.findall(r"([A-Za-z_]\w*)\s*=(?!=)", m.group(2)))
-    # the records built in a variable (QA WP67-3): goal/event, campaign and its extras, damage
-    def keys_after(marker, span=900):
-        at = src.index("{", src.index(marker))
-        return set(re.findall(r"\b([a-z_]+)\s*=(?!=)", src[at:at + span]))
-    seen["goal"] |= {"name", "status", "was", "first_look", "final_look", "closing_look"}
-    seen["event"] |= seen["goal"]
-    seen["campaign"] |= keys_after("local rec = { screen = screen") & set(
-        checks.RECORD_FIELDS["campaign"])
-    seen["campaign"] |= {"next", "allowed_ships", "allowed_weapons", "ships", "weapons",
-                         "pools_note"} & set(re.findall(r"rec\.(\w+)\s*=", src)
-                                         + re.findall(r"\b(allowed_\w+)\s*=", src))
-    seen["damage"] |= keys_after("w = { target = target", 300) | {"sec"}
+    # the records built in a variable (QA WP67-3, FRW67-7), each read from the bridge's own code:
+    # the literal tables assigned to `rec` and `rec.X = ...` in the region that builds them
+    def built(start, stop):
+        region = src[src.index(start):src.index(stop)]
+        keys = set(re.findall(r"\brec\.(\w+)\s*=(?!=)", region))
+        for lit in re.findall(r"\brec\s*=\s*\{([^{}]*)\}", region):
+            keys |= set(re.findall(r"([A-Za-z_]\w*)\s*=(?!=)", lit))
+        return keys
+    looks = set(re.findall(r'poll_changes,\s*"(\w+)"|poll_changes\("(\w+)"', src))
+    look_names = {n for pair in looks for n in pair if n}
+    seen["goal"] |= built("local function poll_changes", 'H.log_event("goal", rec)') | look_names
+    seen["event"] |= built('H.log_event("goal", rec)', 'H.log_event("event", rec)') | look_names
+    seen["campaign"] |= built("local function log_campaign", 'log_campaign("briefing", rec)')
+    at = src.index("{", src.index("if not w then"))
+    seen["damage"] |= set(re.findall(r"\b([a-z_]+)\s*=(?!=)", src[at:src.index("}", at)]))
+    seen["damage"] |= {"sec"}                                 # flush_damage's extra
     for k, fields in checks.RECORD_FIELDS.items():
         missing = seen[k] - set(fields)
         assert not missing, (k, missing)              # the bridge writes a field the table lacks
@@ -266,7 +268,8 @@ def _stub_pages(monkeypatch, pages, alive=False, asked=None):
         return pages[since]
     monkeypatch.setattr(checks.observe, "events", events)
     monkeypatch.setattr(checks.session, "load",
-                        lambda sid: SimpleNamespace(role=None, ended_by="stop"))
+                        lambda sid: SimpleNamespace(role=None, ended_by="stop",
+                                                    status="stopped"))
     monkeypatch.setattr(checks.launcher, "alive", lambda sess: alive)
 
 
@@ -286,19 +289,24 @@ def test_run_pages_through_the_log_for_the_kinds_it_needs(tmp_runtime, tmp_path,
     r = checks.run("s123", path)
     assert [a[0] for a in asked] == [0, 2, 4] and r["id"] == "s123" and r["verdict"] == "passed"
     assert all(a[1] == observe._EVENTS_MAX for a in asked)
-    assert asked[0][2] == ("closing_look", "events_on_disk_full", "events_write_failed", "goal",
-                           "mission", "mission_end")
+    assert asked[0][2] == ("closing_look", "goal", "mission", "mission_end")
 
 
 def test_run_carries_dropped_from_any_page_and_asks_alive_first(tmp_runtime, tmp_path,
                                                                monkeypatch):
     path = _file(tmp_path, [{"name": "no losses", "forbid": {"kind": "death", "ship": "Alpha 1"}}])
     ended = [*RUN, _rec("mission_end", 40)]
-    pages = {0: {"events": ended[:2], "next": 2, "dropped": True},
-             2: {"events": ended[2:], "next": 5, "dropped": False},
+    # live: page 2 lost records [2, first) = [2, 4), after the run's start (record 1)
+    pages = {0: {"events": ended[:2], "next": 2, "dropped": False},
+             2: {"events": ended[3:], "next": 5, "dropped": True, "first": 4},
              5: {"events": [], "next": 5, "dropped": False}}
     _stub_pages(monkeypatch, pages)
-    assert checks.run("s1", path)["verdict"] == "inconclusive", "page 0's drop counts"
+    assert checks.run("s1", path)["verdict"] == "inconclusive", "a later page's drop counts"
+    # the disk copy names its highest missing number: before the start, nothing lost in the run
+    pages = {0: {"events": ended, "next": 6, "dropped": True, "from_files": True, "gap_last": 0},
+             6: {"events": [], "next": 6, "dropped": False, "from_files": True}}
+    _stub_pages(monkeypatch, pages)
+    assert checks.run("s1", path)["verdict"] == "passed", "a gap before the start (FRW67-2)"
     order = []
     monkeypatch.setattr(checks.launcher, "alive", lambda s: order.append("alive") or True)
     monkeypatch.setattr(checks, "_live_clock", lambda sess: order.append("clock") or None)
@@ -381,7 +389,9 @@ def test_the_reply_names_the_run_it_judged_and_says_when_it_is_final():
     assert r["run"] == {"mission": "sm1-01", "epoch": 0, "i": 1} and r["final"] is False
     r = _ev([{"name": "a", "expect": {"kind": "arrive", "ship": "Alpha 1"}}],
             [*RUN, _rec("mission_end", 40, i=5)])
-    assert r["final"] is True
+    assert r["final"] is False, "live: later records can still change it (FRW67-5)"
+    r = _ev([{"name": "a", "expect": {"kind": "goal", "name": "Nothing"}}], [], stopped=True)
+    assert r["final"] is True, "stopped with its end recorded: nothing will change"
 
 
 def test_a_standalone_is_refused(tmp_runtime, tmp_path, monkeypatch):
@@ -392,3 +402,16 @@ def test_a_standalone_is_refused(tmp_runtime, tmp_path, monkeypatch):
     with pytest.raises(HarnessError) as e:
         checks.run("s1", path)
     assert "standalone" in e.value.message
+
+
+def test_an_engine_that_ends_during_the_read_is_judged_as_stopped(tmp_runtime, tmp_path,
+                                                                monkeypatch):
+    # QA FRW67-1: events served the lagging disk copy, so the live clock must not close windows
+    path = _file(tmp_path, [{"name": "no losses", "forbid": {"kind": "death", "ship": "Alpha 1"},
+                             "within": 30}])
+    pages = {0: {"events": RUN[:2], "next": 3, "dropped": False, "from_files": True},
+             3: {"events": [], "next": 3, "from_files": True}}
+    _stub_pages(monkeypatch, pages, alive=True)
+    monkeypatch.setattr(checks, "_live_clock", lambda sess: (0, 200.0))
+    r = checks.run("s1", path)
+    assert r["engine_stopped"] is True and r["checks"][0]["verdict"] == "inconclusive", r

@@ -216,7 +216,8 @@ A check file is a JSON list of checks:
   judge the host's or a client's session.
 - Each check is `passed`, `failed` or `inconclusive`: `after` never happened, `unless_seen`
   happened, the window is still open, records after the run's start were lost, or the engine
-  ended other than by `stop` or its own exit (a disk copy up to a second short). The reply's
+  stopped before the run's end was logged other than through a clean `stop` (a crash: the disk
+  copy can be up to a second short). The reply's
   `verdict` is `failed` if any check failed, else `inconclusive` if any was; `first_unmet`
   names the first check with that verdict; `run` names the run judged; `final` says the verdict
   can no longer change. A failed check is a finding: the command still exits 0.
