@@ -7,7 +7,7 @@ sys.platform itself:
     platform.scope.start(...)        # systemd scope on Linux, Job Object on Windows
     platform.locks.lock_exclusive(f)
     platform.procs.pid_alive(pid)    # /proc on Linux, a process handle on Windows
-    platform.needs_linux("the keys verb", "Plan C")
+    platform.needs_linux("an editor session", "Plan C")
 
 Where a caller's own logic differs by OS (which command line, which words in a hint, whether
 to retry), it asks a capability flag below when the difference is a property of the OS

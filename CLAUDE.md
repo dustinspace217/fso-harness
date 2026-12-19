@@ -208,9 +208,9 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   - The MCP server shares its console with `fsoctl` when it has one (Ctrl-Break is the only
     stop request, and it travels through a shared console) and starts it with no window when
     it has none.
-  - No sandbox, no private network, no matches, no sound, no editors, no input verbs on
-    Windows yet: each refuses by name (`platform.needs_linux`). Never make one "work" by
-    weakening the refusal.
+  - No sandbox, no private network, no matches, no sound, no editors on Windows yet, and no
+    input verbs by design (issue #61): each refuses by name (`platform.needs_linux`). Never
+    make one "work" by weakening the refusal.
 - **Optional engine hooks only by name from the binary** (2026-12-05): `engine.addHook` with a
   name the build lacks raises LuaError, which ends a `-noninteractive` session. fsoctl/features.py
   finds each hook name (and each flag) as a NUL-delimited string in the engine binary, caches it
