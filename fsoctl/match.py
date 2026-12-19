@@ -89,11 +89,11 @@ def load(mid: str) -> Match:
         raise HarnessError(EXIT_NOT_FOUND, f"no match {mid}", "use `fsoctl match list`")
     # Strict on purpose (issue #31): a record with a field this copy does not know is refused
     # (_from_record). Dropping unknown fields instead would let an older copy sharing the runtime
-    # folder erase a newer copy's field on its next write. Strictness alone does not keep two
-    # copies in step (a newer copy's write gives an older copy's record the newer fields, which
-    # then locks the older copy out, QA FR-8): what does is tests/test_record_fields.py, which
-    # pins both field lists so adding one is a decision; a new value goes into an existing table
-    # (as the fix for #17 did for sessions), never a new field.
+    # folder erase a newer copy's field on its next write. Neither this nor the field pin keeps
+    # two copies in step: an added field still locks every older copy sharing the folder out of
+    # list, launch and cleanup (QA FR-8, FR2-7). tests/test_record_fields.py pins both field
+    # lists so that adding one is a decision; a new value goes into an existing table (as the
+    # fix for #17 did for sessions), never a new field.
     return _from_record(json.loads(f.read_text(encoding="utf-8")), f"match {mid}")
 
 

@@ -476,9 +476,6 @@ function H.frame(in_dialog)
 	-- Fallback clock for H.now_real when time.getCurrentTime is missing: summed frame times.
 	local okr, dt = pcall(ba.getRealFrametime)
 	if okr and type(dt) == "number" then H.real_sec = H.real_sec + dt end
-	-- Frame 1 also before the work: an engine aborted by that work (past pcall) has then still
-	-- said the bridge started, which wait_ready reports (issue #31 QA FR-7)
-	if H.frames == 1 then pcall(heartbeat) end
 	local ok, err = pcall(frame_body, in_dialog)
 	if not ok then H.note_error(err) end
 	ok, err = pcall(maybe_heartbeat)
@@ -1159,12 +1156,7 @@ end
 -- Never below 0: a run noticed off a counted frame starts at the next count (H.track_run), so
 -- until that frame, and for good on a standalone, which counts no gameplay frames, the raw
 -- difference is -1; "no frame of this run counted yet" is 0 (issue #31 QA CR-1/XFA-1/SL-2).
--- Below -1 is a broken invariant, not that case: noted, then clamped (QA FR-9).
-function H.run_frames()
-	local n = H.gameplay_frames - H.run_start_frames
-	if n < -1 then H.note_error("run_frames " .. n .. ": run start ahead of the count") end
-	return math.max(0, n)
-end
+function H.run_frames() return math.max(0, H.gameplay_frames - H.run_start_frames) end
 -- `on_frame`: called from a gameplay frame. R.ended (set at On Mission About To End, or by a
 -- frame outside a mission) counts on its own only there: a restart made before the old run's clock passed the new run's first reading would
 -- otherwise go unnoticed (QA SL-10), and the first gameplay frame after the end is always the new

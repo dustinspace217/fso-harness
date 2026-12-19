@@ -281,3 +281,22 @@ def test_bad_wait_kind_is_clipped_in_the_message():
     with pytest.raises(HarnessError) as e:
         game.check_wait_kind("k" * 500)
     assert "k" * 200 + "\u2026" in e.value.message and "k" * 201 not in e.value.message
+
+
+@pytest.mark.parametrize("late,said", [
+    ({"ok": True, "result": {"stopped_because": "time"}}, "had ended before the cancel (time)"),
+    ({"ok": False, "error": "Lua: nil ship"}, "had ended before the cancel: Lua: nil ship"),
+    ({"ok": True, "result": ["not", "a", "table"]}, None),         # QA FR2-4(a): no traceback
+])
+def test_a_cancel_that_found_no_flight_says_how_it_ended(live, monkeypatch, late, said):
+    # issue #31 QA FR-5/FR2-4/FR2-6: the flight's own late reply, read after the cancel.
+    monkeypatch.setattr(game, "call", lambda sid, cmd, args=None, timeout=None:
+                        {"cancelled": False, "reason": "no matching flight"})
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: late)
+    err = game._cancel_after_timeout(live.id, HarnessError(EXIT_TIMEOUT, "no reply", "h",
+                                                           details={"seq": 3}))
+    assert "pilot_cancel: no matching flight" in err.message
+    if said:
+        assert said in err.message
+    else:
+        assert "ended before" not in err.message

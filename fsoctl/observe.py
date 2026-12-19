@@ -257,7 +257,7 @@ def _until(sid: str, kind: str, value: Any) -> dict:
 _CANCEL_REAP_SEC = 15.0
 
 
-def _late_advance_note(late: dict | None) -> str:
+def _late_advance_note(late: dict | None, cancelled: bool = True) -> str:
     """Words for what a cancelled advance did after all, from its late reply (None: it did not
     come in time). Issue #31 QA XFA-4: the cancel can arrive after the advance stopped for its
     own reason, which its reply keeps."""
@@ -265,7 +265,9 @@ def _late_advance_note(late: dict | None) -> str:
         return (f"cancelled; its reply did not come within {_CANCEL_REAP_SEC:.0f} s, so whether "
                 "the game is paused is unknown: check `fsoctl state`")
     if not late.get("ok") or not isinstance(late.get("result"), dict):
-        return f"cancelled; its late reply: {late.get('error', 'unreadable')}"
+        # "cancelled" only when the cancel found it running (QA FR2-3)
+        lead = "cancelled; its late reply" if cancelled else "it ended before the cancel"
+        return f"{lead}: {late.get('error', 'unreadable')}"
     r = late["result"]
     # "after the timeout:" because the message begins with the timeout's "outcome unknown",
     # which this reply has since answered (QA FR-6)
@@ -275,11 +277,12 @@ def _late_advance_note(late: dict | None) -> str:
 
 def _take_late(ch: channel.Channel, seq: int, within: float) -> dict | None:
     """Channel.take_late_reply, with an unusable channel turned into a reply-shaped error, so the
-    note says the channel was the problem and not that the cancel failed (issue #31 QA FR-3)."""
+    note says the channel was the problem and not that the cancel failed (issue #31 QA FR-3).
+    The error's kind rides along ("kind"), for the caller's details (QA FR2-5)."""
     try:
         return ch.take_late_reply(seq, within=within)
     except HarnessError as e:
-        return {"ok": False, "error": e.message}
+        return {"ok": False, "error": e.message, "kind": e.details.get("kind")}
 
 
 def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
@@ -290,19 +293,24 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
     try:
         res = game.call(sess.id, "advance_cancel", {"seq": seq}, timeout=5)
         if res.get("cancelled"):
-            note = _late_advance_note(_take_late(ch, seq, _CANCEL_REAP_SEC))
+            late = _take_late(ch, seq, _CANCEL_REAP_SEC)
+            note = _late_advance_note(late)
         else:
             # No advance left to cancel: it ended between the last reply check and the bridge
             # reading the cancel (commands are read before timers run), so its reply is on disk
             # already and says how it ended (issue #31 QA FR-1).
             late = _take_late(ch, seq, 2.0)
             note = (f"advance_cancel: {res.get('reason', 'nothing to cancel')}"
-                    if late is None else _late_advance_note(late))
+                    if late is None else _late_advance_note(late, cancelled=False))
     except HarnessError as c:
+        late = None
         note = f"advance_cancel failed too ({c.message}); the advance may still be running"
+    details = dict(err.details)
+    if isinstance(late, dict) and late.get("kind"):
+        details["late_reply"] = {"error": late.get("error"), "kind": late["kind"]}
     return HarnessError(EXIT_TIMEOUT, f"{err.message}; {note}",
                         "time compression or a slow machine can make mission seconds long in "
-                        "wall time; pass a larger timeout", details=err.details)
+                        "wall time; pass a larger timeout", details=details)
 
 
 def advance(sid: str, req: Advance) -> dict:
