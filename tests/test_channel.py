@@ -1,6 +1,7 @@
 import json
 import multiprocessing
 import os
+import re
 import time
 
 import pytest
@@ -85,7 +86,10 @@ def test_timeout_quotes_heartbeat_age_and_says_stale(tmp_runtime):
     with pytest.raises(HarnessError) as e:
         ch.send("ping", timeout=0.3, alive=lambda: True)
     assert e.value.code == EXIT_TIMEOUT and "GS_STATE_BRIEFING" in e.value.message
-    assert "stale" in e.value.message and "30" in e.value.message
+    # the age as read at the timeout: 30 s plus the wait, and more on a slow runner (CI's Windows
+    # machine read 31), so a range like test_heartbeat_reports_its_age's, not the literal 30
+    age = re.search(r"heartbeat (\d+)s old", e.value.message)
+    assert "stale" in e.value.message and age and 30 <= int(age.group(1)) <= 40, e.value.message
 
 
 def test_timeout_on_fresh_heartbeat_is_not_called_stale(tmp_runtime):
