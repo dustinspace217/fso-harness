@@ -87,6 +87,10 @@ def load(mid: str) -> Match:
     f = paths.match_dir(mid) / "match.json"
     if not f.exists():
         raise HarnessError(EXIT_NOT_FOUND, f"no match {mid}", "use `fsoctl match list`")
+    # Strict on purpose (issue #31): a record with a field this copy does not know fails here.
+    # Dropping unknown fields instead would let an older copy sharing the runtime folder erase a
+    # newer copy's field on its next write. So a new value goes into an existing table (as the
+    # fix for #17 did for sessions), never a new field; session.load is strict for the same reason.
     return Match(**json.loads(f.read_text(encoding="utf-8")))
 
 

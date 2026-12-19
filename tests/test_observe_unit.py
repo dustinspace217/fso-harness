@@ -680,3 +680,15 @@ def test_a_cap_marker_just_past_the_page_does_not_mark_it(tmp_runtime, monkeypat
                   + json.dumps({"i": 4, "k": "events_on_disk_full"}) + "\n")
     assert observe.events(s.id, 0, 3)["dropped"] is False
     assert observe.events(s.id, 0, 4)["dropped"] is True
+
+
+def test_a_cancelled_advance_s_late_reply_is_waited_for_long_enough(obs, monkeypatch):
+    # issue #31 item 2: below 30 fps the cancelled advance replies after more than 2 s.
+    s, _, answers, _ = obs
+    windows = []
+    monkeypatch.setattr(channel.Channel, "reap_reply",
+                        lambda self, seq, within=2.0: windows.append(within) or True)
+    answers += [_timeout(), {"cancelled": True}]
+    with pytest.raises(HarnessError):
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert windows == [observe._CANCEL_REAP_SEC] and observe._CANCEL_REAP_SEC >= 10

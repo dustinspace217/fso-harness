@@ -249,6 +249,9 @@ def _until(sid: str, kind: str, value: Any) -> dict:
     return {"kind": kind, "value": value}
 
 
+_CANCEL_REAP_SEC = 15.0    # about 30 frames at 2 fps: a cancel's pause and reply take a few
+
+
 def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
     """Cancel a timed-out advance in the bridge, reap its late reply; return the error to raise."""
     seq = err.details["seq"]
@@ -261,7 +264,10 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
                 else f"advance_cancel: {res.get('reason', 'nothing to cancel')}")
     except HarnessError as c:
         note = f"advance_cancel failed too ({c.message}); the advance may still be running"
-    channel.Channel(sess).reap_reply(seq, within=2.0)
+    # The cancelled advance replies on a later frame, after it has paused the game (a few frames).
+    # 2 s covered that above 30 fps only; below it the late reply stayed in the channel (issue #31
+    # item 2). The wait ends as soon as the reply is there, so the usual case is unchanged.
+    channel.Channel(sess).reap_reply(seq, within=_CANCEL_REAP_SEC)
     return HarnessError(EXIT_TIMEOUT, f"{err.message}; {note}",
                         "time compression or a slow machine can make mission seconds long in "
                         "wall time; pass a larger timeout", details=err.details)

@@ -1169,7 +1169,10 @@ function H.track_run(on_frame)
 		or H.hooks_status["On Mission About To End"] ~= "installed")
 	if renamed or t < R.t - 0.001 or (R.ended and on_frame) then
 		if R.mission ~= nil then H.run_epoch = H.run_epoch + 1 end
-		H.run_start_frames = H.gameplay_frames   -- frames are counted per run for holds (WP-6)
+		-- frames are counted per run for holds (WP-6). A hook runs inside the simulation, before
+		-- that frame's On Frame counts it, so a run a hook notices starts at the NEXT count: the
+		-- run's first frame then reads 0 whichever side noticed it (issue #31 item 3).
+		H.run_start_frames = on_frame and H.gameplay_frames or H.gameplay_frames + 1
 		-- whoever notices the new run first (a hook on its first simulated frame, or the frame)
 		-- uses up the mark, so the other cannot count the same run again (QA FR2-1)
 		R.ended, R.mission = false, m

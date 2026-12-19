@@ -2680,6 +2680,9 @@ test("a_hook_before_the_new_runs_first_frame_does_not_count_the_run_twice", func
 	frames(H, 1)
 	eq(H.run_epoch, 1, "one new run, not two (FR2-1)")
 	eq(#H.read_events(0, 100, { "mission" }).events, 2, "and a mission record for it")
+	-- issue #31 item 3: the run's first frame reads 0 when a hook noticed the run first, as it
+	-- does when the frame notices it (frame_holds_count_frames_within_the_current_run)
+	eq(H.run_frames(), 0, "first frame of a hook-noticed run")
 end)
 
 test("a_lost_events_chunk_keeps_the_file_numbers_without_a_gap", function(W)
