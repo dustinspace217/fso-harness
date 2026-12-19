@@ -1610,6 +1610,11 @@ def launch(req: LaunchRequest) -> dict:
     try:
         hb = _wait_ready(req, sess.id)
         sess = session.load(sess.id)
+        # Issue #62: the engine's first mouse move, at once after the bridge's first frame, so it
+        # lands on a startup screen and never in flight (the checks below can take seconds; QA
+        # CR-2). xinput imports launcher, hence the import here and not at the top.
+        from . import xinput  # noqa: PLC0415
+        primed = xinput.prime_pointer(sess)
         if req.role == "standalone":
             found = {"renderer": "none", "libraries": []}      # no window, nothing mapped
         else:
@@ -1628,6 +1633,8 @@ def launch(req: LaunchRequest) -> dict:
         if dropped:
             warnings.append(dropped)
         _check_game_port(sess, warnings)
+        if primed:
+            warnings.append(primed)
         panel = web_panel(sess)
         if panel and not web_panel_up(sess, _WEB_PANEL_WAIT):
             # Not a failed launch: the game server is up; only its panel is not (QA SA-2/SL-2).

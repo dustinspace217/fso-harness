@@ -16,6 +16,9 @@ no_host_ports (autouse): launcher.port_free answers "free" without binding anyth
 not wait for a game port no engine can own), so the unit
 tier never opens a socket on the host and parallel workers cannot race for one; tests of the
 test bind itself mark themselves "host_ports". Real-engine tiers keep the real test bind.
+no_pointer_prime (autouse): launch's first mouse move (xinput.prime_pointer, issue #62) is a no-op
+in the unit tier, where no display or engine window exists; tests/test_prime_pointer.py tests
+it directly. Real-engine tiers keep it.
 hermetic_display (autouse): the display choice's host probes answer "no weston, no GPU, no
 nvidia-smi, no glxinfo" without looking at the machine (QA TA-3: launch tests ran the real
 which/glob/nvidia-smi, runner tests ran the real glxinfo against fake displays, so results and
@@ -38,7 +41,7 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import display, launcher, platform, scope, sound
+from fsoctl import display, launcher, platform, scope, sound, xinput
 from fsoctl.errors import EXIT_LAUNCH
 
 # Test file -> what it tests that only Linux has (so far). Not collected on other systems:
@@ -220,6 +223,16 @@ def no_host_ports(monkeypatch, request):
     monkeypatch.setattr(launcher, "port_free", lambda proto, port: True)
     # Launch tests run no engine, so nothing can own the game port: do not wait for it.
     monkeypatch.setattr(launcher, "_GAME_PORT_WAIT", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def no_pointer_prime(monkeypatch, request):
+    """See the module docstring: the first mouse move is a stub unless this is a real tier or the
+    test asks for the real one (marker "pointer_prime")."""
+    if any(request.node.get_closest_marker(m)
+           for m in ("engine", "qtfred", "vulkan", "sound", "pointer_prime")):
+        return
+    monkeypatch.setattr(xinput, "prime_pointer", lambda sess: None)
 
 
 @pytest.fixture(autouse=True)
