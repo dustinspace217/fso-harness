@@ -528,8 +528,15 @@ H.handlers.basic_state = function()
 end
 
 H.handlers.quit = function()
+	-- From the pause screen the quit closes no mission, so the run gets the look a stop would
+	-- give it first (issue #32 QA FR-7); errors in it are the look's, never the quit's.
+	local ok, look = pcall(H.handlers.closing_look)
+	if not ok then
+		H.note_error(look)
+		look = { looked = false, failed = H.decode_error(look) }
+	end
 	ba.postGameEvent(ba.GameEvents["GS_EVENT_QUIT_GAME"])
-	return {}
+	return { closing_look = look }
 end
 
 H.handlers.answer_popup = function(args)
@@ -599,11 +606,23 @@ end
 -- how QA finding SA-1 ran script-eval-num through a wait_for event name on a session without
 -- --allow-eval (confirmed on the engine). ( and ) are refused as well so a name can never open or
 -- close an expression, and control characters because a name never needs them.
+-- Names of 32 bytes or more are refused too: the engine cuts a quoted string token to 31 bytes
+-- (TOKEN_LENGTH 32, globals.h; get_sexp in sexp.cpp, with only a warning), so a longer event
+-- name would be compared cut short and read "pending" for good, or read another event whose
+-- name is that prefix (issue #32 QA FR-1). Ship and wing names are under 32 already
+-- (NAME_LENGTH). It also keeps every text the name reads build far below the engine's 8192-byte
+-- buffer, past which the engine ends (QA SA-1/SL-4); event names have no length limit in a
+-- mission, so such an event is listed as unwatched.
+H.NAME_MAX_BYTES = 32
 local function quoted(name)
 	name = tostring(name)
 	if name == "" or string.find(name, '[!"()%c]') then
 		H.raise("name cannot be used in a sexp: " .. string.format("%q", name),
 		        'names containing ! " ( ) or control characters are refused')
+	end
+	if #name >= H.NAME_MAX_BYTES then
+		H.raise("name cannot be used in a sexp: " .. #name .. " bytes long",
+		        "names of " .. H.NAME_MAX_BYTES .. " bytes or more are refused")
 	end
 	return "!" .. name .. "!"
 end
@@ -623,10 +642,12 @@ function H.audit(kind, text)
 	pcall(ba.println, "FSOH-AUDIT " .. kind .. " " .. line)
 end
 
--- The one place the bridge evaluates sexp text. Every expression it builds from caller input
--- (check, event_status, the sexp command) comes through here, so the eval opt-in is checked on the
--- final text, after any name has been spliced in, not on the pieces. mode: "eval" (boolean),
--- "number" or "run" (inside a when).
+-- Where the bridge evaluates sexp text a caller wrote (the sexp command and the goal/expression
+-- checks): the eval opt-in is checked on the final text, not on the pieces. The bridge's own
+-- name reads (H.event_status; destroyed and departed in check_in_mission) go straight to
+-- mn.evaluateSEXP: a fixed operator and a name quoted() let through (no ! " ( ), under 32
+-- bytes) run no Lua, so they need neither the gate nor this length check (issue #32 item 6,
+-- QA SA-2/CR-5). mode: "eval" (boolean), "number" or "run" (inside a when).
 function H.eval_sexp(expr, mode)
 	if type(expr) ~= "string" then H.raise("a sexp must be text", 'e.g. "( true )"') end
 	if #expr >= H.SEXP_MAX then
@@ -671,10 +692,15 @@ function H.require_ship(name)
 	return name
 end
 
+-- An event's status, asked with the bridge's own fixed operators. Not through H.eval_sexp: these
+-- texts run no Lua whatever the name says (the operator is fixed, and quoted() refuses the
+-- characters that could close the name's string), so the eval gate and its audit line have
+-- nothing to guard. Through the gate, an event whose name holds the letters "eval" was never
+-- looked at without allow_eval, and with it wrote two audit lines a look (issue #32 item 6).
 function H.event_status(name)
 	local q = quoted(H.require_event(name))
-	if H.eval_sexp("( is-event-true-delay " .. q .. " 0 )") then return "true" end
-	if H.eval_sexp("( is-event-false-delay " .. q .. " 0 )") then return "false" end
+	if mn.evaluateSEXP("( is-event-true-delay " .. q .. " 0 )") then return "true" end
+	if mn.evaluateSEXP("( is-event-false-delay " .. q .. " 0 )") then return "false" end
 	return "pending"
 end
 
@@ -1045,10 +1071,11 @@ local function check_in_mission(kind, v)
 		return st == (kind == "event_true" and "true" or "false"), st
 	end
 	if kind == "destroyed" then
-		return H.eval_sexp("( is-destroyed-delay 0 " .. quoted(H.require_ship(v)) .. " )"), v
+		-- fixed operator and a quoted name, as H.event_status: no gate (issue #32 QA CR-5)
+		return mn.evaluateSEXP("( is-destroyed-delay 0 " .. quoted(H.require_ship(v)) .. " )"), v
 	end
 	if kind == "departed" then
-		return H.eval_sexp("( has-departed-delay 0 " .. quoted(H.require_ship(v)) .. " )"), v
+		return mn.evaluateSEXP("( has-departed-delay 0 " .. quoted(H.require_ship(v)) .. " )"), v
 	end
 	if kind == "goal" then
 		local name, want = string.match(tostring(v), "^(.-)=(%a+)$")
@@ -1217,6 +1244,18 @@ function H.track_run(on_frame)
 		-- uses up the mark, so the other cannot count the same run again (QA FR2-1)
 		R.ended, R.mission = false, m
 		H.contact_cur, H.contact_prev, H.contact_frame = {}, {}, nil
+		-- The old run's open damage window and its end reason belong to it, not to this run:
+		-- flushed before this run's marker, and the reason reset here, where the run begins, not
+		-- at its first pass (a death on the first simulated frame sets it before any pass, and a
+		-- standalone has no passes) (issue #32 QA SL-5/SL-10/CR-4).
+		if H.flush_damage then H.flush_damage() end
+		H.termination = nil
+		-- The run's "mission" record is written here, where the run is noticed: a hook on its
+		-- first simulated frame (a death, damage) runs before the once-a-second pass, and its
+		-- record landed before the run's own marker, filed under the old run by a reader that
+		-- splits the log at "mission" records (issue #32 item 9).
+		H.log_event("mission", { mission = m, epoch = H.run_epoch,
+		                         seed = H.switches.seed or json.null })
 	end
 	R.t = t
 	if on_frame then R.ended = false end
@@ -2144,8 +2183,7 @@ H.poll_mark = { epoch = nil, goals = {}, events = {}, event_at = 0, baselined = 
                 final = false }
 
 -- The name and status of event i, read under one pcall. It raises for a name that cannot go
--- into a sexp: empty, holding " ! ( ) or a control character, or holding "eval" in a session
--- without allow_eval (H.runs_script reads the whole text). That event is passed over.
+-- into a sexp: empty, or holding " ! ( ) or a control character. That event is passed over.
 -- looking_at keeps the name for the report when the status read is what raised.
 local looking_at
 local function event_look(i)
@@ -2154,16 +2192,14 @@ local function event_look(i)
 	return looking_at, H.event_status(looking_at)
 end
 
--- `final`: the run's last look (H.final_look), which compares every event like the first and
--- marks its records final_look.
-local function poll_changes(final)
+-- `look`: nil for a pass, or the name of a whole look ("final_look": the run's last look,
+-- H.final_look; "closing_look": the look before a stop, handlers.closing_look), which compares
+-- every event like the first and marks its records with that name.
+local function poll_changes(look)
 	local P = H.poll_mark
 	if P.epoch ~= H.run_epoch then
 		P.epoch, P.goals, P.events, P.event_at, P.baselined = H.run_epoch, {}, {}, 0, false
 		P.final = false
-		H.log_event("mission", { mission = H.run_name(), epoch = H.run_epoch,
-		                         seed = H.switches.seed or json.null })
-		H.termination = nil
 	end
 	-- by index: two goals may share a name, and keyed by name they would flap every second.
 	-- A first look compares against "incomplete", the status every goal has when a mission is
@@ -2179,8 +2215,9 @@ local function poll_changes(final)
 		local seen = P.goals[i]
 		local was = seen or "incomplete"
 		if was ~= st and (seen ~= nil or st == "complete" or st == "failed") then
-			H.log_event("goal", { name = g.Name, status = st, was = was,
-			                      first_look = seen == nil or nil, final_look = final or nil })
+			local rec = { name = g.Name, status = st, was = was, first_look = seen == nil or nil }
+			if look then rec[look] = true end
+			H.log_event("goal", rec)
 		end
 		P.goals[i] = st
 	end
@@ -2212,7 +2249,7 @@ local function poll_changes(final)
 	-- and 0.8 s for 5,000 (1.6 s in a debug build).
 	local total = #mn.Events
 	local first = not P.baselined
-	local span = (first or final) and total or math.min(total, H.EVENT_POLL_MAX)
+	local span = (first or look) and total or math.min(total, H.EVENT_POLL_MAX)
 	local i, unread, who, why = P.event_at, 0, nil, nil
 	for _ = 1, span do
 		i = i % total + 1
@@ -2223,9 +2260,9 @@ local function poll_changes(final)
 			local was = seen or "pending"
 			if was ~= st then
 				-- first_look: true only on a record made by an event's first look in a run
-				H.log_event("event", { name = name, status = st, was = was,
-				                       first_look = seen == nil or nil,
-				                       final_look = final or nil })
+				local rec = { name = name, status = st, was = was, first_look = seen == nil or nil }
+				if look then rec[look] = true end
+				H.log_event("event", rec)
 			end
 			P.events[key] = st
 		elseif first then
@@ -2275,7 +2312,7 @@ function H.final_look()
 	if P.final or P.epoch ~= H.run_epoch then return end
 	if not H.run_mark.ended or mn.isInMission() then return end
 	P.final = true
-	local ok, err = pcall(poll_changes, true)
+	local ok, err = pcall(poll_changes, "final_look")
 	if not ok then H.note_error(err) end
 	H.flush_evfile()     -- now: another screen loads next, and a crash there must not lose these
 end
@@ -2424,6 +2461,41 @@ function H.observe_frame()
 	end
 	local ok, err = pcall(trace_frame)
 	if not ok then H.note_error(err) end
+end
+
+-- A look before `fsoctl stop` ends the engine (issue #32 item 11). stop's SIGTERM becomes SDL's
+-- quit event, and from gameplay that closes the mission, so H.final_look runs there (On State
+-- End) and is the better look: it comes after the last simulated frame. From the pause screen
+-- (or a screen over the paused mission) the quit closes nothing, and the changes since the last
+-- once-a-second pass were never compared: an advance pauses, then stop, and its last second was
+-- lost. So the look runs except where the engine's own will (gameplay, both hooks installed;
+-- the death screens get both, harmlessly, since the final look compares against this one; read
+-- from the source, not run). The state is read on the look's frame and the quit acts a moment
+-- later: a pause posted in between (an advance's own pause racing the stop) leaves that stop
+-- without either look. The look compares every goal and event, marks its records closing_look (the mission did not end, so
+-- not final_look) and writes the event log to disk. It does not end the run's looks (P.final):
+-- a stop that does not follow (its command timed out, the stop was interrupted) leaves the run
+-- watched as before, and a later final look compares against what this one saw, so nothing is
+-- logged twice (QA CR-1/CR-6).
+H.handlers.closing_look = function()
+	local P = H.poll_mark
+	if not mn.isInMission() or P.final or P.epoch ~= H.run_epoch then
+		return { looked = false, why = "no mission the bridge is watching" }
+	end
+	if H.state_name() == "GS_STATE_GAME_PLAY" and not H.in_dialog
+		and H.hooks_status["On State End"] == "installed"
+		and H.hooks_status["On Mission About To End"] == "installed" then
+		return { looked = false, why = "the engine's own final look runs on this stop" }
+	end
+	H.log_event("closing_look", { mission_time = mn.getMissionTime(), state = H.state_name() })
+	H.flush_damage()
+	local ok, err = pcall(poll_changes, "closing_look")
+	if not ok then H.note_error(err) end
+	H.flush_evfile()
+	-- saved: whether the log reached the disk (a busy file on Windows can refuse it, QA XFA-8;
+	-- a full on-disk copy holds none of these records either, QA FR-5)
+	return { looked = ok, saved = not H.evfile.dirty and not H.evfile.full,
+	         full = H.evfile.full or nil, failed = (not ok) and H.decode_error(err) or nil }
 end
 
 H.handlers.trace_status = function()
