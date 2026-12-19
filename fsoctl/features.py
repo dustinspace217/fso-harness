@@ -31,7 +31,7 @@ HOOKS = ("On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship D
          "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
          "On Mission About To End", "On Load Complete", "On State End")
 _CACHE = "engine-features.json"
-_FORMAT = "2"
+_FORMAT = "3"
 _CACHE_MAX_ENTRIES = 64        # builds remembered; the oldest entries go first
 
 
@@ -59,12 +59,16 @@ def scan_bytes(data) -> dict:
 
 
 def _scan_file(binary: Path) -> dict:
-    """Scan one binary file (memory-mapped: a debug build can be hundreds of MB)."""
+    """Scan one binary file (memory-mapped: a debug build can be hundreds of MB). The result also
+    carries "sha12", the first 12 hex digits of the file's sha256: docs keys a build's API
+    reference by it, and a launch records it so a session's reference is found by the engine it
+    started, not the file on disk later (issue #51 QA CR-1). Taken here because the scan reads
+    the whole file anyway, and the answer is cached per build."""
     with open(binary, "rb") as f:
         if os.fstat(f.fileno()).st_size == 0:
-            return scan_bytes(b"")
+            return {**scan_bytes(b""), "sha12": hashlib.sha256(b"").hexdigest()[:12]}
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-            return scan_bytes(m)
+            return {**scan_bytes(m), "sha12": hashlib.sha256(m).hexdigest()[:12]}
 
 
 def _load_cache(path: Path) -> dict:

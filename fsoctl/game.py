@@ -138,21 +138,28 @@ def lua(sid: str, code: str) -> dict:
     # damaged cache), send the code as before and say why the check did not run (QA CR-3).
     ref = None
     try:
-        # The session's own game folder, and only while its engine file is the one it launched:
-        # a file rebuilt or replaced under the running engine has another API, and a check
-        # against it could pass a name the running engine lacks (issue #51).
+        # The reference of the engine this session runs: looked up by the hash its launch
+        # recorded, in its own game folder. A file rebuilt or replaced under the running engine
+        # has another API, and a check against it could pass a name the running engine lacks
+        # (issue #51 and its QA CR-1). An older record has no hash: then only an unchanged file
+        # may be used.
+        launched = sess.switches.get("engine_hash")
         changed = launcher.engine_file_changed(sess)
-        ref = None if changed else docs.cached_reference(sess.engine, sess.mods,
-                                                          Path(sess.fs2path))
+        ref = None if changed and not launched else docs.cached_reference(
+            sess.engine, sess.mods, Path(sess.fs2path), launched)
         found, unchecked = lua_check.check(code, ref / "scripting.json") if ref else ([], [])
         status = "passed" if ref else "skipped: no api_docs cache for this build"
         if not ref and sess.network == "sandbox":
             # Never point at api_docs here: it runs the build it is given outside the sandbox.
             status = ("skipped: no API reference for this build (api_docs would run it outside the "
                       "sandbox)")
-        if changed:
-            status = ("skipped: the engine file changed since this session started, so its API "
-                      "reference is not the running engine's")
+        elif changed and not ref:
+            # api_docs would build the NEW file's reference, which is not this session's (CR-5)
+            status = ("skipped: the engine file changed since this session started and no "
+                      "reference of the engine as launched is cached; launch again to check "
+                      "against the new build")
+        elif changed:
+            status = "passed (against the engine as launched; its file has changed since)"
     except Exception as e:   # deliberate fail-open (see above); the reply carries the reason
         found, unchecked, status = [], [], f"skipped: check error: {e}"
     if found:

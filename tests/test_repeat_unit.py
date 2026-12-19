@@ -4,6 +4,7 @@ What these pin: a launch passes a recorded -seed (random unless given, none with
 multiplayer), replay and compare reuse one, and the bridge is told only the hooks the build has,
 because engine.addHook with an unknown name ends a -noninteractive session.
 """
+import os
 import sys
 
 import pytest
@@ -140,11 +141,15 @@ def test_compare_gives_both_runs_one_seed():
 
 def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
     monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": True},
-                                                   "hooks": ["On Ship Damage"]})
+                                                   "hooks": ["On Ship Damage"], "sha12": "abc"})
+    # a stamp the launch really stores (QA TA-2: a pinned None let a mutant switch #51 off)
+    monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
     sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
     assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "poll_events": True,
-                  "observe": launcher.OBSERVE_LEVEL, "engine_file": None,
-                  "features": {"flags": {"-seed": True}, "hooks": ["On Ship Damage"]}}
+                  "observe": launcher.OBSERVE_LEVEL, "engine_file": [1, 2, 3, 4],
+                  "engine_hash": "abc",
+                  "features": {"flags": {"-seed": True}, "hooks": ["On Ship Damage"],
+                               "sha12": "abc"}}
     # a build without -seed gets none: the engine would show a dialog for an unknown flag (WP-11)
     monkeypatch.setattr(features, "of", lambda b: {"flags": {"-seed": False},
                                                    "hooks": ["On Ship Damage"], "scanned": True})
@@ -193,6 +198,71 @@ def test_engine_file_stamp_and_change(tmp_runtime, tmp_path):
     exe.write_bytes(b"three")
     assert launcher.engine_file_changed(s) is True
     assert launcher.engine_file_changed(_sess(tmp_runtime, binary=str(exe))) is None
+
+
+def test_every_part_of_the_stamp_counts(tmp_runtime, tmp_path):
+    # QA TA-7/CR-3: each field of the stamp alone makes a change, set exactly (no clock races).
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"one")
+    st = exe.stat()
+    stamp = launcher.engine_file_stamp(str(exe))
+    s = _sess(tmp_runtime, binary=str(exe), switches={"seed": 1, "engine_file": stamp})
+    os.utime(exe, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))           # mtime only
+    assert launcher.engine_file_changed(s) is True
+    exe.write_bytes(b"two")                                                   # same size...
+    os.utime(exe, ns=(st.st_atime_ns, st.st_mtime_ns))                       # ...same time
+    assert launcher.engine_file_changed(s) is False, "the same file, rewritten in place"
+    new = tmp_path / "built"
+    new.write_bytes(b"two")
+    os.utime(new, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(new, exe)                       # a replacement: a new inode, size and time equal
+    assert launcher.engine_file_changed(s) is True
+    # an older two-number stamp ([size, mtime_ns]) still compares
+    old = _sess(tmp_runtime, binary=str(exe), switches={"engine_file": [3, st.st_mtime_ns]})
+    assert launcher.engine_file_changed(old) is False
+
+
+def test_a_deleted_engine_file_reads_as_changed(tmp_runtime, tmp_path):
+    # QA CR-4/TA-8: a newer release removed the old folder, or a build tree was cleaned
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"one")
+    s = _sess(tmp_runtime, binary=str(exe),
+              switches={"engine_file": launcher.engine_file_stamp(str(exe))})
+    exe.unlink()
+    assert launcher.engine_file_changed(s) is True
+
+
+def test_the_note_is_absent_while_the_file_is_unchanged(tmp_runtime, tmp_path, monkeypatch):
+    # QA TA-4: an always-on note would say the file changed when it has not
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"one")
+    feats = {"flags": {"-seed": True}, "hooks": [], "scanned": True}
+    for sw in ({"seed": 4, "engine_file": launcher.engine_file_stamp(str(exe)),
+                "features": feats},
+               {"seed": 4, "features": feats}):                       # an older record
+        r = launcher._repeatability(_sess(tmp_runtime, binary=str(exe), switches=sw))
+        assert not any("engine file changed" in n for n in r["notes"]), r
+
+
+def test_an_older_record_scans_the_engine_it_names(tmp_runtime, tmp_path, monkeypatch):
+    # QA TA-5: a record from before #51 has no scan of its own
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"one")
+    asked = []
+    monkeypatch.setattr(features, "of", lambda b: asked.append(b) or {
+        "flags": {"-seed": True, "-headless": True, "-fixed_dt": True}, "hooks": [],
+        "scanned": True})
+    s = _sess(tmp_runtime, binary=str(exe), switches={"seed": 5})
+    s.extra_args = ["-headless", "-fixed_dt", "0.02"]
+    assert launcher._repeatability(s)["level"] == "fixed_step"
+    assert asked == [s.engine]
+
+
+def test_the_bridge_is_not_given_the_host_only_switches():
+    # QA CR-9/TA-10
+    sw = launcher._bridge_switches({"seed": 1, "engine_file": [1, 2, 3, 4], "features": {},
+                                    "engine_hash": "abc"})
+    assert sw == {"seed": 1}
 
 
 def test_repeatability_uses_the_launch_s_scan(tmp_runtime, tmp_path, monkeypatch):

@@ -201,6 +201,10 @@ def report(sid: str) -> dict:
         backtrace = _backtrace(core)
         if not backtrace:
             hints.append("gdb produced no backtrace; is gdb installed?")
+        elif launcher.engine_file_changed(sess):
+            # the debugger reads the file at the path now (issue #51 QA CR-2)
+            hints.append("the engine file was rebuilt or replaced after this session started; "
+                         "the backtrace was read against the new file, so its frames may be wrong")
     if not logs.exists(sess, "fso"):
         hints.append("release build: no fs2_open.log; a debug build (FSO_BIN_DEBUG) logs much more")
     return {"id": sid, "status": sess.status, "exit_info": sess.exit_info,

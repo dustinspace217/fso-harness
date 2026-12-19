@@ -213,7 +213,8 @@ def test_a_replay_and_the_lua_check_find_the_release_again(tmp_path, tmp_runtime
     asked = []
     monkeypatch.setattr(game, "_gate", lambda *a: None)
     monkeypatch.setattr(game, "_require_game", lambda sid: sess)
-    monkeypatch.setattr(game.docs, "cached_reference", lambda b, mods, fs2=None: asked.append(b))
+    monkeypatch.setattr(game.docs, "cached_reference",
+                        lambda b, mods, fs2=None, engine_hash=None: asked.append(b))
     monkeypatch.setattr(game, "call", lambda *a: {})
     game.lua(sess.id, "return 1")
     assert asked == [sess.engine]
@@ -239,6 +240,16 @@ def test_the_launch_records_the_engine_and_still_the_path_it_was_given(tmp_path,
     sess = session.load(sess.id)
     assert (sess.binary, sess.engine, sess.lib_dir) == (binary, *release.engine_of(binary))
     assert launcher._repeatability(sess)["level"] == "unseeded"
+    # issue #51 QA TA-3: the stamp is the engine's, not its AppRun's
+    eng = Path(sess.engine)
+    st = eng.stat()
+    assert sess.switches["engine_file"] == [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+    assert launcher.engine_file_changed(sess) is False
+    os.utime(binary, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))   # the AppRun only
+    assert launcher.engine_file_changed(sess) is False
+    eng.write_bytes(eng.read_bytes() + b"rebuilt")
+    assert launcher.engine_file_changed(sess) is True
+    assert any("engine file changed" in n for n in launcher._repeatability(sess)["notes"])
     # replay and compare launch `binary` again, so they find the release the same way
     plain = session.load(launcher._prepare(LaunchRequest(binary="/bin/true"))[0].id)
     assert plain.engine == plain.binary and plain.lib_dir is None

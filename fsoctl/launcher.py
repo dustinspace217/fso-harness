@@ -1143,7 +1143,9 @@ def _repeat_switches(req: LaunchRequest) -> dict:
             # out later from the file (the lua check's API reference, the repeatability note)
             # compare against it, because a rebuild or a newer nightly can replace the file under
             # the running engine. "features" is the launch's own scan, used instead of a new one.
+            # "engine_hash" names the API reference of the engine as launched (docs.cache_dir).
             "engine_file": engine_file_stamp(req.binary), "features": feats,
+            "engine_hash": feats.get("sha12"),
             # The bridge compares mission event states once per mission second for the event
             # log (up to two sexp evaluations an event: all on a run's first pass, then 100 a pass).
             "poll_events": True,
@@ -1153,28 +1155,48 @@ def _repeat_switches(req: LaunchRequest) -> dict:
             "observe": OBSERVE_LEVEL}
 
 
+def _stamp(st: os.stat_result) -> list[int]:
+    """[device, inode, size, mtime_ns]: a running executable cannot be rewritten in place on
+    Linux, so a replacement is a new inode even when its size and time match (QA CR-3)."""
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+# Kept in the session record for fsoctl only: the bridge never reads them, and bridge_info would
+# echo a nanosecond time it cannot hold exactly (QA CR-9/TA-10).
+_HOST_ONLY_SWITCHES = ("engine_file", "features", "engine_hash")
+
+
+def _bridge_switches(switches: dict) -> dict:
+    """The switches the bridge is given (switches.txt): all but _HOST_ONLY_SWITCHES."""
+    return {k: v for k, v in switches.items() if k not in _HOST_ONLY_SWITCHES}
+
+
 def engine_file_stamp(binary: str) -> list[int] | None:
-    """[size, mtime_ns] of the engine file `binary` starts (the one an AppRun names), or None
+    """The stamp (_stamp) of the engine file `binary` starts (the one an AppRun names), or None
     when it cannot be read."""
     try:
         st = Path(release.engine_of(binary)[0] or binary).stat()
     except OSError:
         return None
-    return [st.st_size, st.st_mtime_ns]
+    return _stamp(st)
 
 
 def engine_file_changed(sess: session.Session) -> bool | None:
     """True if the session's engine file is no longer the one it launched (a rebuild in place, a
-    newer release unpacked over it), False if it is, None when the record has no stamp (older
-    than issue #51) or the file cannot be read."""
+    newer release unpacked over it, the file deleted: QA CR-4), False if it is, None when the
+    record has no stamp (older than issue #51) or the file cannot be read."""
     then = sess.switches.get("engine_file")
     if not then:
         return None
     try:
         st = Path(sess.engine).stat()
+    except FileNotFoundError:
+        return True
     except OSError:
         return None
-    return [st.st_size, st.st_mtime_ns] != list(then)
+    now = _stamp(st)
+    # a two-number stamp is [size, mtime_ns], from before the device and inode were added
+    return (now[2:] if len(then) == 2 else now) != list(then)
 
 
 def _prepare(req: LaunchRequest,
@@ -1227,7 +1249,8 @@ def _prepare(req: LaunchRequest,
         if req.kind == "game":
             chan = paths.channel_dir(session.prefs_dir(sess))
             chan.mkdir(parents=True)
-            (chan / "switches.txt").write_text(json.dumps(sess.switches), encoding="utf-8")
+            (chan / "switches.txt").write_text(json.dumps(_bridge_switches(sess.switches)),
+                                               encoding="utf-8")
             if req.allow_eval:
                 (chan / "allow_eval").touch()
             if platform.NAME == "windows":

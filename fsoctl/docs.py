@@ -86,21 +86,24 @@ def _mod_fingerprint(fs2: Path, mods: list[str]) -> list[tuple[str, int, int]]:
     return sorted(out)
 
 
-def cache_dir(binary: str, mods: list[str], fs2: Path | None = None) -> Path:
+def cache_dir(binary: str, mods: list[str], fs2: Path | None = None,
+              engine_hash: str | None = None) -> Path:
     """Return the cache folder for this engine binary, FS2PATH, mod list and mod contents.
 
     WHY all four (cross-family X-5): mods add sexps and Lua API through their tables and scripts,
     so a changed mod under the same name, or another game folder with same-named mods, must not
     be served the old reference. For an unpacked release the engine is hashed, not its AppRun
     script, which can be the same text in two releases (issue #17). `fs2`: a session's own game
-    folder (issue #51), else today's FS2PATH.
+    folder (issue #51), else today's FS2PATH. `engine_hash`: the engine's hash as a session's
+    launch recorded it (issue #51 QA CR-1), so the lookup is for the engine that runs even when
+    the file at the path has been rebuilt since; else the file is hashed now.
     """
     fs2 = fs2 or paths.fs2path()
     key = json.dumps([str(fs2), mods, _mod_fingerprint(fs2, mods)])
     mods_hash = hashlib.sha256(key.encode()).hexdigest()[:8]
     base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     engine = Path(release.engine_of(binary)[0] or binary)
-    return base / "fso-harness" / "docs" / f"{_file_hash(engine)}-{mods_hash}"
+    return base / "fso-harness" / "docs" / f"{engine_hash or _file_hash(engine)}-{mods_hash}"
 
 
 def _json_reason(text: str) -> str | None:
@@ -232,13 +235,14 @@ def _cache_valid(dest: Path) -> bool:
         return False
 
 
-def cached_reference(binary: str, mods: list[str], fs2: Path | None = None) -> Path | None:
+def cached_reference(binary: str, mods: list[str], fs2: Path | None = None,
+                     engine_hash: str | None = None) -> Path | None:
     """Return this build's reference folder if a complete cache already exists, else None.
 
     Never generates (that launches the engine); the `lua` verb's pre-send check uses this and
     reports itself skipped when it returns None.
     """
-    dest = cache_dir(binary, mods, fs2)
+    dest = cache_dir(binary, mods, fs2, engine_hash)
     return dest if _cache_valid(dest) else None
 
 
