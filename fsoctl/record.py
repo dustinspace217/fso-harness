@@ -44,7 +44,7 @@ READ_ONLY = frozenset({"ping", "basic_state", "bridge_info", "state", "check", "
 # Not journaled at all: the reads above, plus pilot_cancel (ruling R6): it is cleanup for one
 # timed-out flight, identified by that flight's seq, so replaying it could only cancel nothing.
 # wait_cancel and advance_cancel are the same kind of cleanup.
-UNJOURNALED = READ_ONLY | {"pilot_cancel", "wait_cancel", "advance_cancel"}
+UNJOURNALED = READ_ONLY | {"pilot_cancel", "wait_cancel", "advance_cancel", "closing_look"}
 # How replay lines a command up with the recording: "time" holds it until the recorded mission
 # time, "frame" until the recorded gameplay frame (exact only where frames are, -fixed_dt),
 # "wall" only waits for the recorded wall-clock offset (the old behaviour).

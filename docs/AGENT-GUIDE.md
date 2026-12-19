@@ -136,12 +136,19 @@ the next run begins on the new mission's first frame (or first hook), or when th
 goes back (a restart). Without the hook the name alone starts a run. An
 `advance` the end stopped says `mission_end` and shows such a record as its `interrupt` when it
 was waiting for one. The final look needs the build's On State End and On Mission About To End
-hooks (`bridge_info`) and a mission the engine closed: a session stopped
-while paused (or from a screen over the paused mission), or a mission left from the pause screen
-without a close, gets none. Not logged: a status that flips back between two looks. Not watched:
+hooks (`bridge_info`) and a mission the engine closed. A stop from gameplay closes the mission,
+so it gets one. A stop from the pause screen (or a screen over the paused mission) closes
+nothing, so `stop` asks the bridge for a look first: its records are marked `closing_look: true`
+after a `closing_look` record, and `stop`'s reply says whether it ran (`closing_look`). One
+blind spot remains there: an event decided on the very frame the pause landed reads `pending`
+to it (the engine's event check waits one frame of game time, which a pause stops); and a stop
+sent while an advance is still running can land just as its pause does and get neither look
+(the look sees gameplay and leaves it to the engine, then the pause closes nothing). A mission
+left from the pause screen without a close, or a session ended by its time limit or `cleanup`,
+gets no look. Not logged: a status that flips back between two looks. Not watched:
 all but the first of events sharing a name (ignoring case), and an event whose name cannot go
-into a sexp (empty, or holding `!`, `"`, `(`, `)` or a control character, or the letters "eval"
-in a session without allow_eval). For the events with such names the event log carries one
+into a sexp (empty, 32 bytes or longer, which the engine would cut short, or holding `!`, `"`,
+`(`, `)` or a control character). For the events with such names the event log carries one
 `events_unwatched` record per run (how many, the first such name, the reason); it is logged on a
 run's first look, so read `events` from 0 or with that kind to see it. To catch one event
 exactly, `advance` with `until_kind event_true` tests it every frame. The exception is an event

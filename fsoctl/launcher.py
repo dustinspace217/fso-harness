@@ -1786,11 +1786,15 @@ def quit(sid: str, timeout: float = 30.0) -> dict:
     engine writes on shutdown (profiling.csv) end up empty. A clean exit flushes them.
     """
     sess = require_running(sid)
-    channel.Channel(sess).send("quit", timeout=10, alive=lambda: alive(sess))
+    res = channel.Channel(sess).send("quit", timeout=10, alive=lambda: alive(sess))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and alive(session.load(sid)):
         time.sleep(0.25)
-    return stop(sid)
+    out = stop(sid)
+    # the bridge looked before quitting (issue #32 QA FR-7); stop's own look found no engine
+    if isinstance(res.get("closing_look"), dict):
+        out["closing_look"] = _look_outcome(res["closing_look"])               # QA FR2-6
+    return out
 
 
 def require_running(sid: str) -> session.Session:
@@ -1889,6 +1893,48 @@ def _runner_is_ours(sess: session.Session) -> bool:
     return sess.runner_start is None or procs.pid_start(pid) == sess.runner_start
 
 
+# A whole look over 5,000 events took 1.6 s in a debug build (probe-results); the reply comes a
+# frame later (QA FR-8). A bridge that has not written a heartbeat for channel.STALE_SEC (a hung
+# or loading engine) is not asked at all (QA FR2-2).
+_CLOSING_LOOK_SEC = 5.0
+
+
+def _closing_look(sess: session.Session) -> str:
+    """Ask a running game's bridge for its closing look before the engine is ended (issue #32
+    item 11: a stop from the pause screen closes no mission, so the last second's goal and event
+    changes were never compared; the bridge skips the look where the engine's own final look
+    runs). Bounded by _CLOSING_LOOK_SEC. Returns what happened, for stop's reply (QA CR-7):
+    "looked", "not needed: <why>", "skipped: <why>" or "failed: <why>". A failure never stops
+    the stop (a hung engine, an older bridge without the command)."""
+    if sess.kind != "game" or sess.status != "running":
+        return "skipped: not a running game"     # "starting": no bridge to ask yet (QA CR-10)
+    if not sess.switches.get("observe"):
+        return "skipped: this bridge predates the event log"
+    try:
+        if not alive(sess):
+            return "skipped: the engine is not running"
+        ch = channel.Channel(sess)
+        hb = ch.heartbeat()
+        if hb is None or hb["age_sec"] > channel.STALE_SEC:
+            return "skipped: the bridge is not answering (no fresh heartbeat)"
+        res = ch.send("closing_look", timeout=_CLOSING_LOOK_SEC, alive=lambda: alive(sess))
+    except Exception as e:      # deliberate: nothing here may keep a stop from running
+        # (a scope query that times out raises subprocess errors, not only HarnessError; QA XFA-1)
+        return f"failed: {e.message if isinstance(e, HarnessError) else e}"
+    return _look_outcome(res)
+
+
+def _look_outcome(res: dict) -> str:
+    """stop's words for the bridge's closing_look reply (QA CR-7, FR-2, XFA-8)."""
+    if res.get("failed"):
+        return f"failed: {res['failed']}"          # the look raised (QA FR-2), not "not needed"
+    if not res.get("looked"):
+        return f"not needed: {res.get('why', 'nothing to look at')}"
+    if res.get("full"):                                                      # QA FR2-4
+        return "looked; the on-disk event log was already full, so these records were not saved"
+    return "looked" if res.get("saved", True) else "looked, but the event log could not be written"
+
+
 def _stop_runner_first(sess: session.Session) -> str:
     """Ask the session's runner to stop (procs.ask_stop: SIGTERM on Linux, a stop file on
     Windows) and wait (at most _RUNNER_EXIT_WAIT s) for it to exit.
@@ -1958,6 +2004,8 @@ def stop(sid: str) -> dict:
         if e.code != EXIT_NOT_FOUND:
             raise
         return _stop_scope_only(sid, e)
+    # Before the marker: on Windows the runner closes the engine as soon as it sees it (QA CR-3)
+    closing_look = _closing_look(sess)
     marker_error = None
     try:
         (session.run_dir(sess) / session.STOP_MARKER).touch()
@@ -2006,7 +2054,7 @@ def stop(sid: str) -> dict:
         # record ("stopped", ended_by "stop") when it has. Marking the record here would say
         # "stopped" before it is true, and for good if that runner were stuck (round-2 CRF-3).
         return {"id": sid, "status": sess.status, "exit_info": sess.exit_info,
-                "runner_first": "asked",
+                "runner_first": "asked", "closing_look": closing_look,
                 "note": "this login cannot see the session's process group (it was started "
                         "from another Windows login); the stop request was left in its run "
                         "folder, and its runner closes the engine (it allows 20 s for that, "
@@ -2029,9 +2077,10 @@ def stop(sid: str) -> dict:
         note = ("its run folder was removed while it was being stopped" if gone else
                 f"the session was stopped, but its record could not be updated ({e})")
         return {"id": sid, "status": "stopped", "exit_info": None, "runner_first": runner_first,
+                "closing_look": closing_look,
                 "note": note}
     out = {"id": sid, "status": sess.status, "exit_info": sess.exit_info,
-           "runner_first": runner_first}
+           "runner_first": runner_first, "closing_look": closing_look}
     if marker_error:
         out["note"] = (f"the stop marker could not be written ({marker_error}); the process "
                        "group was stopped directly")

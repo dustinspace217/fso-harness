@@ -32,9 +32,10 @@ _SCRIPT_SEXP = re.compile("eval", re.IGNORECASE)
 # aborts on overflow. Counted in UTF-8 bytes, as the copy is. QA fix wave 1 has the bridge refuse
 # 8000 bytes or more of assembled sexp text; this side uses the same boundary.
 _SEXP_MAX_BYTES = 8000
-# wait_for names are pasted into a sexp the bridge wraps in its own text, which eats into the 8000;
-# event and ship names are normally short, so names get a much lower cap.
-_NAME_MAX_BYTES = 1024
+# wait_for names are pasted into a sexp as a quoted string, and the engine reads a quoted string
+# only up to 31 bytes (TOKEN_LENGTH 32; get_sexp cuts it with a warning), so a longer name would
+# be compared cut short. The bridge refuses the same (quoted(), issue #32 QA FR-1, FR2-1).
+_NAME_MAX_BYTES = 32
 _ECHO_MAX = 200     # caller text quoted back in a message is clipped to this many characters
 
 
@@ -388,21 +389,26 @@ def check_wait_name(sid: str, kind: str, value: Any) -> None:
     """Refuse (EXIT_REFUSED) an event/ship name that could change the sexp the bridge builds.
 
     Receives the wait kind and its value; returns nothing. Over-long names are EXIT_USAGE. A name
-    containing "eval" passes the same --allow-eval gate (and audit) as the sexp verb, matching its
-    rule for script sexps.
+    holding the letters "eval" needs no --allow-eval: the bridge puts it, quoted, into a fixed
+    operator, so it cannot run Lua (issue #32 item 6 and QA CR-5; the bridge refuses the same
+    characters and lengths). A name of 32 bytes or more is refused (EXIT_REFUSED, as the bridge
+    does): the engine would read it cut short.
     """
     if kind not in _NAME_KINDS:
         return
     text = str(value)
-    check_sexp_length(f"{kind} name", text, _NAME_MAX_BYTES)
+    size = len(text.encode("utf-8", errors="surrogatepass"))
+    if size >= _NAME_MAX_BYTES:
+        raise HarnessError(EXIT_REFUSED, f"{kind} name {_clip(text)!r} is {size} bytes; the engine "
+                           f"reads a name in a sexp only up to {_NAME_MAX_BYTES - 1}",
+                           "such an event is listed in the event log's events_unwatched record; "
+                           "wait for what it causes instead")
     bad = _SEXP_UNSAFE.search(text)
     if bad:
         raise HarnessError(EXIT_REFUSED, f"{kind} name {_clip(text)!r} contains "
                            f"{bad.group()!r}, which a sexp would read as structure",
                            'names cannot contain " ! ( ) or control characters; list the real '
                            "names with `fsoctl state`")
-    if _SCRIPT_SEXP.search(text):
-        _gate(sid, "wait_for-script", f"{kind} {text}")
 
 
 def _log_start(sess: session.Session) -> dict:
