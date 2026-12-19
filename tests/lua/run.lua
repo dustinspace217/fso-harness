@@ -1593,12 +1593,20 @@ test("a_failing_addhook_is_reported_not_raised", function(W)
 	-- on a real engine (the stub records it as fatal), so it has no case here
 	engine = newproxy(true)
 	getmetatable(engine).__index = { addHook = function(name) return name ~= "On Ship Depart" end }
+	getmetatable(engine).__ademembers = getmetatable(engine).__index   -- as ADE lists it
 	local H = boot(W, { hooks = { "On Ship Depart", "On Ship Damage" } })
 	has(H.hooks_status["On Ship Depart"], "returned false", "false")
 	eq(H.hooks_status["On Ship Damage"], "installed", "the others still go in")
 	engine = nil
 	H = boot(W, { hooks = { "On Ship Arrive" } })
 	eq(H.hooks_status["On Ship Arrive"], "failed: engine.addHook missing", "no engine library")
+	-- issue #63: an engine library without addHook is asked through its member list, not read
+	engine = newproxy(true)
+	getmetatable(engine).__ademembers = {}
+	getmetatable(engine).__index = function(_, k) W.fatal = "read missing name engine." .. k end
+	H = boot(W, { hooks = { "On Ship Arrive" } })
+	eq(H.hooks_status["On Ship Arrive"], "failed: engine.addHook missing", "no addHook")
+	engine = nil
 end)
 
 test("damage_is_summed_per_second_and_kept_in_the_ledger", function(W)
@@ -3310,25 +3318,93 @@ test("single_player_red_alert_skip_still_posts_enter_game", function(W)
 	eq(W.posted[1], "GS_EVENT_ENTER_GAME", "the screen's single-player event")
 end)
 
-test("host_launch_countdown_is_called_without_a_guard_read", function(W)
-	-- The old `ui.MultiSync and ...` guard read a name that may not exist, which the engine treats
-	-- as fatal; the call itself is the only read now.
+test("host_launch_without_multisync_is_reported_not_fatal", function(W)
+	-- QA CR-1/SL-2/XFA-1: an engine before FSO PR #6077 has no ui.MultiSync; the old `and` guard
+	-- read it and ended the session.
+	rawset(ui, "MultiSync", nil)
 	local H = boot(W, { multi_launch = true, multi_role = "host" })
 	W.state = "GS_STATE_BRIEFING"
 	frames(H, 1)
 	W.state = "GS_STATE_MULTI_MISSION_SYNC"
 	frames(H, 2)
-	eq(W.countdowns, 1, "countdown started once")
+	eq(W.countdowns, nil, "no countdown")
+	eq(H.errors, 1, "reported")
+	has(H.last_error, "no ui.MultiSync.startCountdown", "names the missing function")
 end)
 
-test("host_launch_countdown_also_follows_a_red_alert_screen", function(W)
-	-- A red-alert mission has no briefing; its red alert screen comes back to the sync screen.
-	local H = boot(W, { multi_launch = true, multi_role = "host", skip_briefing = true })
-	W.state = "GS_STATE_RED_ALERT"
+test("old_guard_shape_is_fatal_in_the_stand_in", function(W)
+	-- QA SL-3: the stand-in now catches the very guard #63 removed.
+	rawset(ui, "MultiSync", nil)
+	local _ = ui.MultiSync and ui.MultiSync.startCountdown
+	truthy(W.fatal and string.find(W.fatal, "ui.MultiSync", 1, true), "guard read recorded")
+	W.fatal = nil
+end)
+
+test("a_mission_carrying_client_that_is_not_the_host_leaves_launch_alone", function(W)
+	-- QA XFA-4: Launch is the host's (multiui.cpp asserts it).
+	W.mp_status = "MULTIPLAYER_CLIENT"
+	local H = boot(W, { multi_launch = true, multi_role = "client" })
+	W.state = "GS_STATE_BRIEFING"
 	frames(H, 1)
 	W.state = "GS_STATE_MULTI_MISSION_SYNC"
 	frames(H, 2)
-	eq(W.countdowns, 1, "countdown started")
+	eq(W.countdowns, nil, "no countdown")
+	eq(H.errors, 0, "not an error")
+end)
+
+test("client_that_hosts_a_standalone_game_launches", function(W)
+	W.mp_status = "MULTIPLAYER_HOST"
+	local H = boot(W, { multi_launch = true, multi_role = "client" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"
+	frames(H, 1)
+	eq(W.countdowns, 1, "countdown")
+end)
+
+test("multiplayer_red_alert_commits_once", function(W)
+	-- QA SL-4: frames after the commit must not commit again.
+	local n = 0
+	ui.Briefing.commitToMission = function() n = n + 1 return COMMIT_SUCCESS end
+	local H = boot(W, { skip_briefing = true, multi_role = "host" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 5)
+	eq(n, 1, "one commit")
+end)
+
+test("multiplayer_commit_refusals_other_than_fail_are_reported", function(W)
+	-- QA SL-5: the engine has several multiplayer refusals.
+	ui.Briefing.commitToMission = function() return "COMMIT_MULTI_NO_PRIMARY" end
+	local H = boot(W, { skip_briefing = true, multi_role = "host" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	has(H.switch_status.skip_briefing, "failed: commitToMission -> COMMIT_MULTI_NO_PRIMARY")
+end)
+
+test("old_numeric_commit_success_counts", function(W)
+	-- QA XFA-2: builds from 2022-09 to 2024-04-17 returned 0 for success.
+	ui.Briefing.commitToMission = function() return 0 end
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 6)
+	eq(H.switch_status.skip_briefing, "done", "done")
+end)
+
+test("briefing_skip_without_commit_is_reported_not_fatal", function(W)
+	rawset(ui.Briefing, "commitToMission", nil)
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 6)
+	has(H.switch_status.skip_briefing, "no ui.Briefing.commitToMission")
+end)
+
+test("fiction_skip_without_mn_names_is_reported_not_fatal", function(W)
+	rawset(mn, "hasCommandBriefing", nil)
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_FICTION_VIEWER"
+	frames(H, 2)
+	has(H.switch_status.skip_command_briefing, "no mn.hasCommandBriefing")
+	eq(#W.posted, 0, "screen left up")
 end)
 
 test("stand_in_libraries_are_strict_like_the_engine", function(W)

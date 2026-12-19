@@ -229,6 +229,8 @@ function M.install()
 		getFrametimeOverall = function() return W.frametime_overall end,
 		getMissionFrametime = function() return W.mission_frametime end,
 		getRealFrametime = function() return W.real_frametime end,
+		-- the master of a -startgame game unless a test says otherwise (base.cpp)
+		getCurrentMPStatus = function() return W.mp_status or "MULTIPLAYER_MASTER" end,
 	}
 
 	-- Sexp stubs record every text they are given; the result comes from W.sexp_results[text]
@@ -326,18 +328,30 @@ function M.install()
 		MultiSync = { startCountdown = function() W.countdowns = (W.countdowns or 0) + 1 end },
 	}
 
-	-- ba and ui are engine libraries too: a name they lack is the same fatal "Could not find
-	-- index" as mn's (issue #63: an `and` guard on ui.MultiSync passed here while it would have
-	-- ended a real session). Names a test assigns later are plain fields and read normally.
-	-- ui's sublibraries are left plain: the bridge reads only the functions listed above.
-	local function strict(lib, libname)
-		return setmetatable(lib, { __index = function(_, k)
-			if not W.fatal then W.fatal = "read missing name " .. libname .. "." .. tostring(k) end
-			return nil
-		end })
+	-- Every engine library stand-in behaves like an ADE library (scripting/ade.cpp): a name it
+	-- lacks is the same fatal "Could not find index" as mn's (issue #63: an `and` guard on
+	-- ui.MultiSync passed here while it would have ended a real session), and its own functions and
+	-- sublibraries are listed in the raw metatable field __ademembers, which H.lib_has reads. Here
+	-- that list is the table itself, so a test removes a name with rawset(lib, name, nil) and
+	-- adds one by plain assignment. hv stays lenient: the engine's hook-variable indexer really
+	-- answers nil for a variable the hook did not set (hookvars.cpp).
+	local function library(lib, libname)
+		local mt = getmetatable(lib) or {}
+		mt.__ademembers = lib
+		if not mt.__index then
+			mt.__index = function(_, k)
+				if not W.fatal then W.fatal = "read missing name " .. libname .. "." .. tostring(k) end
+				return nil
+			end
+		end
+		return setmetatable(lib, mt)
 	end
-	strict(ba, "ba")
-	strict(ui, "ui")
+	for libname, lib in pairs({ ba = ba, ui = ui, cf = cf, mn = mn,
+	                            ["ui.PilotSelect"] = ui.PilotSelect, ["ui.Briefing"] = ui.Briefing,
+	                            ["ui.MultiSync"] = ui.MultiSync }) do
+		library(lib, libname)
+	end
+	getmetatable(engine).__ademembers = getmetatable(engine).__index
 
 	-- The engine's error() is fatal; record it and stop the frame like the engine would.
 	error = function(m)
