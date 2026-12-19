@@ -32,8 +32,9 @@ H.pending_hooks = {}           -- {hook=, tries=} hooks of the current state not
 H.HOOK_TRIES = 3               -- attempts (one per frame) before a failing state hook is dropped
 H.timers = {}                  -- {tick=fn() -> done, on_error=fn(err)} for multi-frame commands
 H.switches = {}                -- startup switches (switches.txt) written by the harness
--- Outcome of each startup stage switch: name -> "pending" | "done" | "failed: <why>", reported in
--- the heartbeat (QA finding SF-1). The metatable makes dkjson write {} rather than [] when empty.
+-- Outcome of each startup stage switch, reported in the heartbeat (QA finding SF-1): name ->
+-- "pending" | "done" | "failed: <why>" | "not shown" (gameplay began without the screen) |
+-- "unconfirmed: <why>" (a commit that returned no result; "done" at gameplay). The metatable makes dkjson write {} rather than [] when empty.
 H.switch_status = setmetatable({}, { __jsontype = "object" })
 H.allow_eval = false
 H.popup = nil                  -- text of the popup currently up, or nil
@@ -71,14 +72,19 @@ end
 -- 26.1 build 2026-12-18: ui.MultiSync, ui.MultiSync.startCountdown, ba.postGameEvent,
 -- engine.addHook present; a made-up name absent; probe-results 28). Virtual variables
 -- (ba.MultiplayerMode) are not in that table: never ask this for one. A deprecated function is
--- listed there too (ade.cpp puts a closure there that raises), so present is not the same as callable; none of the
--- names the bridge asks is deprecated (QA FR P2).
+-- listed there too (ade.cpp puts a closure there that raises), so present is not the same as
+-- callable; none of the names the bridge asks is deprecated (QA FR P2). H.init asks it for a
+-- name every build has and says so loudly when the list cannot be read (QA WP-1).
 function H.lib_has(lib, name)
 	local mt = getmetatable(lib)
 	local members = type(mt) == "table" and rawget(mt, "__ademembers")
 	return type(members) == "table" and rawget(members, name) ~= nil
 end
 
+-- True when the engine is in a multiplayer game: its own answer (base.cpp, since 2016, read
+-- with no check for that reason), not the session's role (QA WP-2: a session with no role can
+-- be driven into multiplayer through the menus).
+function H.in_multiplayer() return ba.getCurrentMPStatus() ~= "SINGLEPLAYER" end
 
 -- Split an error value from pcall into (message, hint, kind). Errors from H.raise are "refused";
 -- H.raise_script and every plain Lua error (a bridge bug, or a runtime error in caller Lua) are
@@ -231,6 +237,10 @@ function H.init()
 	if sw then H.switches = json.decode(sw) or {} end
 	H.allow_eval = cf.fileExists("allow_eval", H.DIR)
 	init_switch_status()
+	if not H.lib_has(ba, "postGameEvent") then
+		H.note_error("the engine's library member lists cannot be read here, so every optional "
+			.. "name the bridge asks about reads as missing (H.lib_has; probe-results 28)")
+	end
 	H.install_hooks()
 	-- every script in the engine shares this Lua state, so a seeded launch seeds math.random too;
 	-- On Load Complete seeds it again for each mission (H.reseed_lua)
@@ -1566,6 +1576,7 @@ H.on_state("GS_STATE_MULTI_MISSION_SYNC", function()
 	end
 	-- Only the game's host may press Launch (multiui.cpp asserts it): a mission-carrying session
 	-- that joined after another player became host must leave it to that player (QA XFA-4).
+	-- getCurrentMPStatus needs no check: it predates this build's startCountdown (2016 vs 2024).
 	local status = ba.getCurrentMPStatus()
 	if status ~= "MULTIPLAYER_MASTER" and status ~= "MULTIPLAYER_HOST" then
 		H.event("multi launch: not the game's host (" .. tostring(status) .. "); Launch left to it")
@@ -1659,7 +1670,7 @@ local function commit_and_report(what)
 		return
 	end
 	local success = rawget(_G, "COMMIT_SUCCESS")
-	if H.switches.multi_role ~= nil and success == nil then
+	if H.in_multiplayer() and success == nil then
 		H.set_switch("skip_briefing", "failed: this engine predates the multiplayer commit (FSO "
 			.. "2024-04-17); the screen is left up")
 		return
@@ -1706,12 +1717,11 @@ end, "skip_briefing")
 -- ENTER_GAME). A standalone never reaches this screen (it waits in GS_STATE_MULTI_STD_WAIT,
 -- multiui.cpp). Unlike the briefing it commits on its first frame: the screen's loadout is set up
 -- as the state is entered (common_select_init, red_alert_init in game_enter_state), not over its
--- first frames. multi_role stands in for the engine's GM_MULTIPLAYER: a session reaches a
--- multiplayer game only through a role (QA CR-8). Exercised by tests/test_fiction_engine.py's
+-- first frames. H.in_multiplayer is the engine's own GM_MULTIPLAYER answer (QA CR-8, WP-2). Exercised by tests/test_fiction_engine.py's
 -- red-alert cells (single player) and tests/test_multi_engine.py's red-alert cells (multiplayer).
 H.on_state("GS_STATE_RED_ALERT", function()
 	if not H.switches.skip_briefing then return end
-	if H.switches.multi_role ~= nil then
+	if H.in_multiplayer() then
 		commit_and_report("skip red alert screen")
 		return
 	end

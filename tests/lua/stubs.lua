@@ -229,8 +229,9 @@ function M.install()
 		getFrametimeOverall = function() return W.frametime_overall end,
 		getMissionFrametime = function() return W.mission_frametime end,
 		getRealFrametime = function() return W.real_frametime end,
-		-- the master of a -startgame game unless a test says otherwise (base.cpp)
-		getCurrentMPStatus = function() return W.mp_status or "MULTIPLAYER_MASTER" end,
+		-- run.lua's boot sets W.mp_status: single player, or for a session with a role the master
+		-- of a -startgame game, unless a test says otherwise (base.cpp)
+		getCurrentMPStatus = function() return W.mp_status or "SINGLEPLAYER" end,
 	}
 
 	-- Sexp stubs record every text they are given; the result comes from W.sexp_results[text]

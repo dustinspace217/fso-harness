@@ -335,7 +335,8 @@ def _red_alert_copy(fs2: Path) -> dict:
             if Path(hit["path"]).name.lower() != want:
                 continue
             text = vp.read_file(archive, hit["path"]).decode("latin-1")
-            assert text.count("+Red Alert: 0") == 1
+            assert text.count("+Red Alert: 0") == 1, \
+                f"{hit['path']} needs one +Red Alert: 0 line (FSO_TEST_MP_MISSION)"
             mod = scratch.create("multiplayer red alert test")
             try:
                 Path(mod["dirs"]["missions"], "hra.fs2").write_bytes(

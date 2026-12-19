@@ -67,6 +67,9 @@ local function heartbeat(W) return json.decode(cache(W)["ready.json"]) end
 -- Load a fresh bridge into a fresh world; switches (a table) go into switches.txt first.
 local function boot(W, switches)
 	if switches then cache(W)["switches.txt"] = json.encode(switches) end
+	if W.mp_status == nil and switches and switches.multi_role then
+		W.mp_status = "MULTIPLAYER_MASTER"        -- a session with a role is in a multiplayer game
+	end
 	local H = dofile(BRIDGE)
 	H.init()
 	return H
@@ -3360,6 +3363,50 @@ test("client_that_hosts_a_standalone_game_launches", function(W)
 	W.state = "GS_STATE_MULTI_MISSION_SYNC"
 	frames(H, 1)
 	eq(W.countdowns, 1, "countdown")
+end)
+
+test("a_session_without_a_role_in_a_multiplayer_game_commits_as_multiplayer", function(W)
+	-- QA WP-2: the engine's own answer, not the session's role.
+	W.mp_status = "MULTIPLAYER_MASTER"
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 3)
+	eq(W.committed, true, "committed"); eq(#W.posted, 0, "no ENTER_GAME posted")
+end)
+
+test("launch_with_multisync_but_no_start_countdown_is_reported_not_fatal", function(W)
+	-- QA WP-3(a)
+	rawset(ui.MultiSync, "startCountdown", nil)
+	W.mp_status = "MULTIPLAYER_HOST"
+	local H = boot(W, { multi_launch = true, multi_role = "host" })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 1)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"
+	frames(H, 1)
+	has(H.last_error, "no ui.MultiSync.startCountdown")
+	eq(W.countdowns or 0, 0, "no countdown")
+end)
+
+test("skip_briefing_without_the_briefing_library_is_reported_not_fatal", function(W)
+	-- QA WP-3(b)
+	rawset(ui, "Briefing", nil)
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 5)
+	has(H.switch_status.skip_briefing, "no ui.Briefing.commitToMission")
+end)
+
+test("an_unreadable_member_list_is_said_at_init", function(W)
+	-- QA WP-1: every optional-name check would otherwise read "missing" without saying why.
+	local mt = getmetatable(ba)
+	rawset(mt, "__ademembers", nil)
+	local H = boot(W)
+	has(H.last_error, "member lists cannot be read")
+end)
+
+test("a_readable_member_list_says_nothing_at_init", function(W)
+	local H = boot(W)
+	eq(H.errors, 0, "no error")
 end)
 
 test("multiplayer_red_alert_commits_once", function(W)
