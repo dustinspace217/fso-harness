@@ -2430,13 +2430,52 @@ test("trace_writes_one_checkpoint_per_mission_second", function(W)
 	W.mission_time = 12
 	W.ships[2].Position = { x = 1, y = 2, z = 3.3 }
 	frames(H, 1)
-	eq(H.trace.n, 3, "three checkpoints"); truthy(cache(W)["trace-0001.txt"], "second chunk")
+	eq(H.trace.n, 3, "three checkpoints")
+	-- issue #14: the new chunk waits for a real second (two mission seconds took 0.04 s here)
+	eq(cache(W)["trace-0001.txt"], nil, "not written within the same real second")
+	W.real_frametime = 1.0
+	frames(H, 1)
+	truthy(cache(W)["trace-0001.txt"], "second chunk")
 	local cp3 = json.decode(string.match(cache(W)["trace-0001.txt"], "^[^\n]+"))
 	truthy(cp3.h ~= before, "a moved ship changes the hash")
 	eq(cp3.ships["Alpha 1"], cp.ships["Alpha 1"], "an unmoved ship keeps its hash")
 	local st = call(W, H, 1, "trace_status").result
 	eq(st.checkpoints, 3, "status count"); eq(st.chunks, 2, "chunks"); eq(st.last.k, 12, "last")
 	truthy(H.hash("abc") ~= H.hash("abd"), "and tells texts apart")
+end)
+
+test("disk_copies_are_written_by_the_real_clock_not_each_mission_second", function(W)
+	-- issue #14: under time compression many mission seconds pass in one real second; each write
+	-- rewrites the whole chunk, so they are paced by real time
+	local H = boot(W)
+	frames(H, 1)                                     -- the first frame writes both copies
+	local trace0, events0 = cache(W)["trace-0000.txt"], cache(W)["events-0000.txt"]
+	for t = 11, 40 do                                -- 30 mission seconds in 0.6 real seconds
+		W.mission_time = t
+		H.log_event("message", { name = "m" .. t })
+		frames(H, 1)
+	end
+	eq(H.trace.n, 31, "a checkpoint for every mission second")
+	eq(cache(W)["trace-0000.txt"], trace0, "the trace file is not rewritten within the second")
+	eq(cache(W)["events-0000.txt"], events0, "nor the events file")
+	W.real_frametime = 1.0
+	frames(H, 1)
+	local lines = 0
+	for _ in string.gmatch(cache(W)["trace-0000.txt"], "\n") do lines = lines + 1 end
+	eq(lines, 31, "a real second later every checkpoint is on disk")
+	truthy(string.find(cache(W)["events-0000.txt"], '"m40"', 1, true), "and every record")
+end)
+
+test("a_state_change_writes_the_trace_checkpoints_still_waiting", function(W)
+	-- issue #14: leaving gameplay must not leave the last checkpoints only in memory
+	local H = boot(W)
+	frames(H, 1)
+	W.mission_time = 11
+	frames(H, 1)
+	truthy(not H.trace.saved, "the second checkpoint waits")
+	W.state = "GS_STATE_DEBRIEF"
+	frames(H, 1)
+	eq(H.trace.saved, true, "written at the state change")
 end)
 
 test("trace_stops_at_its_file_cap_and_says_so", function(W)

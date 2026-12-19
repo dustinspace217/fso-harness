@@ -361,6 +361,8 @@ local function check_state_change()
 		-- leave its events behind)
 		local fok, ferr = pcall(H.flush_evfile)
 		if not fok then H.note_error(ferr) end
+		local tok, terr = pcall(H.flush_trace)
+		if not tok then H.note_error(terr) end
 		H.pending_hooks = {}
 		for _, h in ipairs(H.state_hooks) do
 			if h.name == name then H.pending_hooks[#H.pending_hooks + 1] = { hook = h, tries = 0 } end
@@ -2359,6 +2361,7 @@ H.HOOK_FNS = {
 		H.log_event("mission_end", {})
 		H.run_mark.ended = true
 		H.flush_evfile()
+		H.flush_trace()
 	end,
 	-- The engine runs this after a state's own closing code, so after a mission was stopped
 	-- (unless another script overrides the hook: then nothing was closed, and no look is taken).
@@ -2546,6 +2549,7 @@ function H.final_look()
 	local ok, err = pcall(poll_changes, "final_look")
 	if not ok then H.note_error(err) end
 	H.flush_evfile()     -- now: another screen loads next, and a crash there must not lose these
+	H.flush_trace()
 end
 
 -- Trace: one checkpoint per mission second; a checkpoint hashes every ship's position (0.1 m),
@@ -2558,8 +2562,25 @@ H.TRACE_EVERY_SEC = 1.0
 -- files. observe.TRACE_FILES must match H.TRACE_MAX_CHUNKS.
 H.TRACE_CHUNK = 60
 H.TRACE_MAX_CHUNKS = 240
+-- How often, in real seconds, the current trace and events chunks are written to disk (issue
+-- #14). Each write rewrites the whole chunk, and records come once per MISSION second, so under
+-- time compression (64x: 64 a real second) a write per record cost the frame thread that many
+-- whole-chunk rewrites a real second. Writes are paced by the real clock instead: at most about
+-- one a real second, at once when a chunk fills, and when a mission ends, a stop looks, or the
+-- game state changes. A crash loses at most about this much of the disk copy.
+H.WRITE_EVERY_REAL_SEC = 1.0
 H.trace = { n = 0, lines = {}, chunk = 0, last_k = nil, last_epoch = nil, full = false, saved = false,
-            last = nil }
+            last = nil, written_at = nil }
+
+-- Write the current trace chunk if it holds checkpoints not yet on disk (issue #14: the frame
+-- defers writes to once a real second; mission end, a closing look and a state change call this).
+function H.flush_trace()
+	local T = H.trace
+	if T.saved or #T.lines == 0 then return end
+	T.saved = write_atomic(string.format("trace-%04d.txt", T.chunk), table.concat(T.lines, "\n") .. "\n")
+	T.written_at = H.now_real()
+	if T.saved then T.saved_n = #T.lines end      -- lines of this chunk on disk
+end
 
 -- 64-bit-ish string hash from two 32-bit lanes, in plain arithmetic (no bit library: doubles
 -- hold every intermediate exactly, the largest is under 2^38).
@@ -2622,8 +2643,13 @@ local function trace_frame()
 	end
 	T.lines[#T.lines + 1] = json.encode(cp)
 	T.n = T.n + 1
-	T.saved = write_atomic(string.format("trace-%04d.txt", T.chunk), table.concat(T.lines, "\n") .. "\n")
-	if T.saved then T.saved_n = #T.lines end      -- lines of this chunk on disk
+	T.saved = false
+	-- written now when the chunk is full (it moves on only once on disk) or a real second has
+	-- passed since the last write, else on a later frame (issue #14)
+	if #T.lines >= H.TRACE_CHUNK or H.now_real() - (T.written_at or -math.huge)
+			>= H.WRITE_EVERY_REAL_SEC then
+		H.flush_trace()
+	end
 end
 
 -- Write the current events chunk if records were added since the last write; start the next chunk
@@ -2687,11 +2713,20 @@ function H.observe_frame()
 		local ok, err = pcall(poll_changes)
 		if not ok then H.note_error(err) end
 		if H.dmg_window_sec ~= nil and H.dmg_window_sec ~= math.floor(t) then flush_damage() end
+	end
+	-- the disk copies are written by the real clock, not each mission second (issue #14)
+	local now = H.now_real()
+	if now - (H.evfile.flushed_at or -math.huge) >= H.WRITE_EVERY_REAL_SEC then
+		H.evfile.flushed_at = now
 		local fok, ferr = pcall(H.flush_evfile)
 		if not fok then H.note_error(ferr) end
 	end
 	local ok, err = pcall(trace_frame)
 	if not ok then H.note_error(err) end
+	if not H.trace.saved and now - (H.trace.written_at or -math.huge) >= H.WRITE_EVERY_REAL_SEC then
+		local tok, terr = pcall(H.flush_trace)      -- checkpoints left by the pacing above
+		if not tok then H.note_error(terr) end
+	end
 end
 
 -- A look before `fsoctl stop` ends the engine (issue #32 item 11). stop's SIGTERM becomes SDL's
@@ -2723,6 +2758,7 @@ H.handlers.closing_look = function()
 	local ok, err = pcall(poll_changes, "closing_look")
 	if not ok then H.note_error(err) end
 	H.flush_evfile()
+	pcall(H.flush_trace)          -- the trace's last checkpoints too; its failure is the trace's
 	-- saved: whether the log reached the disk (a busy file on Windows can refuse it, QA XFA-8;
 	-- a full on-disk copy holds none of these records either, QA FR-5)
 	return { looked = ok, saved = not H.evfile.dirty and not H.evfile.full,
