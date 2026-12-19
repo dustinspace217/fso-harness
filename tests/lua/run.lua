@@ -37,6 +37,13 @@ end
 
 local function cache(W) return W.files["data/cache"] end
 
+-- Lines in a file's text (nil: no file, 0 lines)
+local function lines_in(text)
+	local n = 0
+	for _ in string.gmatch(text or "", "\n") do n = n + 1 end
+	return n
+end
+
 -- Leave command `seq` in the channel folder, the way channel.py does.
 local function send(W, seq, cmd, args)
 	cache(W)[string.format("cmd-%06d.json", seq)] =
@@ -2430,13 +2437,203 @@ test("trace_writes_one_checkpoint_per_mission_second", function(W)
 	W.mission_time = 12
 	W.ships[2].Position = { x = 1, y = 2, z = 3.3 }
 	frames(H, 1)
-	eq(H.trace.n, 3, "three checkpoints"); truthy(cache(W)["trace-0001.txt"], "second chunk")
+	eq(H.trace.n, 3, "three checkpoints")
+	-- issue #14: the new chunk waits for a real second (two mission seconds took 0.04 s here)
+	eq(cache(W)["trace-0001.txt"], nil, "not written within the same real second")
+	W.real_frametime = 1.0
+	frames(H, 1)
+	truthy(cache(W)["trace-0001.txt"], "second chunk")
 	local cp3 = json.decode(string.match(cache(W)["trace-0001.txt"], "^[^\n]+"))
 	truthy(cp3.h ~= before, "a moved ship changes the hash")
 	eq(cp3.ships["Alpha 1"], cp.ships["Alpha 1"], "an unmoved ship keeps its hash")
 	local st = call(W, H, 1, "trace_status").result
 	eq(st.checkpoints, 3, "status count"); eq(st.chunks, 2, "chunks"); eq(st.last.k, 12, "last")
 	truthy(H.hash("abc") ~= H.hash("abd"), "and tells texts apart")
+end)
+
+test("disk_copies_are_written_by_the_real_clock_not_each_mission_second", function(W)
+	-- issue #14: under time compression many mission seconds pass in one real second; each write
+	-- rewrites the whole chunk, so they are paced by real time
+	local H = boot(W)
+	frames(H, 1)                                     -- the first frame writes both copies
+	local trace0, events0 = cache(W)["trace-0000.txt"], cache(W)["events-0000.txt"]
+	for t = 11, 40 do                                -- 30 mission seconds in 0.6 real seconds
+		W.mission_time = t
+		H.log_event("message", { name = "m" .. t })
+		frames(H, 1)
+	end
+	eq(H.trace.n, 31, "a checkpoint for every mission second")
+	eq(cache(W)["trace-0000.txt"], trace0, "the trace file is not rewritten within the second")
+	eq(cache(W)["events-0000.txt"], events0, "nor the events file")
+	W.real_frametime = 1.0
+	frames(H, 1)
+	local lines = 0
+	for _ in string.gmatch(cache(W)["trace-0000.txt"], "\n") do lines = lines + 1 end
+	eq(lines, 31, "a real second later every checkpoint is on disk")
+	truthy(string.find(cache(W)["events-0000.txt"], '"m40"', 1, true), "and every record")
+end)
+
+test("a_state_change_writes_the_trace_checkpoints_still_waiting", function(W)
+	-- issue #14: leaving gameplay must not leave the last checkpoints only in memory
+	local H = boot(W)
+	frames(H, 1)
+	W.mission_time = 11
+	frames(H, 1)
+	truthy(not H.trace.saved, "the second checkpoint waits")
+	W.state = "GS_STATE_DEBRIEF"
+	frames(H, 1)
+	eq(H.trace.saved, true, "written at the state change")
+	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "both checkpoints in the file (QA TA14-10)")
+end)
+
+-- one checkpoint first, then one waiting: the state every test below starts from
+local function one_waiting(H, W)
+	frames(H, 1)                                     -- second 10, written by the first frame
+	W.mission_time = 11
+	frames(H, 1)                                     -- second 11, waiting for the paced write
+	eq(lines_in(cache(W)["trace-0000.txt"]), 1, "the second checkpoint waits")
+end
+
+test("a_popup_over_gameplay_does_not_hold_back_the_trace", function(W)
+	-- issue #14 QA TA14-1, CR14-2, XFA-1, SL-2: dialog frames run no observe_frame
+	local H = boot(W)
+	one_waiting(H, W)
+	W.real_frametime = 1.0
+	frames(H, 1, true)
+	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "written on a popup frame a real second later")
+end)
+
+test("a_failing_trace_write_is_retried_once_a_real_second_not_per_checkpoint", function(W)
+	-- QA CR14-3, XFA-3, TA14-2: a full chunk is tried once when it fills, then by the pacing
+	local H = boot(W)
+	H.TRACE_CHUNK = 4
+	local tries, real_open = 0, cf.openFile
+	cf.openFile = function(name, mode, path)
+		if string.match(name, "^trace%-") then tries = tries + 1 return nil end
+		return real_open(name, mode, path)
+	end
+	frames(H, 1)                                     -- the first paced write: tried once
+	for k = 11, 16 do W.mission_time = k frames(H, 1) end   -- 7 checkpoints, 0.14 real s
+	cf.openFile = real_open
+	-- the first frame's state change and its paced write, then the chunk filling; none for each
+	-- checkpoint after it (before the fix, three more)
+	eq(tries, 3, "no write per checkpoint once the chunk is full")
+end)
+
+test("the_stop_s_look_writes_the_waiting_checkpoints_and_says_so", function(W)
+	-- QA TA14-3, CR14-6, XFA-5
+	local H = boot(W)
+	one_waiting(H, W)
+	H.in_dialog = true
+	local r = H.handlers.closing_look()
+	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "written by the look")
+	eq(r.trace_saved, true, "and reported")
+	local real_open = cf.openFile
+	cf.openFile = function(name, mode, path)
+		if string.match(name, "^trace%-") then return nil end
+		return real_open(name, mode, path)
+	end
+	W.mission_time = 12
+	frames(H, 1)
+	eq(H.handlers.closing_look().trace_saved, false, "a failed trace write is reported")
+	cf.openFile = real_open
+end)
+
+test("mission_end_writes_the_waiting_checkpoints", function(W)
+	-- QA TA14-4, SL-4
+	local H = boot(W, { hooks = ALL_HOOKS })
+	one_waiting(H, W)
+	fire(W, "On Mission About To End", {})
+	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "on disk before any further frame")
+end)
+
+test("a_lua_command_writes_the_disk_copies_first", function(W)
+	-- QA SL-1: an engine-raised error in agent Lua ends the session past pcall
+	cache(W)["allow_eval"] = ""
+	local H = boot(W)
+	one_waiting(H, W)
+	H.log_event("message", { name = "last words" })
+	local r = call(W, H, 1, "lua", { code = "return 1" })
+	eq(r.result.value, "1", "ran")
+	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "the trace was written before it ran")
+	truthy(string.find(cache(W)["events-0000.txt"], "last words", 1, true), "and the events")
+end)
+
+test("a_frame_that_raises_still_gets_its_paced_write", function(W)
+	-- QA FR14-1: the paced write has its own pcall in H.frame
+	local H = boot(W)
+	one_waiting(H, W)
+	local real = H.state_name
+	H.state_name = function() local t = nil return t.x end   -- a runtime error, not error()
+	W.real_frametime = 1.0
+	frames(H, 1)
+	H.state_name = real
+	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "written though the frame body raised")
+end)
+
+test("an_eval_mode_sexp_writes_the_disk_copies_first", function(W)
+	-- QA FR14-2: eval and number modes run action operators too
+	local H = boot(W)
+	one_waiting(H, W)
+	call(W, H, 1, "sexp", { expr = "( true )" })
+	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "written before the sexp ran")
+end)
+
+test("a_full_chunk_is_tried_again_before_its_checkpoints_are_dropped", function(W)
+	-- QA WP14-1: at 64x a chunk reaches twice its size before any paced retry
+	local H = boot(W)
+	H.TRACE_CHUNK = 4
+	frames(H, 1)
+	local fail, real_open = true, cf.openFile
+	cf.openFile = function(name, mode, path)
+		if fail and string.match(name, "^trace%-") then fail = false return nil end
+		return real_open(name, mode, path)
+	end
+	for k = 11, 18 do W.mission_time = k frames(H, 1) end    -- the fill write fails once
+	cf.openFile = real_open
+	eq(H.evlog.counts.trace_write_failed, nil, "nothing dropped: the retry at 2x landed")
+	eq(H.trace.n, 9, "every checkpoint kept")
+end)
+
+test("the_stop_s_look_writes_the_copies_even_when_the_engine_looks_itself", function(W)
+	-- QA WP14-9: from unpaused gameplay with both hooks the look returns early
+	local H = boot(W, { hooks = ALL_HOOKS })
+	one_waiting(H, W)
+	local r = H.handlers.closing_look()
+	eq(r.looked, false, "the engine's own look")
+	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "the waiting checkpoint written anyway")
+end)
+
+test("trace_status_counts_what_is_on_disk", function(W)
+	-- QA TA14-7, XFA-2, CR14-4, SL-3: checkpoints taken vs on disk
+	local H = boot(W)
+	one_waiting(H, W)
+	local real_open = cf.openFile
+	cf.openFile = function(name, mode, path)
+		if string.match(name, "^trace%-") then return nil end
+		return real_open(name, mode, path)
+	end
+	local st = H.handlers.trace_status()
+	eq(st.checkpoints, 2, "two taken"); eq(st.on_disk, 1, "one on disk while the write fails")
+	cf.openFile = real_open
+	st = H.handlers.trace_status()
+	eq(st.on_disk, 2, "the query writes the waiting one")
+end)
+
+test("an_events_chunk_that_keeps_failing_drops_at_twice_its_size", function(W)
+	-- QA XFA-4: the paced write alone let a busy real second grow it further
+	local H = boot(W)
+	H.EVFILE_CHUNK = 3
+	frames(H, 1)
+	local real_open = cf.openFile
+	cf.openFile = function(name, mode, path)
+		if string.match(name, "^events%-") then return nil end
+		return real_open(name, mode, path)
+	end
+	for n = 1, 9 do H.log_event("message", { name = "m" .. n }) end
+	cf.openFile = real_open
+	truthy(#H.evfile.lines < 2 * H.EVFILE_CHUNK + 1, "never past twice the chunk")
+	truthy(H.evlog.counts.events_write_failed, "the loss is logged")
 end)
 
 test("trace_stops_at_its_file_cap_and_says_so", function(W)
@@ -2699,6 +2896,21 @@ local function wall_clock(W, start)
 		return stubs.handle({ getSeconds = function() return W.clock end })
 	end }
 end
+
+test("pacing_follows_the_engine_s_own_clock", function(W)
+	-- QA TA14-6, SL-4: production reads time.getCurrentTime, not summed frame times
+	local H = boot(W)
+	wall_clock(W, 100)
+	W.real_frametime = 5.0                           -- stale frame times must not pace it
+	one_waiting(H, W)
+	frames(H, 3)
+	eq(lines_in(cache(W)["trace-0000.txt"]), 1, "the wall clock has not moved: still waiting")
+	W.clock = 101
+	frames(H, 1)
+	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "a real second on the wall clock writes it")
+	time = nil
+end)
+
 
 test("deadlines_follow_the_wall_clock_not_summed_frame_times", function(W)
 	local H = boot(W)

@@ -631,13 +631,16 @@ def damage(id: str, target: str | None = None, limit: int = 50) -> str:
 @mcp.tool()
 def summary(id: str) -> str:
     """The run's outcome: termination (running, player_died, mission_end),
-    goals, simulated seconds, seed, gameplay frames, events logged, trace checkpoints."""
+    goals, simulated seconds, seed, gameplay frames, events logged, trace checkpoints taken
+    (running: up to a real second more than the trace files hold; trace_status and diverge
+    write them first)."""
     return _ctl("summary", *_pos(id), timeout=60)
 
 
 @mcp.tool()
 def trace_status(id: str) -> str:
-    """How many per-second state checkpoints the bridge has written (for diverge)."""
+    """How many per-second state checkpoints the bridge has taken, and how many are on disk
+    (on_disk: what diverge reads)."""
     return _ctl("trace_status", *_pos(id), timeout=60)
 
 
