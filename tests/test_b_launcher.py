@@ -928,3 +928,22 @@ def test_a_bridge_that_is_not_answering_is_not_asked(tmp_runtime, monkeypatch):
     for hb in (None, {"age_sec": channel.STALE_SEC + 1}):
         monkeypatch.setattr(channel.Channel, "heartbeat", lambda self, _hb=hb: _hb)
         assert launcher._closing_look(s).startswith("skipped: the bridge is not answering")
+
+
+def test_a_pilot_source_in_a_running_session_is_warned_about(tmp_runtime, monkeypatch):
+    # issue #75: a running engine rewrites the campaign save as each mission starts
+    src = _mk(status="running")
+    players = session.prefs_dir(src) / "data" / "players"
+    players.mkdir(parents=True)
+    new = _mk(status="starting")
+    req = LaunchRequest(binary="/bin/true", campaign="FreeSpace2", pilot_mode="existing",
+                        pilot_name="Camp", pilot_source=str(players))
+    monkeypatch.setattr(launcher, "alive", lambda sess: sess.id == src.id)
+    note = launcher._live_source_note(req, new)
+    assert note and src.id in note and "still running" in note
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    assert launcher._live_source_note(req, new) is None, "a stopped source is fine"
+    elsewhere = LaunchRequest(binary="/bin/true", pilot_mode="existing", pilot_name="Camp",
+                              pilot_source=str(tmp_runtime))
+    monkeypatch.setattr(launcher, "alive", lambda sess: True)
+    assert launcher._live_source_note(elsewhere, new) is None, "a folder no session holds"

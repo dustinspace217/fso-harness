@@ -432,8 +432,9 @@ what each handoff carried over (issue #68).
   starts. `stop` the old session, then launch again with `--campaign <same> --pilot
   existing:<name> --pilot-source <the old session's status pilot_source>`. That session starts at
   the mission the old one had reached; the reply warns when the folder holds no save for that
-  campaign (it would start from the first mission). The old run folder lasts until `cleanup` or a
-  day of other launches (a launch never removes the one it copies from); it lives on the runtime
+  campaign (it would start from the first mission), or when the old session is still running
+  (its save may be half-written). The old run folder lasts until `cleanup` or a day of other
+  launches (a launch never removes the one it copies from); it lives on the runtime
   root, which is in memory on Linux, so copy the two pilot files (`<name>.json`,
   `<name>.<campaign>.csg`) somewhere lasting to keep a save past a reboot. `replay` of such a
   session starts from the pilot it was launched with, not from where it ended.
