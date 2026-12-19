@@ -24,6 +24,7 @@ build without On Ship Damage has an empty ledger and `damage` says so (available
 import argparse
 import json
 import re
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -115,8 +116,8 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
     of events(): records numbered `since` and up, at most `limit`, with "from_files": True and
     "dropped": True when the copy skips records (a write that kept failing) or was cut off at
     its cap (QA WP-3). The copy lags the live log by up to about a REAL second, which under time
-    compression is that many mission seconds (issue #14); the bridge writes it before a lua,
-    acting sexp or post_event command, the commands that can end the engine. Files are read through
+    compression is that many mission seconds (issue #14); the bridge writes it before every lua,
+    sexp and post_event command, the commands that can end the engine. Files are read through
     safefs (the engine wrote them); a line that is not a JSON record is skipped."""
     sess = session.load(sid)
     if not sess.switches.get("observe"):
@@ -473,17 +474,17 @@ def _write_waiting_trace(sid: str) -> None:
     #14: up to about a real second of them), so diverge does not read them as missing (QA
     XFK-2). A stopped session wrote them as it stopped. Best effort: a session that does not
     answer is read as it is, and its shorter tail shows in first_unpaired."""
-    sess = session.load(sid)
-    if not launcher.alive(sess):
-        return
     try:
+        # alive() inside the try: its scope query can time out (QA WP14-4)
+        if not launcher.alive(session.load(sid)):
+            return
         # a bridge that has not beaten lately (loading, hung) would only cost the wait; a short
         # timeout, since this is best effort and a held replay command can queue it (QA FR14-3)
-        hb = channel.Channel(sess).heartbeat()
+        hb = channel.Channel(session.load(sid)).heartbeat()
         if not hb or hb.get("age_sec", channel.STALE_SEC + 1) > channel.STALE_SEC:
             return
         game.call(sid, "trace_status", {}, timeout=_WRITE_WAIT)
-    except (HarnessError, OSError):
+    except (HarnessError, OSError, subprocess.SubprocessError):
         return          # deliberate: the files are still read; see the docstring
 
 

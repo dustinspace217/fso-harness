@@ -87,7 +87,8 @@ Discussions. Phase 3 gets its own full QA.
 - Damage wait reads its own per-hit record (the newest 256 hits), not the event log: the log carries
   per-second totals, which would meet a wait up to a second late.
 - Stopped sessions: `events` reads the bridge's on-disk copy when the engine is gone, flagged
-  `from_files`; the copy lags the live log by up to one mission second.
+  `from_files`; the copy lags the live log by up to about a real second (issue #14: writes are
+  paced by the real clock; every lua, sexp and post_event writes it first).
 - QA (2026-12-06): one fix-round seat reviewed rounds 2 and 3 together instead of one each (round 2
   was committed while round 1's seat was running).
 - QA decision on #2: diverge reports `comparable: false` and the sampling skew without a fixed step,
@@ -217,7 +218,7 @@ Discussions. Phase 3 gets its own full QA.
 ## Deferments register
 | ID | Severity | Title | Defer target | Status |
 |---|---|---|---|---|
-| DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14) | open |
+| DEF-Q-01 | MEDIUM | Per-frame listing stats output chunks; diverge loads whole traces | indefinite (#14 closed 2026-12-19 by paced writes; these two parts remain) | open |
 | DEF-Q-02 | LOW | Trace runs in every session though only fixed-step runs compare | Phase 3 | open |
 
 ### Resolved

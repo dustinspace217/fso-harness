@@ -474,6 +474,12 @@ def test_diverge_has_a_running_session_write_its_waiting_checkpoints_first(tmp_r
                         lambda self: {"age_sec": observe.channel.STALE_SEC + 1})
     observe.diverge(a.id, b.id)
     assert asked == []
+    # a scope query that times out is not a failed diverge (QA WP14-4)
+
+    def slow(s):
+        raise observe.subprocess.TimeoutExpired("systemctl", 10)
+    monkeypatch.setattr(observe.launcher, "alive", slow)
+    assert observe.diverge(a.id, b.id)["diverged"] is False
 
 
 def test_diverge_says_when_runs_without_a_fixed_step_cannot_be_compared_exactly(tmp_runtime,

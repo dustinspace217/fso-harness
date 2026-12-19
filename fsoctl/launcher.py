@@ -2037,11 +2037,15 @@ def _look_outcome(res: dict) -> str:
         return f"failed: {res['failed']}"          # the look raised (QA FR-2), not "not needed"
     if not res.get("looked"):
         return f"not needed: {res.get('why', 'nothing to look at')}"
+    # the trace's loss is said whatever else is (issue #14 QA XFA-5, WP14-11)
+    trace = ("; the trace's last checkpoints could not be written either"
+             if res.get("trace_saved") is False else "")
     if res.get("full"):                                                      # QA FR2-4
-        return "looked; the on-disk event log was already full, so these records were not saved"
+        return ("looked; the on-disk event log was already full, so these records were not saved"
+                + trace)
     if not res.get("saved", True):
-        return "looked, but the event log could not be written"
-    if res.get("trace_saved") is False:                                     # issue #14 QA XFA-5
+        return "looked, but the event log could not be written" + trace
+    if trace:
         return "looked, but the trace's last checkpoints could not be written"
     return "looked"
 

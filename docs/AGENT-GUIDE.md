@@ -93,7 +93,7 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   messages, arrivals and departures, contacts and state changes are there too, each with gameplay
   frame `f` and mission time `t`. `kinds` filters. After the engine stops or crashes, `events`
   reads the copy the bridge kept on disk (`from_files: true`, up to about a real second behind:
-  under time compression that is more mission time, except before `lua`, an acting `sexp` or
+  under time compression that is more mission time, except before `lua`, `sexp` or
   `post_event`, which write it first).
 - **Where you stand:** `sitrep`: hull, shields, energy, afterburner, ammo, target; hostiles in
   range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few

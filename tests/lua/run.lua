@@ -2579,6 +2579,31 @@ test("an_eval_mode_sexp_writes_the_disk_copies_first", function(W)
 	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "written before the sexp ran")
 end)
 
+test("a_full_chunk_is_tried_again_before_its_checkpoints_are_dropped", function(W)
+	-- QA WP14-1: at 64x a chunk reaches twice its size before any paced retry
+	local H = boot(W)
+	H.TRACE_CHUNK = 4
+	frames(H, 1)
+	local fail, real_open = true, cf.openFile
+	cf.openFile = function(name, mode, path)
+		if fail and string.match(name, "^trace%-") then fail = false return nil end
+		return real_open(name, mode, path)
+	end
+	for k = 11, 18 do W.mission_time = k frames(H, 1) end    -- the fill write fails once
+	cf.openFile = real_open
+	eq(H.evlog.counts.trace_write_failed, nil, "nothing dropped: the retry at 2x landed")
+	eq(H.trace.n, 9, "every checkpoint kept")
+end)
+
+test("the_stop_s_look_writes_the_copies_even_when_the_engine_looks_itself", function(W)
+	-- QA WP14-9: from unpaused gameplay with both hooks the look returns early
+	local H = boot(W, { hooks = ALL_HOOKS })
+	one_waiting(H, W)
+	local r = H.handlers.closing_look()
+	eq(r.looked, false, "the engine's own look")
+	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "the waiting checkpoint written anyway")
+end)
+
 test("trace_status_counts_what_is_on_disk", function(W)
 	-- QA TA14-7, XFA-2, CR14-4, SL-3: checkpoints taken vs on disk
 	local H = boot(W)
