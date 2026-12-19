@@ -37,6 +37,9 @@ AUTO_CLEAN_AGE = 86400.0   # each launch deletes finished runs older than a day 
 AUTO_CLEAN_CRASHED_AGE = 7 * 86400.0
 # Extra engine arguments the caller may not pass (contract C10), see _check_extra_args.
 _HARNESS_ONLY_ARGS = ("-portable_mode", "-mod", "-start_mission", "-pilot",
+                      # The engine's own campaign flag (cmdline.cpp): --campaign is the checked
+                      # way in, and the bridge's handoff records follow only that (QA XFN-6).
+                      "-campaign",
                       # Multiplayer flags (QA SA-2): from an ordinary session they would start a
                       # server or host on the REAL network; --match/--role is the only way in.
                       "-standalone", "-startgame", "-connect", "-port", "-gamename", "-closed",
@@ -58,7 +61,7 @@ _RUNNER_POLL = 0.1
 _SIDE_NAME = re.compile(r"^[0-9a-f]{8}$")   # token_hex(4), how fred/docs/frame_stats name them
 _SWITCH_NAMES = ("skip_movies", "pilot_mode", "pilot_name", "dismiss_popups",
                  "skip_command_briefing", "skip_briefing", "noninteractive",
-                 "pilot_multi", "multi_role", "multi_launch")
+                 "pilot_multi", "multi_role", "multi_launch", "campaign")
 ROLES = ("standalone", "host", "client")
 DEFAULT_GAME_PORT = 7808                      # DEFAULT_GAME_PORT in the engine's psnet2.h
 DEFAULT_WEB_PORT = 8080                       # webapiPort in the engine's multi_options.h
@@ -102,6 +105,9 @@ class LaunchRequest:
     # can reuse it); 0 passes no -seed (the engine seeds from the clock). Ignored by multiplayer
     # sessions and qtFRED: the engine seeds a netgame from the netgame itself.
     seed: int | None = None
+    # A campaign file (e.g. "FreeSpace2.fc2", issue #68): the bridge loads it at the main hall and
+    # starts its current mission, as the ready room's Continue does. Takes the place of --mission.
+    campaign: str | None = None
 
     @property
     def pilot_multi(self) -> bool:
@@ -653,7 +659,7 @@ def _run_folder_pilot_files(root: Path, rel: str, name: str) -> dict[str, bytes]
     return out
 
 
-def _copy_pilot(src: Path, name: str, prefs: Path) -> None:
+def _copy_pilot(src: Path, name: str, prefs: Path) -> list[str]:
     """Copy one pilot's files (NAME.json, NAME.*.csg) from a players folder into the session
     (a fresh prefs folder no engine has run in yet): through safefs from an engine-written
     folder, with shutil.copy2 (contents, mode and times, QA CR2-3) from a folder the user named."""
@@ -667,12 +673,58 @@ def _copy_pilot(src: Path, name: str, prefs: Path) -> None:
     if not strict and not loose:
         raise HarnessError(EXIT_LAUNCH, f"no pilot files for {name} in {src}",
                            "point --pilot-source at a data/players folder that has NAME.json")
+    names = sorted(strict) if strict else [f.name for f in loose or []]
+    if f"{name}.json" not in names:
+        # A pilot without its .json is no pilot (the engine would start the session at the pilot
+        # screen); in a run folder this is a read that failed, which must not pass as a copy that
+        # merely lost its campaign files (QA XFA-6).
+        raise HarnessError(EXIT_LAUNCH, f"{name}.json could not be read from {src}",
+                           "point --pilot-source at a data/players folder that has NAME.json, "
+                           "from a session that has stopped")
     dest = prefs / "data" / "players"
     dest.mkdir(parents=True, exist_ok=True)
     for file_name, data in (strict or {}).items():
         (dest / file_name).write_bytes(data)
     for f in loose or []:
         shutil.copy2(f, dest / f.name)
+    return names
+
+
+# The pilot files a session was launched with, kept in its run folder (not its prefs folder,
+# which the engine rewrites: it saves a campaign's file as each mission starts). `replay` copies
+# the pilot from here, so a replay starts where the original run started (QA CR-2, converged).
+PILOT_AT_LAUNCH = "pilot-at-launch"
+
+
+def _keep_pilot_at_launch(sess: session.Session, names: list[str]) -> None:
+    """Copy the pilot files just put into the session's prefs into its run folder (see
+    PILOT_AT_LAUNCH). Read back from the prefs folder through safefs: no engine has run in it yet,
+    but it is a folder engines write."""
+    keep = session.run_dir(sess) / PILOT_AT_LAUNCH
+    keep.mkdir(exist_ok=True)
+    prefs = session.prefs_dir(sess)
+    for n in names:
+        (keep / n).write_bytes(safefs.read(prefs, f"data/players/{n}")[0])
+
+
+def _campaign_save_note(req: "LaunchRequest", sess: session.Session) -> str | None:
+    """A warning when a --campaign launch with a copied pilot has no save for that campaign: the
+    engine then starts the campaign from its first mission, which looks like a resume that worked
+    (QA XFA-6). Decided from what was COPIED (the session's PILOT_AT_LAUNCH folder), not from the
+    source's listing: the strict copy skips a link or an unreadable file, and a save skipped that
+    way must warn too (QA FR-6)."""
+    if not (req.campaign and req.pilot_source):
+        return None
+    want = f"{req.pilot_name}.{req.campaign}.csg".lower()
+    try:
+        names = [n.lower() for n in os.listdir(session.run_dir(sess) / PILOT_AT_LAUNCH)]
+    except OSError:
+        names = []
+    if want in names:
+        return None
+    return (f"no saved {req.campaign} campaign for {req.pilot_name} was copied from "
+            "--pilot-source (missing, a link, or unreadable): the campaign starts from its first "
+            "mission")
 
 
 def _inside(path: str, root: Path) -> bool:
@@ -805,6 +857,15 @@ def _check_match_room(req: LaunchRequest) -> None:
 _GAME_NAME_RE = re.compile(r"^[A-Za-z0-9_.'!]+$")
 _CONNECT_RE = re.compile(r"^(\d{1,3}(\.\d{1,3}){3}|\[[0-9A-Fa-f:]+\]):\d{1,5}$")
 _MISSION_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+# Engine buffers (FSO globalincs/pstypes.h MAX_FILENAME_LEN = 32): a longer name overflows a
+# strcpy_s, whose handler is Error(), and the engine ends (QA CR-3 / TA-4 / SL-4 / XFA-8 / XFN-5).
+# -start_mission is copied into Game_current_mission_filename[32] (freespace.cpp), so 31
+# characters with its extension; loadCampaign copies the campaign name into current_campaign[33]
+# and the engine then adds ".fc2" to it, so 27 keeps "name.fc2" inside 31; a pilot's callsign is
+# CALLSIGN_LEN (27, globals.h: 32 less ".json" and its NUL).
+_MAX_MISSION_NAME = 31
+_MAX_CAMPAIGN_NAME = 27
+_MAX_PILOT_NAME = 27
 _SANDBOX_PILOT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 # The engine takes a port <= 1023 as its default (psnet2.cpp:441-443, psnet_init), and a port
 # is a 16-bit value, so a recorded port and the bound one would disagree (QA SA-4).
@@ -950,6 +1011,40 @@ def _check_mission_name(req: LaunchRequest) -> None:
         raise HarnessError(EXIT_USAGE, f"mission {req.mission!r} is not a plain file name",
                            "pass the mission's file name, e.g. SM1-01.fs2 (letters, digits, "
                            "_ . - and no leading - or .)")
+    if req.kind == "game" and req.mission and len(req.mission) > _MAX_MISSION_NAME:
+        raise HarnessError(EXIT_USAGE, f"mission name {req.mission!r} is longer than "
+                           f"{_MAX_MISSION_NAME} characters", "the engine's mission name buffer "
+                           "holds 31; an engine never loads a longer one")
+
+
+def _check_campaign(req: LaunchRequest) -> None:
+    """Refuse (EXIT_USAGE) a --campaign the bridge could not carry out, and normalise its name.
+
+    The bridge loads the campaign onto the session's pilot at the main hall (issue #68), so the
+    session needs a pilot the harness creates or copies (the chooser would wait for a human), no
+    -start_mission (which skips the main hall) and a single-player game. The name keeps the
+    mission names' rules (a plain file name); ".fc2" is dropped because the engine adds it
+    (cf_add_ext in mission_campaign_load) and the pilot file stores the bare name.
+    """
+    if req.campaign is None:
+        return
+    if req.kind != "game" or req.role is not None or req.mission:
+        raise HarnessError(EXIT_USAGE, "--campaign is for a single-player game session, without "
+                           "--mission, --role or --qtfred",
+                           "a campaign starts at its own first (or saved) mission")
+    if not _MISSION_RE.fullmatch(req.campaign):
+        raise HarnessError(EXIT_USAGE, f"campaign {req.campaign!r} is not a plain file name",
+                           "pass the campaign's file name, e.g. FreeSpace2.fc2")
+    bare = req.campaign[:-4] if req.campaign.lower().endswith(".fc2") else req.campaign
+    if len(bare) > _MAX_CAMPAIGN_NAME:
+        raise HarnessError(EXIT_USAGE, f"campaign name {bare!r} is longer than "
+                           f"{_MAX_CAMPAIGN_NAME} characters", "the engine stores a campaign's "
+                           "name in a 32-byte buffer and ends when it overflows")
+    if req.pilot_mode == "chooser":
+        raise HarnessError(EXIT_USAGE, "--campaign needs a pilot the harness sets up",
+                           "pass --pilot create:NAME, or existing:NAME with --pilot-source to "
+                           "continue a campaign from an earlier session's pilot")
+    req.campaign = bare
 
 
 def _check_multi_values(req: LaunchRequest) -> None:
@@ -1028,6 +1123,7 @@ def _validate(req: LaunchRequest) -> None:
     _check_folders(req)
     _check_extra_args(req)
     _check_mission_name(req)
+    _check_campaign(req)
     # Role first (QA CR-9): it checks --match/--role pairing before anything reads the match,
     # which the network check does for a match session.
     _check_role(req)
@@ -1044,6 +1140,9 @@ def _validate(req: LaunchRequest) -> None:
         raise HarnessError(EXIT_USAGE, f"seed {req.seed!r} is not 0..{SEED_MAX}",
                            "--seed N picks the engine's -seed; 0 passes none; leave it out for "
                            "a random one")
+    if len(req.pilot_name) > _MAX_PILOT_NAME:
+        raise HarnessError(EXIT_USAGE, f"pilot name {req.pilot_name!r} is longer than "
+                           f"{_MAX_PILOT_NAME} characters", "the engine's callsign limit is 27")
     if any(c in req.pilot_name for c in "*?["):
         # The name selects the pilot's files by prefix; a glob character would widen that
         # selection to other files of the folder (QA SA-3, Phase B refinement b).
@@ -1293,7 +1392,8 @@ def _prepare(req: LaunchRequest,
                                           sess.web_user, sess.web_password,
                                           str(web_root) if web_root else None), encoding="utf-8")
         if req.pilot_source:
-            _copy_pilot(Path(req.pilot_source), req.pilot_name, session.prefs_dir(sess))
+            _keep_pilot_at_launch(sess, _copy_pilot(Path(req.pilot_source), req.pilot_name,
+                                                    session.prefs_dir(sess)))
         if req.sound:
             module = sound.create_sink(sess.id)
 
@@ -1441,7 +1541,7 @@ def _start(req: LaunchRequest) -> tuple[session.Session, bool]:
     props = scope.caps(runtime_sec=req.runtime_sec + RUNTIME_BACKSTOP_SEC)
     memory_max = next((p.split("=", 1)[1] for p in props if p.startswith("MemoryMax=")), None)
     with session.file_lock(paths.runtime_root() / "launch.lock", _LOCK_WAIT):
-        _auto_cleanup()
+        _auto_cleanup(req.pilot_source)
         check_capacity()
         sess, refreshed = _prepare(req, memory_max)
         try:
@@ -1702,6 +1802,9 @@ def launch(req: LaunchRequest) -> dict:
         if sess.sound:
             routing = sound.verify_routing(sess.engine_pid or 0, sess.id)
         warnings = _warnings(req, found) + _run_by_its_script(sess)
+        save_note = _campaign_save_note(req, sess)
+        if save_note:
+            warnings.append(save_note)
         dropped = _dropped_seed(req, sess.switches)
         if dropped:
             warnings.append(dropped)
@@ -1835,6 +1938,10 @@ def status(sid: str) -> dict:
     # (QA SA-2/SA-4/CR-7).
     up = sess.role == "standalone" and network == "alive"
     out = {**record, "alive": alive(sess), "heartbeat": hb, "heartbeat_age_sec": age,
+           # Where this session's pilot lives: the --pilot-source that continues its campaign
+           # (on disk for a sandbox session, QA XFA-5 / CR-10). None for qtFRED.
+           "pilot_source": (str(session.prefs_dir(sess) / "data" / "players")
+                            if sess.kind == "game" else None),
            "stale": None if age is None else age > STALE_SEC, "match_network": network,
            "listening": listening(sess) if up else None,
            "web_panel": web_panel(sess) if up and web_panel_up(sess) else None}
@@ -2131,7 +2238,8 @@ def list_all() -> dict:
         if s.status in ("starting", "running") and _network_state(s) == "dead":
             status = "dead-network"          # same read-time rule as status() (QA TA-4)
         rows.append({"id": s.id, "kind": s.kind, "status": status, "alive": alive(s),
-                     "mission": s.mission, "renderer": s.renderer, "role": s.role,
+                     "mission": s.mission, "campaign": s.switches.get("campaign"),
+                     "renderer": s.renderer, "role": s.role,
                      "network": s.network,
                      "match": s.match})
     return {"sessions": rows}
@@ -2272,7 +2380,12 @@ def _ended_cleanly(s: session.Session) -> bool:
             and (s.exit_info or {}).get("returncode") == 0)
 
 
-def _auto_cleanup() -> None:
+def _holds(s: session.Session, path: str) -> bool:
+    """True if `path` lies in the session's run folder or its prefs folder (links resolved)."""
+    return any(_inside(path, folder) for folder in (session.run_dir(s), session.prefs_dir(s)))
+
+
+def _auto_cleanup(keep: str | None = None) -> None:
     """Run cleanup's body with AUTO_CLEAN_AGE / AUTO_CLEAN_CRASHED_AGE; the caller holds
     launch.lock (_start).
 
@@ -2281,9 +2394,11 @@ def _auto_cleanup() -> None:
     moment run folders are made, so their number stays bounded by about a day of launches. WHY
     before _prepare: the session being launched has no record yet, so it can never be picked.
     A failure never fails the launch: it is printed on stderr and the next launch retries.
+    `keep`: the launch's --pilot-source. The session it lies in is spared, or a resume from a
+    day-old run would delete its own save just before copying it (QA XFA-4 / XFN-3).
     """
     try:
-        out = _cleanup_locked(AUTO_CLEAN_AGE, AUTO_CLEAN_CRASHED_AGE)
+        out = _cleanup_locked(AUTO_CLEAN_AGE, AUTO_CLEAN_CRASHED_AGE, keep=keep)
     except (HarnessError, OSError) as e:
         msg = e.message if isinstance(e, HarnessError) else str(e)
         sys.stderr.write(f"fsoctl: automatic cleanup failed: {msg}\n")
@@ -2382,9 +2497,11 @@ def _end_unattended(now: float) -> list[dict]:
     return not_ended
 
 
-def _cleanup_locked(older_than_sec: float, crashed_older_than_sec: float | None = None) -> dict:
+def _cleanup_locked(older_than_sec: float, crashed_older_than_sec: float | None = None,
+                    keep: str | None = None) -> dict:
     """cleanup()'s body; the caller holds launch.lock. With `crashed_older_than_sec`, a session
-    that did not end cleanly (_ended_cleanly) is kept until it is at least that old."""
+    that did not end cleanly (_ended_cleanly) is kept until it is at least that old. A session
+    whose run or prefs folder holds the path `keep` is kept (_auto_cleanup)."""
     removed, kept, failed = [], [], []
     now = time.time()
     if not platform.GROUP_TIME_LIMIT:
@@ -2392,6 +2509,9 @@ def _cleanup_locked(older_than_sec: float, crashed_older_than_sec: float | None 
         # passes on the JSON and drops stderr.
         failed += _end_unattended(now)
     for s in session.list_sessions():
+        if keep and _holds(s, keep):
+            kept.append(s)
+            continue
         # The crash check first: it is a field read, _removable asks systemd.
         if ((crashed_older_than_sec is not None and now - s.created < crashed_older_than_sec
                 and not _ended_cleanly(s))
@@ -2477,6 +2597,8 @@ def _configure_launch(p: argparse.ArgumentParser) -> None:
     p.add_argument("--binary", help="engine or qtFRED binary (default $FSO_BIN / $QTFRED_BIN)")
     p.add_argument("--qtfred", action="store_true", help="launch qtFRED instead of the game")
     p.add_argument("--mission", help="mission file, e.g. SM1-01.fs2 (skips the main hall)")
+    p.add_argument("--campaign", help="campaign file, e.g. FreeSpace2.fc2: start its current "
+                   "mission from the main hall (needs --pilot create:NAME or existing:NAME)")
     p.add_argument("--mods", default="", help="comma-separated mod folders, e.g. MVPS-4.7.3")
     p.add_argument("--vulkan", action="store_true", help="use the Vulkan renderer")
     p.add_argument("--display", choices=display.CHOICES, default="auto",
@@ -2537,7 +2659,7 @@ def _cli_launch(args: argparse.Namespace) -> dict:
         ready_timeout=args.ready_timeout, match=args.match, role=args.role, port=args.port,
         connect=args.connect, game_name=args.game_name, closed=args.closed,
         network=args.network, sound=args.sound, visible=args.visible, display=args.display,
-        seed=args.seed)
+        seed=args.seed, campaign=args.campaign)
     # The update notice is asked for HERE, before a session exists, and only for `fsoctl launch`:
     # the check can wait on the network, and a cancel during that wait must have nothing to leak
     # (inside launch() it would come after the engine is up, outside launch's own cleanup); and

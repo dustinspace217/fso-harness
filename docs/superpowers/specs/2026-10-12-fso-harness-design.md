@@ -64,6 +64,7 @@ agent (any MCP client)
 | pilot = create NAME | bridge in pilot select calls ui.PilotSelect.createPilot + selectPilot |
 | dismiss_popups | bridge answers popups in On Dialog Frame with their default choice and logs each one's text |
 | skip_mainhall MISSION | `-start_mission MISSION` |
+| campaign FILE | no `-start_mission`; at the main hall the bridge calls player:loadCampaign and posts GS_EVENT_NEW_CAMPAIGN; one "campaign" event record per briefing, debriefing and red alert screen (issue #68, probe-results 30) |
 | skip_command_briefing | bridge posts GS_EVENT_START_BRIEFING (or GS_EVENT_RED_ALERT for red-alert missions); a fiction viewer before it gets the event its own Accept posts (issue #60, probe-results 28) |
 | skip_briefing | bridge calls ui.Briefing.commitToMission(); a blocking validation popup is reported, not hidden |
 Each switch is independent so any stage can be tested on its own.

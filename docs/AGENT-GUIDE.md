@@ -362,6 +362,90 @@ launch's seed (examples/pilot/pilot.lua `make_rng`).
    `last_row_t` beside `now` (a gap means rows stopped, e.g. no player ship). 60 s at 1 Hz is
    about 4.6 KB.
 
+## Play a campaign
+
+Flies a campaign mission after mission, from its first briefing or from a saved pilot, and says
+what each handoff carried over (issue #68).
+
+- Start: `launch --campaign FreeSpace2.fc2 --pilot create:Camp` plus the skips you want
+  (`--skip-movies --skip-command-briefing --skip-briefing --dismiss-popups`, and `--allow-eval`
+  for the loop and main-hall steps below; without `--dismiss-popups` a new pilot's tips popup
+  holds the main hall and the start waits behind it). The bridge loads the campaign onto the
+  pilot at the main hall and starts its current mission, as the ready room's Continue does.
+  `status`'s `heartbeat.switches.campaign` (the launch reply's `switches.campaign` is only the
+  name asked for) reads `starting` while it waits (with the heartbeat's `popup` set, a popup
+  holds the start: answer it), `done` once the mission's first screen (or a
+  loop offer: a pilot that declined a loop and stopped in the next mission gets that offer again,
+  as the ready room's Continue gives it; that record's `mission` and `previous` both name the
+  mission that offered it) is up,
+  `failed: ...` when it did not start (a wrong name or a missing mod, or a campaign that is over or
+  has no missions: bridge_info's popups say which). A campaign file the engine cannot parse ends
+  the engine at startup (it reads every campaign file then): `crash_report` shows the line.
+- Each handoff leaves one record: `events --kinds campaign`. `screen` is `briefing`, `debriefing`,
+  `red_alert` or `loop_brief`; every record has `campaign`, `mission` and `previous`.
+  - A debriefing and a loop offer have `next`: the campaign's main branch (null after its last
+    mission). A loop offer can still send you elsewhere; a lost mission that the campaign repeats
+    names itself.
+  - A briefing has `ships` and `weapons` (the classes left in the loadout pool, with counts:
+    what the loadout did not put on the player's wings; on a replayed mission that loadout is the
+    previous attempt's) and `allowed_ships` / `allowed_weapons`: every class the campaign allows so
+    far, which is how an unlock shows, whether or not this mission stocks it.
+  - A visit to ship or weapon select, options, the hotkey screen or medals and back is the same
+    handoff, not a new record. No records in a simulator mission started from the main hall.
+  - A mission flagged for no debriefing accepts before the bridge gets a frame, so it leaves no
+    debriefing record (unless it was lost and must be replayed); the next briefing's `previous`
+    names it.
+  - A mission flagged for no briefing commits before the bridge gets a frame too: no briefing or
+    red_alert record for it. The debriefing before it named it as `next`, and the next briefing's
+    `allowed_*` lists carry its unlocks.
+  - Launch with `--skip-movies` for campaign play: a cutscene before the debriefing runs frames
+    before the debriefing is set up, and the record's `next` would then name the mission just
+    flown.
+- Never read `ui.ShipWepSelect.Ship_Pool`, `Weapon_Pool` or `Loadout_Wings` with `lua` yourself:
+  they exist only from a fiction viewer, command briefing, briefing or red alert screen's entry
+  until the loadout screens close,
+  and a read at any other moment ends the game (no pcall catches it). The briefing record is the
+  safe copy. Under SCPUI (MVPS 5) the briefing leaves the pools empty until its own loadout
+  screen fills them, so the record has `ships`/`weapons` null and a `pools_note`; the
+  `allowed_*` lists still hold.
+- Finish a mission as you would any other (fly it, or `sexp` for test endings). At the
+  debriefing, Accept is `keys ctrl+Return` (the button's own hotkey); there is no Lua way that is
+  safe on the stock screen (On Windows, below). A lost mission cannot be accepted: the engine
+  asks "Return to Debriefing / Go to Flight Deck / Replay Mission", which `--dismiss-popups`
+  answers with the first. To replay it on the stock screen, `post_event GS_EVENT_START_GAME` at
+  the debriefing
+  (`allow_eval`; exactly what its Replay Mission button posts for a mission that must be
+  replayed, missiondebrief.cpp debrief_replay_pressed; read from the source, not run), or click
+  that button (`screenshot` first; Linux only). It replays a won mission too, without asking:
+  Accept is `keys ctrl+Return`. Under SCPUI (MVPS 5) a raw event skips the debriefing's close
+  (the lost attempt's stats stay in the pilot), so the bridge refuses it there; replay with
+  `lua 'ui.Debriefing.clearMissionStats() ui.Debriefing.replayMission(true)'`, what SCPUI's own
+  button does (read from its source, not run). Or `stop` and continue from the saved point
+  (below).
+- A loop offer (`loop_brief`) waits for a choice. On the stock screen: decline with
+  `post_event GS_EVENT_START_GAME` (exactly what its Decline posts); take the loop by clicking its
+  Accept (`screenshot` first). Do not use `ui.LoopBrief.setLoopChoice` there: it closes the
+  mission itself, and leaving the screen closes it a second time (missionloopbrief.cpp), which
+  corrupts the campaign's record of it. Only under SCPUI, whose loop screen skips that close,
+  is `setLoopChoice(true)` then `GS_EVENT_START_GAME` the way (it is what SCPUI's own screen does).
+- Continue later from a saved point: the engine saves the pilot's campaign file when each mission
+  starts. `stop` the old session, then launch again with `--campaign <same> --pilot
+  existing:<name> --pilot-source <the old session's status pilot_source>`. That session starts at
+  the mission the old one had reached; the reply warns when the folder holds no save for that
+  campaign (it would start from the first mission). The old run folder lasts until `cleanup` or a
+  day of other launches (a launch never removes the one it copies from); it lives on the runtime
+  root, which is in memory on Linux, so copy the two pilot files (`<name>.json`,
+  `<name>.<campaign>.csg`) somewhere lasting to keep a save past a reboot. `replay` of such a
+  session starts from the pilot it was launched with, not from where it ended.
+- To start at a later mission of a fresh campaign, from the main hall (`allow_eval`; a
+  `--campaign` session leaves the main hall at once, so first `post_event GS_EVENT_END_GAME`
+  from gameplay or the stock debriefing (not SCPUI's), never from the pause screen or a
+  briefing, where the engine would end (the bridge refuses it there), and wait for GS_STATE_MAIN_MENU):
+  `lua 'return ca.jumpToMission("SM1-01.fs2", false, true)'` (false: earlier missions count as
+  skipped; true: keep the campaign's own loadout instead of unlocking every class). Check that it
+  returns true: a wrong name returns false after marking every mission skipped, until the
+  campaign is loaded again.
+
 ## Reproduce a multiplayer bug
 
 Every multiplayer session runs inside a *match*. By default a match is on the machine's real
@@ -482,6 +566,7 @@ every limit and its reason):
   "channel tampered" is the other message, and means what it says on every system.
 - A session whose `ended_by` is "runner_lost", "runner_error" or "abandoned_start" was ended
   by the harness itself, not by the game: `crash_report` says which and where to look.
+- A `--campaign` session stops at its first debriefing: Accept needs `keys`, refused here.
 
 ## Things that will surprise you
 

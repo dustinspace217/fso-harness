@@ -731,3 +731,65 @@ count at `On Gameplay Start` (tests/test_prime_pointer_engine.py), SM1-01 with e
   did not (SetForegroundWindow returned false, even after AttachThreadInput), and SendInput from
   that desktop returned 0 with error 5.
 
+## 30. Campaigns from the main hall, the handoff screens and the loadout pools (2026-12-18, issue #68)
+
+Measured on a 26.1 build with the stock FreeSpace 2 campaign (tests/test_campaign_engine.py) and
+read from source (`scripting/api/objs/player.cpp` loadCampaign, `freespace2/freespace.cpp`
+GS_EVENT_NEW_CAMPAIGN, `missionui/missionscreencommon.cpp`, `scripting/api/libs/ui.cpp`,
+`missionui/missiondebrief.cpp`):
+- `player:loadCampaign(name)` (fs2open e9b2047769, 2021-03) stores the name on the pilot, loads the
+  campaign with the pilot's save, and posts GS_EVENT_MAIN_MENU; it returns true for any valid
+  player, whether or not the file loaded. GS_EVENT_NEW_CAMPAIGN (the ready room's Continue) then
+  starts the campaign's current mission; when the campaign cannot be loaded it does nothing and the
+  game stays at the main hall. A new pilot's Training-1 started this way with every skip.
+- The campaign file is saved as each mission starts (the pilot's `NAME.<campaign>.csg` changed as
+  SM1-01 began), so a second session given the first one's `data/players` and the same campaign
+  starts at the mission the first had reached.
+- `ui.ShipWepSelect.Ship_Pool` / `Weapon_Pool` (FSO PR #4698, 2022-09) read through `Ss_pool` /
+  `Wl_pool`, which `common_select_init` sets when a briefing opens and `common_select_close` clears
+  (through `common_reset_team_pointers`); the indexers dereference them unchecked, so a read outside a briefing ends the game. Read
+  on the briefing's second frame they held what the default loadout left: SM1-01's `+Weaponry Pool`
+  lists Subach HL-7 4, Akheton SDG 4, Rockeye 35, Tempest 970, and the pool read Akheton SDG 4,
+  Rockeye 15, Tempest 650. A class the mission does not offer reads -1 (ships) or 0 (weapons).
+- `ca.getNextMissionFilename()` names the mission being played until the debriefing opens
+  (`debrief_init` calls `mission_campaign_eval_next_mission`); there it names where Accept goes.
+  Training-1 ended at once (goals failed) named Training-1 again. Names from `ca` keep ".fs2";
+  `mn.getMissionFilename()` does not.
+- The stock debriefing's Accept is Ctrl+Enter (`set_hotkey(KEY_CTRLED+KEY_ENTER)`); a failed mission
+  raises "You have failed this mission and cannot accept" (Return to Debriefing / Go to Flight Deck
+  / Replay Mission). Both the hotkey and a click raised it. `ui.Debriefing.acceptMission` calls
+  `debrief_close` itself and is meant for scripted debriefings.
+- `ca.jumpToMission(file, false, true)` from the main hall marks earlier missions skipped, keeps the
+  campaign's loadout and posts GS_EVENT_START_GAME; SM1-01's briefing then reported previous
+  Training-3.
+- (QA round, same day) The red alert screen and the debriefing are set up when their state is
+  entered (`game_enter_state`: `common_select_init` and `red_alert_init`, `debrief_init`), and a
+  skip or a mission flagged for no debriefing can leave them on their first frame, so a record
+  taken there must be taken on that frame. The red alert screen has live pools too.
+  `GS_STATE_BRIEFING` is re-entered from team, ship and weapon select, options and gameplay help,
+  and `GS_STATE_DEBRIEF` from medals and options, without a new handoff (the engine's own lists in
+  `game_enter_state`). A won copy of SM1-01 (goal formula `( true )`) in a three-mission scratch
+  campaign handed off through `keys ctrl+Return`; `allow-weapon "Prometheus S"` in the first
+  mission showed in the second briefing's `AllowedInCampaign` classes (FSO 2023-08); the third, a
+  red-alert mission, was recorded with every skip on. A campaign file without `#End` ends the
+  engine at startup ("Required token = [#End] or [$Mission:]", parselo.cpp).
+- Lua library names can be tested without the fatal lookup: an engine library's functions and
+  sublibraries sit in the raw table `getmetatable(lib).__ademembers` (scripting/ade.cpp), so
+  `rawget` on it answers present/absent (probed on a 26.1 build: `ui.MultiSync`,
+  `ui.MultiSync.startCountdown`, `ba.postGameEvent`, `engine.addHook` present, a made-up name
+  absent). Virtual variables (`ba.MultiplayerMode`) are not in it, and a class handle's fields
+  (`AllowedInCampaign`) are not library names.
+- With SCPUI loaded (MVPS 5.0.3 + SCPUI 1.1.4, 26.1 build, 2026-12-18) the briefing record's pool
+  read did not crash, but SM1-01's pools read 0 of every class for seconds into the briefing:
+  SCPUI's briefing sets the pointer up (ui.Briefing.initBriefing) and fills the pools in its own
+  loadout screen. The bridge leaves the pools out of the record when SCPUI is loaded. The fiction
+  viewer and the command briefing also set the pools up (common_select_init in game_enter_state).
+- A mission flagged for no debriefing accepts inside `debrief_do_frame` before `gr_flip`
+  (missiondebrief.cpp), and the bridge runs from On Frame (called by `gr_flip`), so it never
+  sees that debriefing. `ui.LoopBrief.setLoopChoice` sets the loop fields and closes the mission
+  (mission_campaign_mission_over) but posts no event; leaving the stock loop screen runs
+  loop_brief_close, which closes it again, so on the stock screen it must not be used. SCPUI's
+  loop screen posts GS_EVENT_START_GAME after it, and its On State End override skips
+  loop_brief_close. A pre-debriefing cutscene flips frames while GS_STATE_DEBRIEF is current and
+  before debrief_init (movie.cpp, freespace.cpp game_enter_state): with movies on, the debriefing
+  record's `next` can still name the mission flown (read from source, not run).

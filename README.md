@@ -459,7 +459,7 @@ reports them.
 | | |
 |---|---|
 | **Sessions** | `launch`, `status`, `stop`, `list`, `cleanup` |
-| **Startup stages** (launch flags, each independent) | `--skip-movies`, `--pilot chooser\|existing:NAME\|create:NAME`, `--dismiss-popups`, `--mission` (skips the main hall), `--skip-command-briefing` (also skips a fiction viewer, which comes before it), `--skip-briefing` (also the red alert screen) |
+| **Startup stages** (launch flags, each independent) | `--skip-movies`, `--pilot chooser\|existing:NAME\|create:NAME`, `--dismiss-popups`, `--mission` (skips the main hall), `--campaign` (starts a campaign's current mission from the main hall; `events --kinds campaign` reports each handoff), `--skip-command-briefing` (also skips a fiction viewer, which comes before it), `--skip-briefing` (also the red alert screen) |
 | **Look** | `screenshot` (crop/scale), `log` (tail, grep, problems: warnings/errors/asserts/Lua errors), `state` (game state, mission time, player, ships with position/forward vector/hull/shields/target, goals, events) |
 | **Act** | `sexp` (eval / number / run), `pilot` (axes and fire for N mission seconds), `autopilot on\|off`, `time` (compression %, pause, resume), `keys`, `click`, `drag`, `scroll`, `answer_popup`, `lua` and `post_event` (only with `--allow-eval`, audited) |
 | **Wait** | `wait_for` state / mission_time / event_true / event_false / goal / destroyed / departed / collision / damage (with target, attacker, lethal filters) / log regex (always bounded); `advance` (run N mission seconds or until a condition or interrupt, then pause) |
@@ -689,6 +689,12 @@ real match is reachable from the LAN like the stock game, but no LAN peer is set
 
 ## Limits (honest list)
 
+- **A campaign needs `keys` to pass a debriefing.** The stock debriefing's Accept has no safe Lua
+  call (`ui.Debriefing.acceptMission` closes the screen a second time), so `--campaign` sessions
+  on Windows, where input verbs are refused, stop at their first debriefing.
+- **`--campaign` needs an engine from 2023-08 or later.** Its briefing records read the loadout
+  pools (FSO PR #4698, 2022-09) and each class's `AllowedInCampaign` (2023-08); on an older
+  engine the session ends at its first briefing (a name the engine lacks is fatal).
 - **The briefing skips need an engine from 2022-09 or later; multiplayer automation one from
   2024-04-17.** `--skip-briefing` calls `ui.Briefing.commitToMission` (FSO PR #4656, 2022-09);
   `--skip-command-briefing` reads `mn.isRedAlertMission` (2020-08) and `mn.hasCommandBriefing`

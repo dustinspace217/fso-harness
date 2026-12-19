@@ -263,7 +263,8 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
            role: str | None = None, port: int | None = None, connect: str | None = None,
            game_name: str | None = None, closed: bool = False,
            network: str | None = None, sound: bool = False, visible: bool = False,
-           display: str | None = None, seed: int | None = None) -> str:
+           display: str | None = None, seed: int | None = None,
+           campaign: str | None = None) -> str:
     """Start a game (or qtFRED) session on a private virtual display; returns its id once ready.
     On Windows the session runs on a hidden desktop of its own; visible=true (Windows only)
     puts the game window on the user's desktop instead.
@@ -282,7 +283,12 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
     | "create:NAME". mods: comma-separated mod folders in FS2PATH; a package subfolder with /
     (e.g. "trollferno-1.0.0/trollferno"). Startup stages can each be skipped: skip_movies,
     dismiss_popups, skip_command_briefing (with any fiction viewer before it), skip_briefing
-    (with mission = straight into gameplay). allow_eval enables lua/post_event. interactive
+    (with mission = straight into gameplay). campaign (e.g. "FreeSpace2.fc2", instead of
+    mission; needs pilot create:NAME, or existing:NAME + pilot_source to continue an earlier
+    session's campaign): starts the campaign's current mission from the main hall; each handoff
+    leaves an event of kind "campaign" (events kinds=["campaign"]; its screen is briefing,
+    debriefing, red_alert or loop_brief); status's pilot_source continues it later; guide
+    campaign. allow_eval enables lua/post_event. interactive
     drops -noninteractive (an engine Error() then waits on a dialog instead of ending the
     session). runtime is the hard limit in seconds after which the session is killed (default
     30 min). sound=true plays the
@@ -309,7 +315,7 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
             *_opt("match", match), *_opt("role", role), *_opt("port", port),
             *_opt("connect", connect), *_opt("game-name", game_name), *_opt("closed", closed),
             *_opt("network", network), *_opt("sound", sound), *_opt("visible", visible),
-            *_opt("display", display), *_opt("seed", seed)]
+            *_opt("display", display), *_opt("seed", seed), *_opt("campaign", campaign)]
     if extra_args:
         args += ["--", *extra_args]
     return _ctl(*args, timeout=ready_timeout + LAUNCH_EXTRA_SEC)
