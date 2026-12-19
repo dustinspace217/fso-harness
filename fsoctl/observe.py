@@ -42,7 +42,7 @@ ADVANCE_UNTIL_ONLY_SEC = 600.0   # wall-clock budget of an advance with no secon
 _INTERRUPTS_MAX = 16
 _INTERRUPT = re.compile(r"(player_hit|message|death|arrive|depart|goal|event|collision)"
                         r"|player_hull_below:\d{1,3}(\.\d+)?|death:[^\x00-\x1f\x7f]{1,64}")
-# Trace files the bridge writes (fsoharness.lua trace_frame): trace-NNNN.txt in its channel
+# Trace files the bridge writes (fsoharness.lua H.flush_trace): trace-NNNN.txt in its channel
 # folder, at most TRACE_FILES of them, one JSON checkpoint per line.
 TRACE_FILES = 240              # = the bridge's H.TRACE_MAX_CHUNKS
 _TRACE_FILE_CAP = 16 * 1024 * 1024
@@ -114,7 +114,9 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
     """Return the event records a stopped or crashed session's bridge wrote to disk, in the shape
     of events(): records numbered `since` and up, at most `limit`, with "from_files": True and
     "dropped": True when the copy skips records (a write that kept failing) or was cut off at
-    its cap (QA WP-3). The copy lags the live log by about a second. Files are read through
+    its cap (QA WP-3). The copy lags the live log by up to about a REAL second, which under time
+    compression is that many mission seconds (issue #14); the bridge writes it before a lua,
+    acting sexp or post_event command, the commands that can end the engine. Files are read through
     safefs (the engine wrote them); a line that is not a JSON record is skipped."""
     sess = session.load(sid)
     if not sess.switches.get("observe"):
@@ -198,7 +200,8 @@ def summary(sid: str) -> dict:
 
 
 def trace_status(sid: str) -> dict:
-    """Return how many trace checkpoints the bridge has written, and the latest one."""
+    """Return how many trace checkpoints the bridge has taken (checkpoints) and written
+    (on_disk, after writing any that waited), and the latest one."""
     _require_observe(sid)
     return game.call(sid, "trace_status", {}, timeout=_READ_TIMEOUT)
 
@@ -358,7 +361,9 @@ def advance(sid: str, req: Advance) -> dict:
 
 def read_trace(sid: str) -> list[dict]:
     """Return a session's trace checkpoints in order (running or stopped, while its run folder
-    lasts). Files are read through safefs: the engine writes them."""
+    lasts). On a running session the files lag by up to about a real second (issue #14):
+    trace_status writes the waiting ones and reports on_disk. Files are read through safefs: the
+    engine writes them."""
     base = session.prefs_dir(session.load(sid))
     out: list[dict] = []
     for i in range(TRACE_FILES):
@@ -580,7 +585,8 @@ def _cli_summary(args: argparse.Namespace) -> dict:
     return summary(args.id)
 
 
-@register("trace_status", "how much state-hash trace the bridge has written", _cfg_id)
+@register("trace_status", "how much state-hash trace the bridge has taken and written",
+          _cfg_id)
 def _cli_trace_status(args: argparse.Namespace) -> dict:
     """CLI wrapper for trace_status()."""
     return trace_status(args.id)

@@ -25,7 +25,8 @@ def test_every_scanned_hook_installs_and_the_observation_verbs_answer(engine_env
         assert r["stopped_because"] == "time" and r["paused"] is True, r
         kinds = {e["k"] for e in observe.events(sid, 0, 500)["events"]}
         assert {"mission", "state"} <= kinds, kinds
-        assert game.call(sid, "trace_status", {}, timeout=10)["checkpoints"] > 0
+        st = game.call(sid, "trace_status", {}, timeout=10)
+        assert st["checkpoints"] > 0 and st["on_disk"] == st["checkpoints"], st   # issue #14
         logged = observe.summary(sid)["events_logged"]
     finally:
         launcher.stop(sid)
@@ -34,6 +35,8 @@ def test_every_scanned_hook_installs_and_the_observation_verbs_answer(engine_env
     assert after["dropped"] is False        # a real copy starts at record 1: nothing lost
     # everything logged up to the pause reached the disk copy (it flushes at each state change)
     assert len(after["events"]) >= logged, (len(after["events"]), logged)
+    # and the trace's checkpoints, read from the files after the stop (issue #14 QA TA14-8)
+    assert len(observe.read_trace(sid)) >= st["checkpoints"], st
 
 
 def test_two_seeded_runs_without_a_fixed_step_are_not_called_comparable(engine_env, tmp_runtime):
@@ -51,5 +54,7 @@ def test_two_seeded_runs_without_a_fixed_step_are_not_called_comparable(engine_e
             launcher.stop(sid)
     level = launcher._repeatability(session.load(ids[0]))["level"]
     assert r["comparable"] is (level == "fixed_step"), (r, level)
+    # each run left its trace on disk (issue #14 QA TA14-8): 4 s advanced, then paused
+    assert min(r["checkpoints"].values()) >= 4, r
     if r.get("first"):
         assert isinstance(r["first"].get("sample_skew_sec"), float)

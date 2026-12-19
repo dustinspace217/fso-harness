@@ -2039,7 +2039,11 @@ def _look_outcome(res: dict) -> str:
         return f"not needed: {res.get('why', 'nothing to look at')}"
     if res.get("full"):                                                      # QA FR2-4
         return "looked; the on-disk event log was already full, so these records were not saved"
-    return "looked" if res.get("saved", True) else "looked, but the event log could not be written"
+    if not res.get("saved", True):
+        return "looked, but the event log could not be written"
+    if res.get("trace_saved") is False:                                     # issue #14 QA XFA-5
+        return "looked, but the trace's last checkpoints could not be written"
+    return "looked"
 
 
 def _stop_runner_first(sess: session.Session) -> str:

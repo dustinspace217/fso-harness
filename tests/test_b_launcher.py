@@ -906,6 +906,8 @@ def test_closing_look_survives_any_error_and_says_what_happened(tmp_runtime, mon
                          "looked; the on-disk event log was already full, so these records were "
                          "not saved"),                                                # QA FR2-4
                         ({"looked": True, "saved": True}, "looked"),
+                        ({"looked": True, "saved": True, "trace_saved": False},
+                         "looked, but the trace's last checkpoints could not be written"),  # #14
                         ({"looked": True, "saved": False}, "looked, but the event log could not "
                                                           "be written"),
                         ({"looked": False, "why": "x"}, "not needed: x")):

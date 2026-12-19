@@ -637,7 +637,8 @@ def summary(id: str) -> str:
 
 @mcp.tool()
 def trace_status(id: str) -> str:
-    """How many per-second state checkpoints the bridge has written (for diverge)."""
+    """How many per-second state checkpoints the bridge has taken, and how many are on disk
+    (on_disk: what diverge reads)."""
     return _ctl("trace_status", *_pos(id), timeout=60)
 
 
