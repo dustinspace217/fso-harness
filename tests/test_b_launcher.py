@@ -854,6 +854,24 @@ def test_a_campaign_resume_launch_keeps_its_source_and_its_pilot(tmp_runtime, fs
     kept = session.run_dir(session.load(r["id"])) / launcher.PILOT_AT_LAUNCH
     assert (kept / "Camp.json").read_bytes() == b"{}"
     assert any("no saved FreeSpace2 campaign" in w for w in r["warnings"]), r["warnings"]
+    assert not any("still running" in w for w in r["warnings"]), "a stopped source is fine"
+
+
+def test_a_launch_from_a_running_session_s_pilot_says_so(tmp_runtime, fs2, scopes, monkeypatch):
+    # issue #75 QA TA-1/CR-4: the note reaches the launch reply
+    old = _aged(2, status="stopped", ended_by="stop")
+    players = session.prefs_dir(old) / "data" / "players"
+    players.mkdir(parents=True)
+    (players / "Camp.json").write_bytes(b"{}")
+    real = launcher.alive
+    monkeypatch.setattr(launcher, "alive", lambda s, _r=real: s.id == old.id or _r(s))
+    hb = {"state": "GS_STATE_MAIN_MENU", "errors": 0, "last_error": None, "switches": {}}
+    monkeypatch.setattr(channel.Channel, "wait_ready", lambda self, timeout, alive: hb)
+    monkeypatch.setattr(launcher.procs, "loaded_libraries", lambda pid: "")
+    r = launcher.launch(LaunchRequest(binary="/bin/true", campaign="FreeSpace2",
+                                      pilot_mode="existing", pilot_name="Camp",
+                                      pilot_source=str(players)))
+    assert any(f"session {old.id}, which is still running" in w for w in r["warnings"]), r
 
 
 def test_stop_asks_for_the_closing_look_first(tmp_runtime, scopes, monkeypatch):
@@ -928,22 +946,3 @@ def test_a_bridge_that_is_not_answering_is_not_asked(tmp_runtime, monkeypatch):
     for hb in (None, {"age_sec": channel.STALE_SEC + 1}):
         monkeypatch.setattr(channel.Channel, "heartbeat", lambda self, _hb=hb: _hb)
         assert launcher._closing_look(s).startswith("skipped: the bridge is not answering")
-
-
-def test_a_pilot_source_in_a_running_session_is_warned_about(tmp_runtime, monkeypatch):
-    # issue #75: a running engine rewrites the campaign save as each mission starts
-    src = _mk(status="running")
-    players = session.prefs_dir(src) / "data" / "players"
-    players.mkdir(parents=True)
-    new = _mk(status="starting")
-    req = LaunchRequest(binary="/bin/true", campaign="FreeSpace2", pilot_mode="existing",
-                        pilot_name="Camp", pilot_source=str(players))
-    monkeypatch.setattr(launcher, "alive", lambda sess: sess.id == src.id)
-    note = launcher._live_source_note(req, new)
-    assert note and src.id in note and "still running" in note
-    monkeypatch.setattr(launcher, "alive", lambda sess: False)
-    assert launcher._live_source_note(req, new) is None, "a stopped source is fine"
-    elsewhere = LaunchRequest(binary="/bin/true", pilot_mode="existing", pilot_name="Camp",
-                              pilot_source=str(tmp_runtime))
-    monkeypatch.setattr(launcher, "alive", lambda sess: True)
-    assert launcher._live_source_note(elsewhere, new) is None, "a folder no session holds"

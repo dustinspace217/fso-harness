@@ -707,20 +707,28 @@ def _keep_pilot_at_launch(sess: session.Session, names: list[str]) -> None:
         (keep / n).write_bytes(safefs.read(prefs, f"data/players/{n}")[0])
 
 
-def _live_source_note(req: "LaunchRequest", sess: session.Session) -> str | None:
-    """A warning when the session that holds --pilot-source still runs (issue #75): a running
-    engine rewrites the pilot's campaign save as each mission starts, so a copy taken from it can
-    catch a half-written file. A warning, not a refusal: copying from a session sitting in a menu
-    is safe, and the guide already says to stop the old session first. Asked after the copy, at
-    the end of the launch; a source session ended in between goes unmentioned."""
+def _live_source_note(req: "LaunchRequest") -> str | None:
+    """A warning when --pilot-source lies in the prefs folder of a session that still runs
+    (issue #75): a running engine rewrites the pilot's campaign save as each mission starts, so a
+    copy taken from it can catch a half-written file. A warning, not a refusal (the issue allows
+    either; the guide already says to stop the old session first).
+
+    Asked by launch() just before _start, so at the moment of the copy (moments later, under the
+    launch lock), not after the engine is up (QA CR-2). Only the prefs folder counts: the run
+    folder's pilot-at-launch copy, which replay names, is never written by an engine (QA CR-1).
+    A lookup that fails gives a note saying so, never a failed launch (QA CR-3/TA-2): this
+    function only warns."""
     if not req.pilot_source:
         return None
-    for other in session.list_sessions():
-        if other.id != sess.id and _holds(other, req.pilot_source) and alive(other):
-            return (f"--pilot-source lies in session {other.id}, which is still running: its "
-                    "engine rewrites the campaign save as each mission starts, so the copy may be "
-                    f"half-written; stop {other.id} first (`fsoctl stop {other.id}`) and launch "
-                    "again to be sure")
+    try:
+        for other in session.list_sessions():
+            if _inside(req.pilot_source, session.prefs_dir(other)) and alive(other):
+                return (f"--pilot-source lies in session {other.id}, which is still running: "
+                        "its engine rewrites the campaign save as each mission starts, so the "
+                        f"copy may be half-written; stop {other.id} first (`fsoctl stop "
+                        f"{other.id}`) and launch again to be sure")
+    except (HarnessError, OSError, subprocess.SubprocessError) as e:
+        return f"could not tell whether --pilot-source lies in a running session ({e})"
     return None
 
 
@@ -1796,6 +1804,7 @@ def launch(req: LaunchRequest) -> dict:
     # Before the lock, the cleanup and the session count: on an OS without the feature the
     # answer is the refusal, whatever else is wrong (QA Plan B, TA-10).
     _refuse_unavailable(req)
+    live_source = _live_source_note(req)        # before the copy _start makes (issue #75)
     sess, refreshed = _start(req)
     try:
         hb = _wait_ready(req, sess.id)
@@ -1819,7 +1828,7 @@ def launch(req: LaunchRequest) -> dict:
         if sess.sound:
             routing = sound.verify_routing(sess.engine_pid or 0, sess.id)
         warnings = _warnings(req, found) + _run_by_its_script(sess)
-        warnings += [n for n in (_campaign_save_note(req, sess), _live_source_note(req, sess),
+        warnings += [n for n in (_campaign_save_note(req, sess), live_source,
                                  _dropped_seed(req, sess.switches)) if n]
         _check_game_port(sess, warnings)
         if primed:

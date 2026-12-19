@@ -241,4 +241,46 @@ def test_cleanup_keep_also_matches_a_sandbox_session_s_prefs_on_disk(tmp_runtime
     s = session.update(s.id, on_disk)
     players = _players(prefs / "data" / "players")
     assert launcher._holds(s, str(players))
+    assert launcher._holds(s, str(players / ".." / "players")), "compared resolved (QA TA-4)"
     assert not launcher._holds(s, str(tmp_path / "elsewhere"))
+
+
+def _game_session():
+    return session.new_session(kind="game", binary="/x/fs2_open", fs2path="/g", mods=[],
+                               mission=None, renderer="opengl", width=1280, height=720,
+                               switches={}, allow_eval=False, extra_args=[])
+
+
+def test_a_pilot_source_in_a_running_session_is_warned_about(tmp_runtime, monkeypatch):
+    # issue #75: a running engine rewrites the campaign save as each mission starts
+    src = _game_session()
+    players = session.prefs_dir(src) / "data" / "players"
+    players.mkdir(parents=True)
+    req = _req(campaign="FreeSpace2", pilot_mode="existing", pilot_name="Camp",
+               pilot_source=str(players))
+    monkeypatch.setattr(launcher, "alive", lambda s: s.id == src.id)
+    note = launcher._live_source_note(req)
+    assert note and src.id in note and "still running" in note
+    monkeypatch.setattr(launcher, "alive", lambda s: False)
+    assert launcher._live_source_note(req) is None, "a stopped source is fine"
+    monkeypatch.setattr(launcher, "alive", lambda s: True)
+    assert launcher._live_source_note(_req(pilot_source=str(tmp_runtime))) is None, \
+        "a folder no session holds"
+    assert launcher._live_source_note(_req(pilot_source=None)) is None, "no source (QA TA-7)"
+    # the run folder's pilot-at-launch copy (replay's source) is never written (QA CR-1)
+    kept = session.run_dir(src) / launcher.PILOT_AT_LAUNCH
+    kept.mkdir()
+    assert launcher._live_source_note(_req(pilot_source=str(kept))) is None
+
+
+def test_a_failed_lookup_is_a_note_not_a_failed_launch(tmp_runtime, monkeypatch):
+    # QA CR-3/TA-2: alive() can time out (systemctl); this function only warns
+    src = _game_session()
+    players = session.prefs_dir(src) / "data" / "players"
+    players.mkdir(parents=True)
+
+    def slow(s):
+        raise launcher.subprocess.TimeoutExpired("systemctl", 5)
+    monkeypatch.setattr(launcher, "alive", slow)
+    note = launcher._live_source_note(_req(pilot_source=str(players)))
+    assert note and note.startswith("could not tell")
