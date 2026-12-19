@@ -242,3 +242,24 @@ def test_cleanup_keep_also_matches_a_sandbox_session_s_prefs_on_disk(tmp_runtime
     players = _players(prefs / "data" / "players")
     assert launcher._holds(s, str(players))
     assert not launcher._holds(s, str(tmp_path / "elsewhere"))
+
+
+def test_an_engine_without_allowed_in_campaign_is_refused(monkeypatch):
+    # issue #74: a scanned build before 2023-08 would end the session at its first briefing
+    old = {"flags": {}, "hooks": ["On Frame"], "names": {"AllowedInCampaign": False},
+           "scanned": True}
+    monkeypatch.setattr(launcher.features, "of", lambda b: old)
+    with pytest.raises(HarnessError) as e:
+        launcher._check_campaign(_req())
+    assert e.value.code == EXIT_USAGE and "2023-08" in e.value.message
+    # a build that has it, and one the scan cannot read (a packed AppImage), go on
+    for ok in ({**old, "names": {"AllowedInCampaign": True}}, {**old, "scanned": False}):
+        monkeypatch.setattr(launcher.features, "of", lambda b, _ok=ok: _ok)
+        launcher._check_campaign(_req())
+
+
+def test_the_scan_finds_the_name_only_as_a_whole_string():
+    from fsoctl import features  # noqa: PLC0415 - only this test needs it
+    assert features.scan_bytes(b"x\0AllowedInCampaign\0y")["names"]["AllowedInCampaign"]
+    assert not features.scan_bytes(b"x\0NotAllowedInCampaignHere\0y")["names"][
+        "AllowedInCampaign"]

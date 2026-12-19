@@ -1045,6 +1045,13 @@ def _check_campaign(req: LaunchRequest) -> None:
                            "pass --pilot create:NAME, or existing:NAME with --pilot-source to "
                            "continue a campaign from an earlier session's pilot")
     req.campaign = bare
+    # The engine floor (issue #74): the bridge's briefing records read AllowedInCampaign, which a
+    # build before 2023-08 lacks, and that read ends the session at its first briefing. A build
+    # the scan cannot read (a packed AppImage) is let through; the README says so.
+    feats = features.of(req.binary)
+    if feats.get("scanned") and not feats.get("names", {}).get("AllowedInCampaign"):
+        raise HarnessError(EXIT_USAGE, "--campaign needs an engine from 2023-08 or later: this one "
+                           "has no AllowedInCampaign", "use a newer FSO build")
 
 
 def _check_multi_values(req: LaunchRequest) -> None:
