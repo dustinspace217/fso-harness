@@ -722,8 +722,9 @@ def _campaign_save_note(req: "LaunchRequest", sess: session.Session) -> str | No
         names = []
     if want in names:
         return None
-    return (f"no saved {req.campaign} campaign for {req.pilot_name} in --pilot-source: the "
-            "campaign starts from its first mission")
+    return (f"no saved {req.campaign} campaign for {req.pilot_name} was copied from "
+            "--pilot-source (missing, a link, or unreadable): the campaign starts from its first "
+            "mission")
 
 
 def _inside(path: str, root: Path) -> bool:

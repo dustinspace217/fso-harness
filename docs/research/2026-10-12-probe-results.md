@@ -747,4 +747,9 @@ GS_EVENT_NEW_CAMPAIGN, `missionui/missionscreencommon.cpp`, `scripting/api/libs/
 - A mission flagged for no debriefing accepts inside `debrief_do_frame` before `gr_flip`
   (missiondebrief.cpp), and the bridge runs from On Frame (called by `gr_flip`), so it never
   sees that debriefing. `ui.LoopBrief.setLoopChoice` sets the loop fields and closes the mission
-  but posts no event; SCPUI's loop screen posts GS_EVENT_START_GAME after it.
+  (mission_campaign_mission_over) but posts no event; leaving the stock loop screen runs
+  loop_brief_close, which closes it again, so on the stock screen it must not be used. SCPUI's
+  loop screen posts GS_EVENT_START_GAME after it, and its On State End override skips
+  loop_brief_close. A pre-debriefing cutscene flips frames while GS_STATE_DEBRIEF is current and
+  before debrief_init (movie.cpp, freespace.cpp game_enter_state): with movies on, the debriefing
+  record's `next` can still name the mission flown (read from source, not run).
