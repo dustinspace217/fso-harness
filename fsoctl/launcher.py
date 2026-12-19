@@ -1139,6 +1139,14 @@ def _repeat_switches(req: LaunchRequest) -> dict:
     else:
         seed = None
     return {"seed": seed, "hooks": feats["hooks"] if scanned else None,
+            # The engine file as it was at launch (issue #51): answers about this session worked
+            # out later from the file (the lua check's API reference, the repeatability note)
+            # compare against it, because a rebuild or a newer nightly can replace the file under
+            # the running engine. "features" is the launch's own scan, used instead of a new one.
+            # "engine_hash" names the API reference of the engine as launched (docs.cache_dir);
+            # the stamp and the hash come from the scan's one open file when it read one (QA FR-2)
+            "engine_file": feats.get("stamp") or engine_file_stamp(req.binary), "features": feats,
+            "engine_hash": feats.get("sha12"),
             # The bridge compares mission event states once per mission second for the event
             # log (up to two sexp evaluations an event: all on a run's first pass, then 100 a pass).
             "poll_events": True,
@@ -1146,6 +1154,70 @@ def _repeat_switches(req: LaunchRequest) -> dict:
             # events, sitrep, trace...). Python reads it from the session record to choose the
             # bridge-side wait over polling; a session from an older fsoctl has no such key.
             "observe": OBSERVE_LEVEL}
+
+
+_stamp = features.stamp_of
+
+
+def runs_launched_file(sess: session.Session) -> bool | None:
+    """Whether the running engine's own image is the file the launch scanned: False when it is
+    not (a rebuild landed between the scan and the engine's start, QA FR-2), None when that
+    cannot be asked. Linux only: /proc/<pid>/exe names the running image even after the file at
+    its path was replaced. Asked only when the process runs the launched path at all: a packed
+    AppImage or a wrapper script runs some other file by design (QA FR2-1). Then compares the whole
+    stamp: an inode number can be reused (FR2-5), and an in-place rewrite before the engine starts
+    keeps the inode (XFA-4). A `touch` on the running file reads as not launched too, which only
+    skips the lua check, the safe side."""
+    then = sess.switches.get("engine_file")
+    if not sess.engine_pid or not then or len(then) != 4 or not platform.PROC_EXE:
+        return None
+    exe = f"/proc/{sess.engine_pid}/exe"
+    try:
+        runs = os.readlink(exe).removesuffix(" (deleted)")
+        if runs != os.path.realpath(sess.engine):
+            return None
+        st = os.stat(exe)
+    except OSError:
+        return None
+    return _stamp(st) == list(then)
+
+
+# Kept in the session record for fsoctl only: the bridge never reads them, and bridge_info would
+# echo a nanosecond time it cannot hold exactly (QA CR-9/TA-10).
+_HOST_ONLY_SWITCHES = ("engine_file", "features", "engine_hash", "engine", "lib_dir")
+
+
+def _bridge_switches(switches: dict) -> dict:
+    """The switches the bridge is given (switches.txt): all but _HOST_ONLY_SWITCHES."""
+    return {k: v for k, v in switches.items() if k not in _HOST_ONLY_SWITCHES}
+
+
+def engine_file_stamp(binary: str) -> list[int] | None:
+    """The stamp (_stamp) of the engine file `binary` starts (the one an AppRun names), or None
+    when it cannot be read."""
+    try:
+        st = Path(release.engine_of(binary)[0] or binary).stat()
+    except OSError:
+        return None
+    return _stamp(st)
+
+
+def engine_file_changed(sess: session.Session) -> bool | None:
+    """True if the session's engine file is no longer the one it launched (a rebuild in place, a
+    newer release unpacked over it, the file deleted: QA CR-4), False if it is, None when the
+    record has no stamp (older than issue #51) or the file cannot be read."""
+    then = sess.switches.get("engine_file")
+    if not then:
+        return None
+    try:
+        st = Path(sess.engine).stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return None
+    now = _stamp(st)
+    # a two-number stamp is [size, mtime_ns], from before the device and inode were added
+    return (now[2:] if len(then) == 2 else now) != list(then)
 
 
 def _prepare(req: LaunchRequest,
@@ -1198,7 +1270,8 @@ def _prepare(req: LaunchRequest,
         if req.kind == "game":
             chan = paths.channel_dir(session.prefs_dir(sess))
             chan.mkdir(parents=True)
-            (chan / "switches.txt").write_text(json.dumps(sess.switches), encoding="utf-8")
+            (chan / "switches.txt").write_text(json.dumps(_bridge_switches(sess.switches)),
+                                               encoding="utf-8")
             if req.allow_eval:
                 (chan / "allow_eval").touch()
             if platform.NAME == "windows":
@@ -1671,9 +1744,17 @@ def _repeatability(sess: session.Session) -> dict | None:
     """How far this session's results can repeat (features.repeatability); None for qtFRED."""
     if sess.kind != "game":
         return None
-    return features.repeatability(sess.switches.get("seed"), sess.extra_args,
-                                  features.of(sess.engine),
-                                  multiplayer=sess.role is not None)
+    # The launch's own scan when the record has it (issue #51): a scan made now would describe
+    # whatever file is at that path today, not the engine that runs.
+    feats = sess.switches.get("features")
+    if not isinstance(feats, dict):
+        feats = features.of(sess.engine)
+    out = features.repeatability(sess.switches.get("seed"), sess.extra_args, feats,
+                                 multiplayer=sess.role is not None)
+    if engine_file_changed(sess):
+        out["notes"].append("the engine file changed since this session started; this note is "
+                            "from the scan made at its launch")
+    return out
 
 
 def run_to_exit(req: LaunchRequest, timeout: float) -> session.Session:

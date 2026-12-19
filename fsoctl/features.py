@@ -10,8 +10,10 @@ alone between two NULs, so the same words inside a longer string (a hook's help 
 count; a compiler that merged the name into the tail of a longer string would make it read as
 absent, which only costs a feature, never a session.
 
-The scan reads the file once per (path, size, modification time) and keeps the answer in
-<runtime root>/engine-features.json, so a known build's image is not scanned again.
+The scan reads the file once per (path, inode, size, modification and change time) and keeps
+the answer in <runtime root>/engine-features.json, so a known build's image is not scanned
+again. The answer also carries the file's content hash ("sha12", the name docs gives the build's
+API reference) and its stamp ("stamp"), both from the one open file (issue #51).
 """
 import hashlib
 import json
@@ -31,19 +33,47 @@ HOOKS = ("On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship D
          "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
          "On Mission About To End", "On Load Complete", "On State End")
 _CACHE = "engine-features.json"
-_FORMAT = "2"
+_FORMAT = "4"
 _CACHE_MAX_ENTRIES = 64        # builds remembered; the oldest entries go first
 
 
 def _key(binary: Path) -> str:
-    """Return the cache key for a binary: its resolved path, size, modification time, and a digest
-    of FLAGS and HOOKS. WHY the digest: a cached answer lists only the names that were looked for
-    when it was made, so after fsoctl adds a hook or flag a cached build would report the new name
-    missing for good (QA CR-6, 2026-12-05)."""
+    """Return the cache key for a binary: its resolved path, device, inode, size, modification and
+    change times, and a digest of FLAGS and HOOKS. WHY the digest: a cached answer lists only the
+    names that were looked for when it was made, so after fsoctl adds a hook or flag a cached build
+    would report the new name missing for good (QA CR-6, 2026-12-05)."""
     st = binary.stat()
-    # _FORMAT: bumped when the cached answer's shape changes ("scanned" added, QA FR6-1)
+    # _FORMAT: bumped when the cached answer's shape changes ("scanned" added, QA FR6-1; "sha12"
+    # and "stamp", issue #51)
     names = hashlib.sha256("\0".join((_FORMAT, *FLAGS, *HOOKS)).encode()).hexdigest()[:12]
-    return f"{binary.resolve()}|{st.st_size}|{st.st_mtime_ns}|{names}"
+    # device, inode and change time too: the answer now names the build's API reference and
+    # carries the stamp, so a same-size replacement with its modification time kept (cp -p, an
+    # archive) must not reuse the old one, nor a remount the old device (issue #51 QA FR-3,
+    # FR2-3). On Linux ctime cannot be set from user space; on Windows st_ctime is the creation
+    # time, which SetFileTime can set, so an in-place same-size rewrite that restores both times
+    # there reuses the old scan: an accepted hole (FR2-7).
+    return (f"{binary.resolve()}|{st.st_dev}|{st.st_ino}|{st.st_size}|{st.st_mtime_ns}|"
+            f"{st.st_ctime_ns}|{names}")
+
+
+SHA_DIGITS = 12                   # hex digits of sha256 that name a build (docs.cache_dir)
+
+
+def file_sha12(path: Path) -> str:
+    """The first SHA_DIGITS hex digits of a file's sha256 (read in 1 MiB chunks): a build's name,
+    under which docs files its reference. The scan below computes the same digest in its own read
+    of the file (one pass), and a test pins the two equal (issue #51 QA FR-1, FR2-11)."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:SHA_DIGITS]
+
+
+def stamp_of(st: os.stat_result) -> list[int]:
+    """[device, inode, size, mtime_ns]: a running executable cannot be rewritten in place on
+    Linux, so a replacement is a new inode even when its size and time match (QA CR-3)."""
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
 
 
 def scan_bytes(data) -> dict:
@@ -59,12 +89,20 @@ def scan_bytes(data) -> dict:
 
 
 def _scan_file(binary: Path) -> dict:
-    """Scan one binary file (memory-mapped: a debug build can be hundreds of MB)."""
+    """Scan one binary file (memory-mapped: a debug build can be hundreds of MB). The result also
+    carries "sha12" (file_sha12's digest of the same bytes: docs files a build's API reference
+    under it, and a launch records it so a session's reference is found by the engine it started,
+    issue #51 QA CR-1) and "stamp", from the same open file, so the hash and the stamp describe
+    one file even if the path is replaced meanwhile (QA FR-2). Taken here because the scan reads
+    the whole file anyway, and the answer is cached per build."""
     with open(binary, "rb") as f:
-        if os.fstat(f.fileno()).st_size == 0:
-            return scan_bytes(b"")
-        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-            return scan_bytes(m)
+        st = os.fstat(f.fileno())
+        if st.st_size == 0:
+            found, digest = scan_bytes(b""), hashlib.sha256(b"")
+        else:
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+                found, digest = scan_bytes(m), hashlib.sha256(m)
+    return {**found, "sha12": digest.hexdigest()[:SHA_DIGITS], "stamp": stamp_of(st)}
 
 
 def _load_cache(path: Path) -> dict:
@@ -89,7 +127,8 @@ def _store(path: Path, entries: dict) -> None:
 
 
 def of(binary: str) -> dict:
-    """Return what the build at `binary` offers: {"flags": {...}, "hooks": [...]}.
+    """Return what the build at `binary` offers: {"flags": {...}, "hooks": [...], "scanned",
+    "sha12", "stamp"} (the last two only when the file could be read).
 
     An unreadable binary gives no flags and no hooks (the launch's own binary check reports
     that case); the bridge then subscribes to nothing optional.
