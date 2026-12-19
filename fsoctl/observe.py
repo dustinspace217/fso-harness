@@ -476,11 +476,12 @@ def _write_waiting_trace(sid: str) -> None:
     answer is read as it is, and its shorter tail shows in first_unpaired."""
     try:
         # alive() inside the try: its scope query can time out (QA WP14-4)
-        if not launcher.alive(session.load(sid)):
+        sess = session.load(sid)
+        if not launcher.alive(sess):
             return
         # a bridge that has not beaten lately (loading, hung) would only cost the wait; a short
         # timeout, since this is best effort and a held replay command can queue it (QA FR14-3)
-        hb = channel.Channel(session.load(sid)).heartbeat()
+        hb = channel.Channel(sess).heartbeat()
         if not hb or hb.get("age_sec", channel.STALE_SEC + 1) > channel.STALE_SEC:
             return
         game.call(sid, "trace_status", {}, timeout=_WRITE_WAIT)

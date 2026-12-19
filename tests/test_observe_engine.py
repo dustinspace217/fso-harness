@@ -5,6 +5,8 @@ real engine (the `engine` library is userdata). These cells run the real thing:
     bounded-run pytest -m engine -p no:xdist tests/test_observe_engine.py
 with FSO_BIN (a build that has On Ship Damage, 2026-11-07 or later) and FS2PATH set.
 """
+import time
+
 import pytest
 
 from fsoctl import features, game, launcher, observe, session
@@ -63,8 +65,9 @@ def test_two_seeded_runs_without_a_fixed_step_are_not_called_comparable(engine_e
 def test_a_stop_from_unpaused_compressed_play_keeps_every_checkpoint(engine_env, tmp_runtime):
     # issue #14 QA WP14-3: writes are paced by the real clock, so at 64x up to 64 checkpoints
     # wait in memory; a stop from unpaused gameplay (compare's path) must still write them all.
-    # summary reads the count without writing anything (trace_status would write).
-    import time  # noqa: PLC0415 - only this test needs it
+    # summary reads the count without writing anything (trace_status would write). A guard, not
+    # proof of the stop-time flushes: a paced write during the stop's round trips also lands
+    # them (QA FRWP-1); the Lua tests pin the flushes themselves.
     _, fso = engine_env
     sid = launch_in_mission(fso)
     try:

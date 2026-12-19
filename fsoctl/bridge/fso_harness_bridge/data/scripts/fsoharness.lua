@@ -447,7 +447,8 @@ function H.event(text)
 end
 
 -- Write both disk copies now, each in its own pcall (an error in one must not skip the other; QA
--- SL-7). Called by H.frame's paced write and before an agent command that can end the engine.
+-- SL-7). Called by paced_write, at a state change, mission end, final_look and the stop's look,
+-- and before an agent command that can end the engine.
 function H.flush_copies()
 	local ok, err = pcall(H.flush_evfile)
 	if not ok then H.note_error(err) end
@@ -2672,8 +2673,9 @@ local function trace_frame()
 	-- Waiting for the paced write (issue #14, paced_write), except a chunk that has just become full:
 	-- written at once, since the chunk moves on only once on disk, and only at that one count, so
 	-- a failing write is retried by the paced write, not on every checkpoint (QA CR14-3, XFA-3).
-	-- The drop at twice the chunk size above reads T.saved, which is false while lines wait: it is
-	-- right only because a chunk is always tried once when it fills (QA TA14-10).
+	-- The drop at twice the chunk size above reads T.saved, which is false while lines wait; it
+	-- tries the write itself first, so it drops only after a write that has just failed (QA
+	-- TA14-10, WP14-1).
 	T.saved = false
 	if #T.lines == H.TRACE_CHUNK then H.flush_trace() end
 end

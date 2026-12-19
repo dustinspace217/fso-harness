@@ -632,7 +632,8 @@ def damage(id: str, target: str | None = None, limit: int = 50) -> str:
 def summary(id: str) -> str:
     """The run's outcome: termination (running, player_died, mission_end),
     goals, simulated seconds, seed, gameplay frames, events logged, trace checkpoints taken
-    (on a running session up to a real second more than diverge reads; trace_status writes)."""
+    (running: up to a real second more than the trace files hold; trace_status and diverge
+    write them first)."""
     return _ctl("summary", *_pos(id), timeout=60)
 
 
