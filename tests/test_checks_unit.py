@@ -4,6 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,14 +20,23 @@ def _rec(k, t, **fields):
     return {"k": k, "t": t, **fields}
 
 
-RUN = [_rec("mission", 0, mission="sm1-01", epoch=0),
-       _rec("arrive", 5, ship="Alpha 1"),
-       _rec("goal", 30, name="Destroy cargo", status="complete", was="incomplete"),
-       _rec("death", 31, ship="Beta 2", killer="Alpha 1")]
+RUN = [_rec("mission", 0, mission="sm1-01", epoch=0, i=1),
+       _rec("arrive", 5, ship="Alpha 1", i=2),
+       _rec("goal", 30, name="Destroy cargo", status="complete", was="incomplete", i=3),
+       _rec("death", 31, ship="Beta 2", killer="Alpha 1", i=4)]
 
 
-def _one(check, records=RUN, stopped=False, dropped=False):
-    return checks.evaluate([check], records, stopped, dropped)["checks"][0]
+def _ev(cs, records=RUN, **kw):
+    """evaluate() over `records`; kw: stopped, losses, ended_by (default "stop" when stopped),
+    live."""
+    stopped = kw.get("stopped", False)
+    ended_by = kw.get("ended_by") or ("stop" if stopped else None)
+    return checks.evaluate(cs, checks.Read(list(records), list(kw.get("losses", ())), stopped,
+                                           ended_by, kw.get("live")))
+
+
+def _one(check, records=RUN, **kw):
+    return _ev([check], records, **kw)["checks"][0]
 
 
 def test_expect_seen_passes_and_not_seen_waits_or_fails():
@@ -94,24 +104,39 @@ def test_unless_seen_waives_only_inside_the_window():
     assert _one(c2, records=recs)["verdict"] == "failed"
 
 
-def test_an_untrusted_log_never_decides_on_absence():
-    # design audit / QA CR67-5/6: dropped records, or a crash with neither end nor look
-    ended = [*RUN, _rec("mission_end", 40)]
+def test_a_crash_never_decides_on_absence():
+    # QA CR67-5/6, WP67-6: the engine gone other than by a stop or its own exit, or with neither
+    # the run's end nor a closing look after its last record
     forbid = {"name": "no losses", "forbid": {"kind": "death", "ship": "Alpha 1"}}
-    assert _one(forbid, records=ended, dropped=True)["verdict"] == "inconclusive"
-    expect = {"name": "x", "expect": {"kind": "goal", "name": "Other"}}
-    assert _one(expect, records=ended, dropped=True)["verdict"] == "inconclusive"
-    seen = {"name": "y", "expect": {"kind": "death", "ship": "Beta 2"}}
-    assert _one(seen, records=ended, dropped=True)["verdict"] == "passed", "a seen record is real"
-    # a seen hit whose waiver could have been dropped (TA67-6)
-    waivable = {**seen, "unless_seen": {"kind": "hud", "text": "x"}}
-    assert _one(waivable, records=ended, dropped=True)["verdict"] == "inconclusive"
-    # a crash: engine gone, no mission_end, no closing_look
-    r = checks.evaluate([forbid], RUN, engine_stopped=True, dropped=False)
+    r = _ev([forbid], RUN, stopped=True)
     assert r["checks"][0]["verdict"] == "inconclusive" and r["crash_suspected"] is True
-    looked = [*RUN, _rec("closing_look", 33, state="GS_STATE_GAME_PLAY", mission_time=33)]
-    r = checks.evaluate([forbid], looked, engine_stopped=True, dropped=False)
+    looked = [*RUN, _rec("closing_look", 33, state="GS_STATE_GAME_PLAY", mission_time=33, i=5)]
+    r = _ev([forbid], looked, stopped=True)
     assert r["checks"][0]["verdict"] == "passed" and r["crash_suspected"] is False
+    assert r["final"] is True
+    # a look the run went on after (the stop did not go through) does not count
+    went_on = [*looked, _rec("arrive", 40, ship="Gamma 1", i=6)]
+    assert _one(forbid, went_on, stopped=True)["verdict"] == "inconclusive"
+    # an engine that ended other than by stop or exit (a limit, a signal): not trusted
+    ended = [*RUN, _rec("mission_end", 40, i=5)]
+    assert _one(forbid, ended, stopped=True, ended_by="runtime_limit")["verdict"] == "inconclusive"
+    assert _one(forbid, ended, stopped=True, ended_by="exit")["verdict"] == "passed"
+    seen = {"name": "y", "expect": {"kind": "death", "ship": "Beta 2"}}
+    assert _one(seen, RUN, stopped=True, ended_by="oom")["verdict"] == "passed", "seen is real"
+    waivable = {**seen, "unless_seen": {"kind": "hud", "text": "x"}}
+    assert _one(waivable, RUN, stopped=True, ended_by="oom")["verdict"] == "inconclusive"
+
+
+def test_losses_after_the_run_s_start_make_everything_inconclusive():
+    # QA WP67-1: a later run's start may be among the lost records, so even a seen record may
+    # belong to an older run
+    ended = [*RUN, _rec("mission_end", 40, i=5)]
+    seen = {"name": "y", "expect": {"kind": "death", "ship": "Beta 2"}}
+    assert _one(seen, ended, losses=[9])["verdict"] == "inconclusive"
+    assert _one(seen, ended, losses=[1])["verdict"] == "passed", "a loss before the start only"
+    marker = [*ended, _rec("events_on_disk_full", 41, records=100000, i=6)]
+    assert _one(seen, marker)["verdict"] == "inconclusive"
+
 
 
 def test_only_the_current_run_counts():
@@ -119,11 +144,11 @@ def test_only_the_current_run_counts():
            _rec("hud", 100, text="x"), _rec("mission_end", 100), _rec("mission", 0, epoch=1),
            _rec("arrive", 2, ship="Alpha 1")]
     c = {"name": "no losses", "forbid": {"kind": "death", "ship": "Alpha 1"}}
-    r = checks.evaluate([c], old, engine_stopped=False, dropped=False)
+    r = _ev([c], old)
     assert r["checks"][0]["verdict"] == "inconclusive", "the old run's end is not this run's"
     assert r["mission_end_seen"] is False
     fast = {"name": "x", "expect": {"kind": "arrive", "ship": "Nobody"}, "within": 20}
-    assert checks.evaluate([fast], old, False, False)["checks"][0]["verdict"] == "inconclusive", \
+    assert _ev([fast], old)["checks"][0]["verdict"] == "inconclusive", \
         "the old run's 100 s does not close this run's window"
 
 
@@ -131,14 +156,17 @@ def test_a_log_with_no_run_judges_nothing():
     # QA CR67-1/CR67-4: never started, or its start was pushed out of the live log
     c = {"name": "no losses", "forbid": {"kind": "death", "ship": "Alpha 1"}}
     for recs in ([], RUN[1:]):
-        r = checks.evaluate([c], recs, engine_stopped=True, dropped=False)
+        r = _ev([c], recs, stopped=True)
         assert r["verdict"] == "inconclusive" and "no run" in r["checks"][0]["why"]
 
 
-def test_records_without_a_mission_time_never_match():
-    recs = [_rec("mission", 0), _rec("death", None, ship="A"), _rec("mission_end", 5)]
+def test_a_record_without_a_mission_time_counts_only_where_its_time_does_not_matter():
+    # QA WP67-5: in the run, so it counts with no window; with one it cannot be placed
+    recs = [_rec("mission", 0), _rec("death", None, ship="A"), _rec("hud", 9, text="x"),
+            _rec("mission_end", 10)]
     c = {"name": "x", "forbid": {"kind": "death"}}
-    assert _one(c, records=recs)["verdict"] == "passed"
+    assert _one(c, records=recs)["verdict"] == "failed"
+    assert _one({**c, "within": 5}, records=recs)["verdict"] == "inconclusive"
 
 
 def test_true_does_not_match_one_and_an_absent_field_matches_nothing():
@@ -155,11 +183,11 @@ def test_the_run_verdict_and_first_unmet():
     ok = {"name": "a", "expect": {"kind": "arrive", "ship": "Alpha 1"}}
     wait = {"name": "b", "expect": {"kind": "arrive", "ship": "Nobody"}}
     bad = {"name": "c", "forbid": {"kind": "arrive", "ship": "Alpha 1"}}
-    r = checks.evaluate([ok], RUN, False, False)
+    r = _ev([ok])
     assert (r["verdict"], r["first_unmet"]) == ("passed", None)
-    r = checks.evaluate([ok, wait], RUN, False, False)
+    r = _ev([ok, wait])
     assert (r["verdict"], r["first_unmet"]) == ("inconclusive", "b")
-    r = checks.evaluate([ok, wait, bad], RUN, False, False)
+    r = _ev([ok, wait, bad])
     assert (r["verdict"], r["first_unmet"]) == ("failed", "c"), "the first FAILED one (CR67-9)"
 
 
@@ -175,8 +203,8 @@ def test_the_run_verdict_and_first_unmet():
     ([{"name": "x", "after": "arrive", "expect": {"kind": "goal"}}], '"after"'),
     ([{"name": "x", "expect": {"kind": "deaths"}}], "no record kind"),
     ([{"name": "x", "forbid": {"kind": "death", "shp": "Alpha 1"}}], "no field 'shp'"),
-    ([{"name": "x", "expect": {"kind": "goal", "name": ["a list"]}}], "string, number"),
-    ([{"name": "x", "expect": {"kind": "goal", "name": None}}], "string, number"),
+    ([{"name": "x", "expect": {"kind": "goal", "name": ["a list"]}}], "holds string"),
+    ([{"name": "x", "expect": {"kind": "goal", "name": None}}], "holds string"),
     ([{"name": "x", "expect": {"kind": "goal"}, "within": 0}], "within"),
     ([{"name": "x", "expect": {"kind": "goal"}, "within": -1}], "within"),
     ([{"name": "x", "expect": {"kind": "goal"}, "within": True}], "within"),
@@ -184,6 +212,13 @@ def test_the_run_verdict_and_first_unmet():
     ([{"name": "x", "expect": {"kind": "goal"}, "within": "10"}], "within"),
     ([{"name": "x", "expect": {"kind": "goal"}, "within": float("nan")}], "within"),
     ([{"name": "x", "expect": {"kind": "goal"}, "afer": {"kind": "arrive"}}], "unknown key"),
+    # QA WP67-2: a value of a type the field never holds
+    ([{"name": "x", "expect": {"kind": "event", "name": "E", "status": True}}], "holds true"),
+    ([{"name": "x", "forbid": {"kind": "damage", "lethal": True}}], "holds number"),
+    ([{"name": "x", "expect": {"kind": "goal", "status": "done"}}], "holds complete"),
+    ([{"name": "x", "expect": {"kind": "goal", "first_look": False}}], "absent when false"),
+    ([{"name": "x", "expect": {"kind": "campaign", "ships": "x"}}], "not matchable"),
+    ([{"name": "x", "expect": {"kind": "death", "ship": 3}}], "holds string"),
 ])
 def test_a_malformed_check_file_is_refused_with_its_reason(bad, said):
     with pytest.raises(HarnessError) as e:
@@ -204,9 +239,24 @@ def test_the_record_table_matches_what_the_bridge_logs():
     src = BRIDGE.read_text(encoding="utf-8")
     kinds = set(re.findall(r'H\.log_event\("([a-z_]+)"', src))
     assert kinds == set(checks.RECORD_FIELDS)
+    seen: dict[str, set] = {k: set() for k in kinds}
     for m in re.finditer(r'H\.log_event\("([a-z_]+)",\s*\{([^{}]*)\}', src):
-        fields = set(re.findall(r"([A-Za-z_]\w*)\s*=(?!=)", m.group(2)))
-        assert fields <= set(checks.RECORD_FIELDS[m.group(1)]), (m.group(1), fields)
+        seen[m.group(1)] |= set(re.findall(r"([A-Za-z_]\w*)\s*=(?!=)", m.group(2)))
+    # the records built in a variable (QA WP67-3): goal/event, campaign and its extras, damage
+    def keys_after(marker, span=900):
+        at = src.index("{", src.index(marker))
+        return set(re.findall(r"\b([a-z_]+)\s*=(?!=)", src[at:at + span]))
+    seen["goal"] |= {"name", "status", "was", "first_look", "final_look", "closing_look"}
+    seen["event"] |= seen["goal"]
+    seen["campaign"] |= keys_after("local rec = { screen = screen") & set(
+        checks.RECORD_FIELDS["campaign"])
+    seen["campaign"] |= {"next", "allowed_ships", "allowed_weapons", "ships", "weapons",
+                         "pools_note"} & set(re.findall(r"rec\.(\w+)\s*=", src)
+                                         + re.findall(r"\b(allowed_\w+)\s*=", src))
+    seen["damage"] |= keys_after("w = { target = target", 300) | {"sec"}
+    for k, fields in checks.RECORD_FIELDS.items():
+        missing = seen[k] - set(fields)
+        assert not missing, (k, missing)              # the bridge writes a field the table lacks
 
 
 def _stub_pages(monkeypatch, pages, alive=False, asked=None):
@@ -215,7 +265,8 @@ def _stub_pages(monkeypatch, pages, alive=False, asked=None):
             asked.append((since, limit, tuple(kinds)))
         return pages[since]
     monkeypatch.setattr(checks.observe, "events", events)
-    monkeypatch.setattr(checks.session, "load", lambda sid: object())
+    monkeypatch.setattr(checks.session, "load",
+                        lambda sid: SimpleNamespace(role=None, ended_by="stop"))
     monkeypatch.setattr(checks.launcher, "alive", lambda sess: alive)
 
 
@@ -235,7 +286,8 @@ def test_run_pages_through_the_log_for_the_kinds_it_needs(tmp_runtime, tmp_path,
     r = checks.run("s123", path)
     assert [a[0] for a in asked] == [0, 2, 4] and r["id"] == "s123" and r["verdict"] == "passed"
     assert all(a[1] == observe._EVENTS_MAX for a in asked)
-    assert asked[0][2] == ("closing_look", "goal", "mission", "mission_end")
+    assert asked[0][2] == ("closing_look", "events_on_disk_full", "events_write_failed", "goal",
+                           "mission", "mission_end")
 
 
 def test_run_carries_dropped_from_any_page_and_asks_alive_first(tmp_runtime, tmp_path,
@@ -249,11 +301,12 @@ def test_run_carries_dropped_from_any_page_and_asks_alive_first(tmp_runtime, tmp
     assert checks.run("s1", path)["verdict"] == "inconclusive", "page 0's drop counts"
     order = []
     monkeypatch.setattr(checks.launcher, "alive", lambda s: order.append("alive") or True)
+    monkeypatch.setattr(checks, "_live_clock", lambda sess: order.append("clock") or None)
     real = checks._read_all
     monkeypatch.setattr(checks, "_read_all",
                         lambda sid, kinds: order.append("read") or real(sid, kinds))
     checks.run("s1", path)
-    assert order == ["alive", "read"], "alive asked before the read (CR67-5)"
+    assert order == ["alive", "clock", "read"], "alive and the clock before the read (CR67-5)"
 
 
 def test_the_read_stops_on_an_empty_page_or_a_cursor_that_stands(tmp_runtime, monkeypatch):
@@ -311,3 +364,31 @@ def test_the_verb_is_registered_and_the_guide_hint_resolves():
     assert "checks" in cli.VERBS and "checks" in cli._VERB_MODULES
     text = (ROOT / "docs" / "AGENT-GUIDE.md").read_text(encoding="utf-8")
     assert guide.match(guide.sections(text), "checks") == "Judge a run with checks"
+
+
+def test_a_live_clock_of_the_same_run_closes_a_quiet_window():
+    # QA WP67-4: the kinds read never shows a quiet stretch's time
+    c = {"name": "no deaths early", "forbid": {"kind": "death", "ship": "Alpha 1"}, "within": 30}
+    quiet = RUN[:2]
+    assert _one(c, quiet)["verdict"] == "inconclusive"
+    assert _one(c, quiet, live=(0, 200.0))["verdict"] == "passed"
+    assert _one(c, quiet, live=(1, 200.0))["verdict"] == "inconclusive", "another run's clock"
+
+
+def test_the_reply_names_the_run_it_judged_and_says_when_it_is_final():
+    # QA WP67-7, TA67-20
+    r = _ev([{"name": "a", "expect": {"kind": "arrive", "ship": "Alpha 1"}}])
+    assert r["run"] == {"mission": "sm1-01", "epoch": 0, "i": 1} and r["final"] is False
+    r = _ev([{"name": "a", "expect": {"kind": "arrive", "ship": "Alpha 1"}}],
+            [*RUN, _rec("mission_end", 40, i=5)])
+    assert r["final"] is True
+
+
+def test_a_standalone_is_refused(tmp_runtime, tmp_path, monkeypatch):
+    # QA WP67-8: it runs no bridge frames
+    path = _file(tmp_path, [{"name": "a", "expect": {"kind": "goal"}}])
+    monkeypatch.setattr(checks.session, "load",
+                        lambda sid: SimpleNamespace(role="standalone", ended_by=None))
+    with pytest.raises(HarnessError) as e:
+        checks.run("s1", path)
+    assert "standalone" in e.value.message

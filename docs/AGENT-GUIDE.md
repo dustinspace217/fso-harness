@@ -201,21 +201,25 @@ A check file is a JSON list of checks:
   "unless_seen": {"kind": "death", "ship": "Alpha 1"}}]
 ```
 - `expect` or `forbid` (one of them): a record of that `kind` whose fields equal the ones given
-  (goal and event `name` and `status`, death and arrival `ship`, message `name`; `events` lists
-  the kinds). `after`: the window opens just after its first match. `within`: the window's
-  length in mission seconds. `unless_seen`: a match in the window waives the check. A kind or
-  field the bridge never writes is refused, so a typo there never reads as "never matched"; a
-  misspelled VALUE (a ship name) still matches nothing.
-- Goals and events are looked at once a mission second, so their records can be a second late
-  (more in a mission with over 100 events): give `within` that slack. State records before a
-  run's first frame belong to the run before it. On a multiplayer standalone, goal and event
-  records appear only at the stop's look: judge goals on the host's or a client's session.
+  (goal `status` is complete, failed, incomplete or unknown; event `status` is "true", "false"
+  or "pending", as strings; damage `lethal` and `hits` are counts; death and arrival `ship`,
+  message `name`; `events` lists the kinds). `after`: the window opens just after its first
+  match. `within`: the window's length in mission seconds, from the `after` match or the run's
+  first record. `unless_seen`: a match in the window waives the check. A kind, a field, or a
+  value of a type the field never holds is refused, so those typos never read as "never
+  matched"; a misspelled VALUE (a ship name) still matches nothing.
+- Goal, event and damage records can be a second late (goals and events are looked at once a
+  mission second, more slowly in a mission with over 100 events; damage is summed per second):
+  give `within` that slack. Records logged before a run's first record (the state changes into
+  gameplay, a campaign's briefing record, `lua_seeded`) belong to the run before it. A
+  multiplayer standalone runs no bridge frames and logs no goals or events: `checks` refuses it;
+  judge the host's or a client's session.
 - Each check is `passed`, `failed` or `inconclusive`: `after` never happened, `unless_seen`
-  happened, the window is still open, or the event log dropped records so an absence cannot be
-  trusted (or the engine crashed, leaving a disk copy up to a second short). The reply's
-  `verdict` is `failed` if any check failed, else `inconclusive` if any was, and `first_unmet`
-  names the first check with that verdict. A failed check is a finding: the command still exits
-  0. A live verdict can still change as the run goes on.
+  happened, the window is still open, records after the run's start were lost, or the engine
+  ended other than by `stop` or its own exit (a disk copy up to a second short). The reply's
+  `verdict` is `failed` if any check failed, else `inconclusive` if any was; `first_unmet`
+  names the first check with that verdict; `run` names the run judged; `final` says the verdict
+  can no longer change. A failed check is a finding: the command still exits 0.
 - Only the current run counts (records from its last `mission` record on); a log with no such
   record judges nothing. A run is over at its `mission_end` record or when the engine stops.
 

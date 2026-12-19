@@ -625,8 +625,8 @@ def events(id: str, since: int = 0, limit: int = 200, kinds: list[str] | None = 
 def checks(id: str, file: str) -> str:
     """Evaluate a check file (absolute path; JSON list of {name, expect|forbid, after?, within?,
     unless_seen?}; guide checks) over this run's events: verdict passed, failed or inconclusive
-    (cannot be decided yet, or what should set it off never happened), first_unmet, and each
-    check's verdict and why. Live or stopped."""
+    (cannot be decided yet, or what should set it off never happened), first_unmet, the run
+    judged, final (cannot change any more), each check's verdict and why. Live or stopped."""
     return _ctl("checks", *_pos(id, file), timeout=120)
 
 
