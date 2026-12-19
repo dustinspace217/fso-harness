@@ -34,7 +34,8 @@ H.timers = {}                  -- {tick=fn() -> done, on_error=fn(err)} for mult
 H.switches = {}                -- startup switches (switches.txt) written by the harness
 -- Outcome of each startup stage switch, reported in the heartbeat (QA finding SF-1): name ->
 -- "pending" | "done" | "failed: <why>" | "not shown" (gameplay began without the screen) |
--- "unconfirmed: <why>" (a commit that returned no result; "done" at gameplay). The metatable makes dkjson write {} rather than [] when empty.
+-- "unconfirmed: <why>" (a commit that returned no result; "done" at gameplay). The metatable
+-- makes dkjson write {} rather than [] when empty.
 H.switch_status = setmetatable({}, { __jsontype = "object" })
 H.allow_eval = false
 H.popup = nil                  -- text of the popup currently up, or nil
@@ -81,7 +82,7 @@ function H.lib_has(lib, name)
 	return type(members) == "table" and rawget(members, name) ~= nil
 end
 
--- True when the engine is in a multiplayer game: its own answer (base.cpp, since 2016, read
+-- True when the engine is in a multiplayer game: its own answer (base.cpp, already in 3.8.0, read
 -- with no check for that reason), not the session's role (QA WP-2: a session with no role can
 -- be driven into multiplayer through the menus).
 function H.in_multiplayer() return ba.getCurrentMPStatus() ~= "SINGLEPLAYER" end
@@ -1576,7 +1577,7 @@ H.on_state("GS_STATE_MULTI_MISSION_SYNC", function()
 	end
 	-- Only the game's host may press Launch (multiui.cpp asserts it): a mission-carrying session
 	-- that joined after another player became host must leave it to that player (QA XFA-4).
-	-- getCurrentMPStatus needs no check: it predates this build's startCountdown (2016 vs 2024).
+	-- getCurrentMPStatus needs no check: it predates this build's startCountdown (3.8.0 vs 2024).
 	local status = ba.getCurrentMPStatus()
 	if status ~= "MULTIPLAYER_MASTER" and status ~= "MULTIPLAYER_HOST" then
 		H.event("multi launch: not the game's host (" .. tostring(status) .. "); Launch left to it")
@@ -1717,7 +1718,8 @@ end, "skip_briefing")
 -- ENTER_GAME). A standalone never reaches this screen (it waits in GS_STATE_MULTI_STD_WAIT,
 -- multiui.cpp). Unlike the briefing it commits on its first frame: the screen's loadout is set up
 -- as the state is entered (common_select_init, red_alert_init in game_enter_state), not over its
--- first frames. H.in_multiplayer is the engine's own GM_MULTIPLAYER answer (QA CR-8, WP-2). Exercised by tests/test_fiction_engine.py's
+-- first frames. H.in_multiplayer is the engine's own GM_MULTIPLAYER answer (QA CR-8, WP-2).
+-- Exercised by tests/test_fiction_engine.py's
 -- red-alert cells (single player) and tests/test_multi_engine.py's red-alert cells (multiplayer).
 H.on_state("GS_STATE_RED_ALERT", function()
 	if not H.switches.skip_briefing then return end

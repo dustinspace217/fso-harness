@@ -229,8 +229,8 @@ function M.install()
 		getFrametimeOverall = function() return W.frametime_overall end,
 		getMissionFrametime = function() return W.mission_frametime end,
 		getRealFrametime = function() return W.real_frametime end,
-		-- run.lua's boot sets W.mp_status: single player, or for a session with a role the master
-		-- of a -startgame game, unless a test says otherwise (base.cpp)
+		-- single player unless a test says otherwise; run.lua's boot sets the master of a
+		-- -startgame game for a session with a role (base.cpp)
 		getCurrentMPStatus = function() return W.mp_status or "SINGLEPLAYER" end,
 	}
 

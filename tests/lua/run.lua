@@ -3374,6 +3374,28 @@ test("a_session_without_a_role_in_a_multiplayer_game_commits_as_multiplayer", fu
 	eq(W.committed, true, "committed"); eq(#W.posted, 0, "no ENTER_GAME posted")
 end)
 
+test("a_client_that_is_not_the_host_commits_as_multiplayer_at_red_alert", function(W)
+	-- QA FR4-1: the value a plain client reads
+	W.mp_status = "MULTIPLAYER_CLIENT"
+	local H = boot(W, { skip_briefing = true, multi_role = "client" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 3)
+	eq(W.committed, true, "committed"); eq(#W.posted, 0, "no ENTER_GAME posted")
+end)
+
+test("a_role_less_multiplayer_briefing_on_an_old_engine_is_refused", function(W)
+	-- QA FR4-2: the old-engine refusal asks the engine, not the role
+	COMMIT_SUCCESS = nil
+	local n = 0
+	ui.Briefing.commitToMission = function() n = n + 1 return 0 end
+	W.mp_status = "MULTIPLAYER_MASTER"
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 6)
+	has(H.switch_status.skip_briefing, "predates the multiplayer commit")
+	eq(n, 0, "never committed")
+end)
+
 test("launch_with_multisync_but_no_start_countdown_is_reported_not_fatal", function(W)
 	-- QA WP-3(a)
 	rawset(ui.MultiSync, "startCountdown", nil)
