@@ -361,7 +361,8 @@ what each handoff carried over (issue #68).
 - Start: `launch --campaign FreeSpace2.fc2 --pilot create:Camp` plus the skips you want
   (`--skip-movies --skip-command-briefing --skip-briefing --dismiss-popups`). The bridge loads the
   campaign onto the pilot at the main hall and starts its current mission, as the ready room's
-  Continue does. `status` shows switch `campaign`: `done` once the mission's first screen is up,
+  Continue does. `status` shows switch `campaign`: `done` once the mission's first screen (or a
+  loop offer, for a pilot saved at one) is up,
   `failed: ...` when it did not start (a wrong name or a missing mod, or a campaign that is over or
   has no missions: bridge_info's popups say which). A campaign file the engine cannot parse ends
   the engine at startup (it reads every campaign file then): `crash_report` shows the line.
@@ -374,8 +375,10 @@ what each handoff carried over (issue #68).
     what the loadout did not put on the player's wings; on a replayed mission that loadout is the
     previous attempt's) and `allowed_ships` / `allowed_weapons`: every class the campaign allows so
     far, which is how an unlock shows, whether or not this mission stocks it.
-  - A visit to ship or weapon select, options or medals and back is the same handoff, not a new
-    record. No records in a simulator mission started from the main hall.
+  - A visit to ship or weapon select, options, the hotkey screen or medals and back is the same
+    handoff, not a new record. No records in a simulator mission started from the main hall.
+  - A mission flagged for no debriefing accepts before the bridge gets a frame, so it leaves no
+    debriefing record; the next briefing's `previous` names it.
 - Never read `ui.ShipWepSelect.Ship_Pool`, `Weapon_Pool` or `Loadout_Wings` with `lua` yourself:
   they exist only from a briefing or red alert screen's entry until its loadout screens close,
   and a read at any other moment ends the game (no pcall catches it). The briefing record is the
@@ -387,8 +390,11 @@ what each handoff carried over (issue #68).
   safe on the stock screen (On Windows, below). A lost mission cannot be accepted: the engine
   asks "Return to Debriefing / Go to Flight Deck / Replay Mission", which `dismiss_popups`
   answers with the first; to replay, `answer_popup` 2 on a session launched without it.
-- A loop offer (`loop_brief`) waits for a choice: `lua 'ui.LoopBrief.setLoopChoice(true)'` takes
-  the loop, `false` declines (needs `allow_eval`), or click its buttons (`screenshot` first).
+- A loop offer (`loop_brief`) waits for a choice. With `allow_eval`:
+  `lua 'ui.LoopBrief.setLoopChoice(true) ba.postGameEvent(ba.GameEvents["GS_EVENT_START_GAME"])'`
+  takes the loop (`false` declines); setLoopChoice alone leaves the screen up, and this is the
+  pair SCPUI's own loop screen uses. Or click its buttons (`screenshot` first). Never both a Lua
+  choice and a click: the click's Accept runs the choice again and the loop loses its way back.
 - Continue later from a saved point: the engine saves the pilot's campaign file when each mission
   starts. `stop` the old session, then launch again with `--campaign <same> --pilot
   existing:<name> --pilot-source <the old session's status pilot_source>`. That session starts at

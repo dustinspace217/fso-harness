@@ -3327,16 +3327,28 @@ test("campaign_is_not_started_again_on_a_return_to_the_main_hall", function(W)
 end)
 
 test("campaign_start_that_falls_back_to_the_main_hall_is_not_done", function(W)
-	-- QA XFA-9: a passing state (START_GAME) then a popup and the main hall again is no start.
+	-- QA XFA-9: a passing state (START_GAME) then a popup and the main hall again is no start;
+	-- the load screen's frames do not count toward the window (QA FR-2).
 	local H = campaign_boot(W)
 	H.CAMPAIGN_START_FRAMES = 4
 	frames(H, 1)
 	W.state = "GS_STATE_START_GAME"
-	frames(H, 1)
+	frames(H, 20)
+	eq(H.switch_status.campaign, "starting", "a long load uses none of the window")
 	W.state = "GS_STATE_MAIN_MENU"
 	frames(H, 6)
 	has(H.switch_status.campaign, "failed: FreeSpace2 did not start in 4 frames")
 	has(H.switch_status.campaign, "the campaign is over or has no missions")
+end)
+
+test("campaign_resumed_at_a_loop_offer_is_started", function(W)
+	-- QA FR-1: a pilot whose last mission offered a loop starts at the loop offer.
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.state = "GS_STATE_LOOP_BRIEF"
+	frames(H, 1)
+	eq(H.switch_status.campaign, "done", "done")
+	eq(H.errors, 0, "no error")
 end)
 
 test("campaign_start_window_does_not_count_popup_frames", function(W)
@@ -3458,7 +3470,8 @@ test("briefing_record_skips_frames_a_popup_covers", function(W)
 end)
 
 test("briefing_left_after_one_frame_is_never_read", function(W)
-	-- QA TA-6: a red-alert mission's brief_init posts RED_ALERT before setting the pools up.
+	-- QA TA-6: a briefing left before its second frame is not read (the stand-in's pools are not
+	-- live there, so a read would be recorded as fatal).
 	local H = campaign_boot(W)
 	frames(H, 1)
 	W.state = "GS_STATE_BRIEFING"
@@ -3487,7 +3500,8 @@ test("red_alert_record_survives_the_skip_leaving_at_once", function(W)
 end)
 
 test("debriefing_record_is_taken_on_its_first_frame", function(W)
-	-- A mission flagged for no debriefing accepts on that frame (QA XFN-9).
+	-- The bridge's first frame there may be its last (a skip or an agent's Accept). A mission
+	-- flagged for no debriefing gives the bridge no frame at all and leaves no record (QA FR-3).
 	local H = campaign_boot(W)
 	frames(H, 1)
 	W.state, W.mission_file, W.next_mission = "GS_STATE_DEBRIEF", "SM1-01", "SM1-02.fs2"
@@ -3531,7 +3545,11 @@ test("returning_from_a_loadout_screen_is_the_same_handoff", function(W)
 	frames(H, 1)
 	W.state = "GS_STATE_BRIEFING"
 	frames(H, 3)
-	eq(#campaign_records(H), 1, "one record for the visit")
+	W.state = "GS_STATE_HOTKEY_SCREEN"          -- F3 from a briefing (QA FR-4)
+	frames(H, 1)
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 3)
+	eq(#campaign_records(H), 1, "one record for the visits")
 	W.state = "GS_STATE_DEBRIEF"
 	frames(H, 1)
 	W.state = "GS_STATE_VIEW_MEDALS"

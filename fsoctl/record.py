@@ -183,7 +183,8 @@ def _replay_pilot_source(sess: session.Session, players: Path) -> str:
     (launcher.PILOT_AT_LAUNCH), else, for a record older than that copy, its prefs folder. The
     prefs folder holds the pilot as the run LEFT it: a campaign's save moves on as each mission
     starts, so a replay from it starts at a later mission (QA CR-2 / SL-2 / XFA-7 / TA-5)."""
-    at_launch = session.run_dir(sess) / "pilot-at-launch"
+    from .launcher import PILOT_AT_LAUNCH  # noqa: PLC0415 - launcher imports record
+    at_launch = session.run_dir(sess) / PILOT_AT_LAUNCH
     return str(at_launch) if at_launch.is_dir() else str(players)
 
 

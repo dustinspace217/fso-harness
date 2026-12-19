@@ -170,21 +170,33 @@ def test_replay_of_a_resumed_campaign_starts_from_the_pilot_it_was_launched_with
         == b"saved"
 
 
-def test_resume_without_campaign_never_warns_about_a_campaign_save(tmp_path):
-    src = _players(tmp_path / "p", csg=None)
+def _copied(tmp_runtime, names):
+    s = session.new_session(kind="game", binary="/x/fs2_open", fs2path="/g", mods=[],
+                            mission=None, renderer="opengl", width=1280, height=720,
+                            switches={}, allow_eval=False, extra_args=[])
+    keep = session.run_dir(s) / launcher.PILOT_AT_LAUNCH
+    keep.mkdir(parents=True)
+    for n in names:
+        (keep / n).write_bytes(b"x")
+    return s
+
+
+def test_resume_without_campaign_never_warns_about_a_campaign_save(tmp_runtime, tmp_path):
+    s = _copied(tmp_runtime, ["Camp.json"])
     assert launcher._campaign_save_note(_req(campaign=None, pilot_mode="existing",
-                                             pilot_name="Camp", pilot_source=str(src))) is None
+                                             pilot_name="Camp",
+                                             pilot_source=str(tmp_path)), s) is None
 
 
-def test_campaign_without_a_save_warns(tmp_path):
-    # QA XFA-6: a fresh campaign must not pass as a resume.
-    src = _players(tmp_path / "p", csg=None)
-    note = launcher._campaign_save_note(_req(campaign="FreeSpace2", pilot_mode="existing",
-                                             pilot_name="Camp", pilot_source=str(src)))
+def test_campaign_without_a_copied_save_warns(tmp_runtime, tmp_path):
+    # QA XFA-6/FR-6: decided from what the copy took, so a save the strict copy skipped (a link,
+    # an unreadable file) warns as a missing one does.
+    req = _req(campaign="FreeSpace2", pilot_mode="existing", pilot_name="Camp",
+               pilot_source=str(_players(tmp_path / "p")))      # the source HAS the save
+    note = launcher._campaign_save_note(req, _copied(tmp_runtime, ["Camp.json"]))
     assert note and "starts from its first mission" in note
-    _players(src)
-    assert launcher._campaign_save_note(_req(campaign="FreeSpace2", pilot_mode="existing",
-                                             pilot_name="Camp", pilot_source=str(src))) is None
+    assert launcher._campaign_save_note(
+        req, _copied(tmp_runtime, ["Camp.json", "Camp.FreeSpace2.csg"])) is None
 
 
 def test_launch_cleanup_spares_the_session_a_pilot_is_copied_from(tmp_runtime, monkeypatch):

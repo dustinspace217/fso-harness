@@ -807,3 +807,31 @@ def test_launch_records_and_reports_the_display_choice(tmp_runtime, fs2, scopes,
     sess = session.load(r["id"])
     assert (sess.display_server, sess.display_note) == (
         "xvfb", "Xvfb (software OpenGL): weston not installed")
+
+
+def test_a_campaign_resume_launch_keeps_its_source_and_its_pilot(tmp_runtime, fs2, scopes,
+                                                               monkeypatch):
+    # issue #68 QA FR-7: the launch path itself passes --pilot-source to the automatic cleanup,
+    # keeps the copied pilot in pilot-at-launch, and warns when no campaign save was copied.
+    old = _aged(2, status="stopped", ended_by="stop")
+    players = session.prefs_dir(old) / "data" / "players"
+    players.mkdir(parents=True)
+    (players / "Camp.json").write_bytes(b"{}")
+    seen = {}
+    real = launcher._cleanup_locked
+
+    def spy(*a, **kw):
+        seen["keep"] = kw.get("keep")
+        return real(*a, **kw)
+    monkeypatch.setattr(launcher, "_cleanup_locked", spy)
+    hb = {"state": "GS_STATE_MAIN_MENU", "errors": 0, "last_error": None, "switches": {}}
+    monkeypatch.setattr(channel.Channel, "wait_ready", lambda self, timeout, alive: hb)
+    monkeypatch.setattr(launcher.procs, "loaded_libraries", lambda pid: "")
+    r = launcher.launch(LaunchRequest(binary="/bin/true", campaign="FreeSpace2",
+                                      pilot_mode="existing", pilot_name="Camp",
+                                      pilot_source=str(players)))
+    assert seen["keep"] == str(players)
+    assert old.id in {s.id for s in session.list_sessions()}, "the day-old source was kept"
+    kept = session.run_dir(session.load(r["id"])) / launcher.PILOT_AT_LAUNCH
+    assert (kept / "Camp.json").read_bytes() == b"{}"
+    assert any("no saved FreeSpace2 campaign" in w for w in r["warnings"]), r["warnings"]

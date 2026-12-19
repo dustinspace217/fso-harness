@@ -739,3 +739,12 @@ GS_EVENT_NEW_CAMPAIGN, `missionui/missionscreencommon.cpp`, `scripting/api/libs/
   `ui.MultiSync.startCountdown`, `ba.postGameEvent`, `engine.addHook` present, a made-up name
   absent). Virtual variables (`ba.MultiplayerMode`) are not in it, and a class handle's fields
   (`AllowedInCampaign`) are not library names.
+- With SCPUI loaded (MVPS 5.0.3 + SCPUI 1.1.4, 26.1 build, 2026-12-18) the briefing record's pool
+  read did not crash, but SM1-01's pools read 0 of every class for seconds into the briefing:
+  SCPUI's briefing sets the pointer up (ui.Briefing.initBriefing) and fills the pools in its own
+  loadout screen. The bridge leaves the pools out of the record when SCPUI is loaded. The fiction
+  viewer and the command briefing also set the pools up (common_select_init in game_enter_state).
+- A mission flagged for no debriefing accepts inside `debrief_do_frame` before `gr_flip`
+  (missiondebrief.cpp), and the bridge runs from On Frame (called by `gr_flip`), so it never
+  sees that debriefing. `ui.LoopBrief.setLoopChoice` sets the loop fields and closes the mission
+  but posts no event; SCPUI's loop screen posts GS_EVENT_START_GAME after it.

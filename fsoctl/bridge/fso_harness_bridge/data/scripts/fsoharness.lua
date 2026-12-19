@@ -1648,9 +1648,11 @@ end, "skip_briefing")
 -- has no missions (readyroom.cpp); the failure says all three (QA CR-5/SL-3/TA-7). Popup frames
 -- are not counted, so a popup waiting for an answer does not use up the window.
 H.CAMPAIGN_START_FRAMES = 300
+-- A resumed pilot whose last mission offered a loop starts at the loop offer
+-- (readyroom_continue_campaign posts GS_EVENT_LOOP_BRIEF from the main hall; QA FR-1).
 local CAMPAIGN_STARTED = { GS_STATE_FICTION_VIEWER = true, GS_STATE_CMD_BRIEF = true,
                            GS_STATE_BRIEFING = true, GS_STATE_RED_ALERT = true,
-                           GS_STATE_GAME_PLAY = true }
+                           GS_STATE_LOOP_BRIEF = true, GS_STATE_GAME_PLAY = true }
 H.on_state("GS_STATE_MAIN_MENU", function()
 	if H.switch_status.campaign ~= "pending" then return end
 	local name = H.switches.campaign
@@ -1678,7 +1680,10 @@ H.on_state("GS_STATE_MAIN_MENU", function()
 				H.set_switch("campaign", "done")
 				return true
 			end
-			if H.in_dialog then return false end
+			-- Only the main hall's own frames count: every failure leaves it up, and a mission
+			-- load's screen (GS_STATE_START_GAME) runs On Frame many times while it loads, which
+			-- must not use up the window on a slow build (QA FR-2).
+			if H.in_dialog or H.state_name() ~= "GS_STATE_MAIN_MENU" then return false end
 			frames = frames + 1
 			if frames < H.CAMPAIGN_START_FRAMES then return false end
 			H.set_switch("campaign", "failed: " .. name .. " did not start in " ..
@@ -1740,21 +1745,25 @@ local function log_campaign(screen, extra)
 	H.log_event("campaign", rec)
 end
 
--- Screens a briefing or debriefing pushes and returns from without a new handoff (the engine's own
--- lists, freespace.cpp game_enter_state: it skips the pre-briefing movie for the same ones). The
--- record is one per handoff, not per entry (QA CR-4/SL-5/XFN-9).
+-- Screens a briefing or debriefing opens and returns from without a new handoff. Briefing: the
+-- engine's own list of screens inside a briefing (freespace.cpp going_to_briefing_state: its
+-- loadout screens are not closed for these), less the screens that come before a briefing.
+-- Debriefing: the screens it pushes (game_enter_state). One record per handoff, not per entry
+-- (QA CR-4/SL-5/XFN-9; HOTKEY_SCREEN, F3 from a briefing, QA FR-4).
 local SAME_HANDOFF = {
 	GS_STATE_BRIEFING = { GS_STATE_TEAM_SELECT = true, GS_STATE_SHIP_SELECT = true,
 	                      GS_STATE_WEAPON_SELECT = true, GS_STATE_OPTIONS_MENU = true,
-	                      GS_STATE_GAMEPLAY_HELP = true },
+	                      GS_STATE_GAMEPLAY_HELP = true, GS_STATE_HOTKEY_SCREEN = true },
 	GS_STATE_DEBRIEF = { GS_STATE_VIEW_MEDALS = true, GS_STATE_OPTIONS_MENU = true },
 }
 
 -- Debriefing, red alert and loop offer: logged on the screen's first frame, in the hook. A skip
--- can leave on that same frame (the red alert skip posts ENTER_GAME at once; a mission flagged
--- for no debriefing accepts on its first frame), and their data is set when the state is entered
--- (debrief_init, red_alert_init in game_enter_state), so waiting would only lose the record (QA
--- CR-1/SL-1/TA-2/XFA-3/XFN-1). No pools there: a red-alert mission keeps the loadout the previous
+-- can leave on that same frame (the red alert skip posts ENTER_GAME at once), and their data is
+-- set when the state is entered (debrief_init, red_alert_init in game_enter_state), so waiting
+-- would only lose the record (QA CR-1/SL-1/TA-2/XFA-3/XFN-1). A mission flagged for no
+-- debriefing accepts inside debrief_do_frame before the frame is drawn, so the bridge never gets
+-- a frame there and that mission leaves no debriefing record; the next briefing's `previous`
+-- names it (QA FR-3). No pools there: a red-alert mission keeps the loadout the previous
 -- one ended with and offers no choice (the engine sets its pools up all the same, QA SL-9).
 for state, screen in pairs({ GS_STATE_DEBRIEF = "debriefing", GS_STATE_RED_ALERT = "red_alert",
                              GS_STATE_LOOP_BRIEF = "loop_brief" }) do
@@ -1773,8 +1782,7 @@ end
 -- check (ui.cpp), so a read at any other moment ends the game. That is why the bridge reads them
 -- and not the agent: with skip_briefing the briefing is gone before a `lua` command could land.
 -- The read must come before skip_briefing commits (H.BRIEFING_COMMIT_FRAME; a Lua test pins the
--- order, QA SL-7), and a briefing left after one frame (a red-alert mission: brief_init posts
--- GS_EVENT_RED_ALERT before setting the pools up) is never read (QA TA-6).
+-- order, QA SL-7), and a briefing left before its second frame is never read (QA TA-6).
 H.CAMPAIGN_POOL_FRAME = 2
 H.on_state("GS_STATE_BRIEFING", function()
 	if not H.switches.campaign then return end
@@ -1793,7 +1801,8 @@ H.on_state("GS_STATE_BRIEFING", function()
 				-- sets them up: read on SM1-01 for seconds into the briefing, 0 of every class
 				-- (2026-12-18). An empty map would read as "nothing left", so they are left out.
 				rec.ships, rec.weapons = json.null, json.null
-				rec.pools_note = "not read: SCPUI sets the loadout pools up in its loadout screen"
+				rec.pools_note = "not read: SCPUI is loaded, and its briefing sets the loadout pools "
+					.. "up only in its loadout screen"
 			else
 				rec.ships = pool_counts(ui.ShipWepSelect.Ship_Pool, tb.ShipClasses)
 				rec.weapons = pool_counts(ui.ShipWepSelect.Weapon_Pool, tb.WeaponClasses)

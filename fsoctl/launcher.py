@@ -707,17 +707,19 @@ def _keep_pilot_at_launch(sess: session.Session, names: list[str]) -> None:
         (keep / n).write_bytes(safefs.read(prefs, f"data/players/{n}")[0])
 
 
-def _campaign_save_note(req: "LaunchRequest") -> str | None:
+def _campaign_save_note(req: "LaunchRequest", sess: session.Session) -> str | None:
     """A warning when a --campaign launch with a copied pilot has no save for that campaign: the
     engine then starts the campaign from its first mission, which looks like a resume that worked
-    (QA XFA-6). Names only are read; a folder that cannot be listed is reported by the copy."""
+    (QA XFA-6). Decided from what was COPIED (the session's PILOT_AT_LAUNCH folder), not from the
+    source's listing: the strict copy skips a link or an unreadable file, and a save skipped that
+    way must warn too (QA FR-6)."""
     if not (req.campaign and req.pilot_source):
         return None
     want = f"{req.pilot_name}.{req.campaign}.csg".lower()
     try:
-        names = [n.lower() for n in os.listdir(req.pilot_source)]
+        names = [n.lower() for n in os.listdir(session.run_dir(sess) / PILOT_AT_LAUNCH)]
     except OSError:
-        return None
+        names = []
     if want in names:
         return None
     return (f"no saved {req.campaign} campaign for {req.pilot_name} in --pilot-source: the "
@@ -1721,7 +1723,7 @@ def launch(req: LaunchRequest) -> dict:
         if sess.sound:
             routing = sound.verify_routing(sess.engine_pid or 0, sess.id)
         warnings = _warnings(req, found) + _run_by_its_script(sess)
-        save_note = _campaign_save_note(req)
+        save_note = _campaign_save_note(req, sess)
         if save_note:
             warnings.append(save_note)
         dropped = _dropped_seed(req, sess.switches)
