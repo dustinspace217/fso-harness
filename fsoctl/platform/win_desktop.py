@@ -150,6 +150,21 @@ def windows_of(pid: int) -> list[int]:
     return found
 
 
+def post_mouse_move(pid: int, points: list[tuple[int, int]]) -> int:
+    """Post a WM_MOUSEMOVE for each client point in `points`, in order, to every visible top-level
+    window of process pid on the calling thread's desktop (call it through on_desktop); return
+    how many posts Windows accepted. Used by xinput.prime_pointer (issue #62)."""
+    u = win_api.user32()
+    accepted = 0
+    for hwnd in windows_of(pid):
+        for x, y in points:
+            # A refused post (a window that went away) is not counted, so 0 means no move was
+            # delivered anywhere (QA CR-7).
+            if u.PostMessageW(hwnd, win_api.WM_MOUSEMOVE, 0, (x & 0xFFFF) | ((y & 0xFFFF) << 16)):
+                accepted += 1
+    return accepted
+
+
 def ask_close(pid: int) -> int:
     """Post a close request (WM_CLOSE, what the window's X button sends) to every visible
     top-level window of process pid on the calling thread's desktop; return how many. The

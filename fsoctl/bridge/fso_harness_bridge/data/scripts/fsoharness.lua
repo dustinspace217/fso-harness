@@ -467,16 +467,20 @@ local function frame_body(in_dialog)
 end
 
 -- Hook entry point: the whole frame is guarded so a bridge bug can never become an engine error.
--- The heartbeat goes first, in its own pcall: it is the only thing that tells the harness the
--- bridge is alive and what went wrong, so an error later in the frame must not stop it (QA SF-1).
+-- The heartbeat has its own pcall: it is the only thing that tells the harness the bridge is alive
+-- and what went wrong, so an error in the frame's work must not stop it (QA SF-1). It is written
+-- AFTER that work (in its own pcall either way), so it carries this frame's gameplay count and
+-- run: written first, a restart's first frame published the new mission clock with the old
+-- run's epoch and frame count, and an input journaled from it pointed at the wrong run (issue
+-- #31 QA XFA-2).
 function H.frame(in_dialog)
 	H.frames = H.frames + 1
 	-- Fallback clock for H.now_real when time.getCurrentTime is missing: summed frame times.
 	local okr, dt = pcall(ba.getRealFrametime)
 	if okr and type(dt) == "number" then H.real_sec = H.real_sec + dt end
-	local ok, err = pcall(maybe_heartbeat)
+	local ok, err = pcall(frame_body, in_dialog)
 	if not ok then H.note_error(err) end
-	ok, err = pcall(frame_body, in_dialog)
+	ok, err = pcall(maybe_heartbeat)
 	if not ok then H.note_error(err) end
 end
 
@@ -1182,7 +1186,10 @@ end
 
 -- Gameplay frames since the current run began: what a frame-aligned replay waits for, so a
 -- restart's earlier runs (whose frame counts differ between sessions) do not shift it (QA WP-6).
-function H.run_frames() return H.gameplay_frames - H.run_start_frames end
+-- Never below 0: a run noticed off a counted frame starts at the next count (H.track_run), so
+-- until that frame, and for good on a standalone, which counts no gameplay frames, the raw
+-- difference is -1; "no frame of this run counted yet" is 0 (issue #31 QA CR-1/XFA-1/SL-2).
+function H.run_frames() return math.max(0, H.gameplay_frames - H.run_start_frames) end
 -- `on_frame`: called from a gameplay frame. R.ended (set at On Mission About To End, or by a
 -- frame outside a mission) counts on its own only there: a restart made before the old run's clock passed the new run's first reading would
 -- otherwise go unnoticed (QA SL-10), and the first gameplay frame after the end is always the new
@@ -1202,7 +1209,13 @@ function H.track_run(on_frame)
 		or H.hooks_status["On Mission About To End"] ~= "installed")
 	if renamed or t < R.t - 0.001 or (R.ended and on_frame) then
 		if R.mission ~= nil then H.run_epoch = H.run_epoch + 1 end
-		H.run_start_frames = H.gameplay_frames   -- frames are counted per run for holds (WP-6)
+		-- frames are counted per run for holds (WP-6). Anything other than the frame's own count
+		-- (a hook inside the simulation, the telemetry command, a state hook) notices a run before
+		-- that run's first counted frame: on a counted frame the frame's own track_run(true)
+		-- (frame_body, right after the count) has noticed it already. So such a run starts at the
+		-- NEXT count, and its first frame reads 0 whichever side noticed it (issue #31 item 3).
+		-- Keep frame_body's track_run(true) straight after the count, or this no longer holds.
+		H.run_start_frames = on_frame and H.gameplay_frames or H.gameplay_frames + 1
 		-- whoever notices the new run first (a hook on its first simulated frame, or the frame)
 		-- uses up the mark, so the other cannot count the same run again (QA FR2-1)
 		R.ended, R.mission = false, m

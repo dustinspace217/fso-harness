@@ -10,6 +10,7 @@ import pytest
 
 from fsoctl import (crash, docs, features, game, launcher, record, release, runner, session,
                     sound)
+from fsoctl.errors import HarnessError
 from fsoctl.launcher import LaunchRequest
 
 # The real check, captured at import, before conftest's autouse fixture replaces it.
@@ -213,7 +214,8 @@ def test_a_replay_and_the_lua_check_find_the_release_again(tmp_path, tmp_runtime
     asked = []
     monkeypatch.setattr(game, "_gate", lambda *a: None)
     monkeypatch.setattr(game, "_require_game", lambda sid: sess)
-    monkeypatch.setattr(game.docs, "cached_reference", lambda b, mods: asked.append(b))
+    monkeypatch.setattr(game.docs, "cached_reference",
+                        lambda b, mods, fs2=None, engine_hash=None: asked.append(b))
     monkeypatch.setattr(game, "call", lambda *a: {})
     game.lua(sess.id, "return 1")
     assert asked == [sess.engine]
@@ -239,6 +241,16 @@ def test_the_launch_records_the_engine_and_still_the_path_it_was_given(tmp_path,
     sess = session.load(sess.id)
     assert (sess.binary, sess.engine, sess.lib_dir) == (binary, *release.engine_of(binary))
     assert launcher._repeatability(sess)["level"] == "unseeded"
+    # issue #51 QA TA-3: the stamp is the engine's, not its AppRun's
+    eng = Path(sess.engine)
+    st = eng.stat()
+    assert sess.switches["engine_file"] == [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+    assert launcher.engine_file_changed(sess) is False
+    os.utime(binary, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))   # the AppRun only
+    assert launcher.engine_file_changed(sess) is False
+    eng.write_bytes(eng.read_bytes() + b"rebuilt")
+    assert launcher.engine_file_changed(sess) is True
+    assert any("engine file changed" in n for n in launcher._repeatability(sess)["notes"])
     # replay and compare launch `binary` again, so they find the release the same way
     plain = session.load(launcher._prepare(LaunchRequest(binary="/bin/true"))[0].id)
     assert plain.engine == plain.binary and plain.lib_dir is None
@@ -333,3 +345,111 @@ def test_a_release_is_scanned_through_its_engine(tmp_path, tmp_runtime):
     assert got["scanned"] is True and got["flags"]["-seed"] and got["hooks"] == ["On Ship Damage"]
     engine.unlink()
     assert features.of(binary)["scanned"] is False           # the script holds none of the strings
+
+
+@pytest.mark.parametrize("content", [b"", b"engine bytes\0-seed\0"])
+def test_the_name_a_launch_records_is_the_name_a_reference_is_filed_under(tmp_path, tmp_runtime,
+                                                                       content):
+    # issue #51 QA FR-1: features (launch) and docs (api_docs) must name a build alike: a plain
+    # file, an empty one and an unpacked release's engine.
+    plain = tmp_path / "fs2_open"
+    plain.write_bytes(content)
+    rel = make(tmp_path / "r")
+    for exe in (str(plain), rel):
+        engine = Path(release.engine_of(exe)[0] or exe)
+        assert features.of(exe)["sha12"] == docs._file_hash(engine)
+        assert docs.cache_dir(exe, [], tmp_path).name.startswith(features.of(exe)["sha12"] + "-")
+
+
+def test_a_launch_finds_the_reference_api_docs_filed(tmp_path, tmp_runtime, monkeypatch):
+    # issue #51 QA FR-1, end to end: the launch's own record, the real lookup, a reference filed
+    # the way api_docs files it (no hash given), and the check passes.
+    fs2 = tmp_path / "FS2"
+    fs2.mkdir()
+    monkeypatch.setenv("FS2PATH", str(fs2))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda path: {"updated": False})
+    monkeypatch.setattr(launcher, "check_capacity", lambda: [])
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"engine\0-seed\0")
+    exe.chmod(0o755)
+    sess = session.load(launcher._prepare(LaunchRequest(binary=str(exe)))[0].id)
+    dest = docs.cache_dir(str(exe), [], fs2)
+    dest.mkdir(parents=True)
+    (dest / "scripting.json").write_text(json.dumps({"libraries": {}, "classes": {}}))
+    monkeypatch.setattr(docs, "_cache_valid", lambda d: d == dest)
+    assert docs.cached_reference(sess.engine, [], Path(sess.fs2path),
+                                 sess.switches["engine_hash"]) == dest
+
+
+def test_a_rebuild_during_api_docs_is_not_filed_under_the_old_name(tmp_path, tmp_runtime,
+                                                                   monkeypatch):
+    # issue #51 QA FR-4
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"old build")
+    dest = docs.cache_dir(str(exe), [], tmp_path)
+    monkeypatch.setattr(docs.shadowdir, "make", lambda fs2, where: tmp_path)
+    monkeypatch.setattr(docs.paths, "fs2path", lambda: tmp_path)
+
+    def launch(req):
+        exe.write_bytes(b"a new build")          # lands between the name and the launch
+        s = session.new_session(kind="game", binary=str(exe), fs2path=str(tmp_path), mods=[],
+                                mission=None, renderer="opengl", width=1, height=1,
+                                switches={"engine_hash": features.file_sha12(exe)},
+                                allow_eval=False, extra_args=[])
+        return {"id": s.id}
+    monkeypatch.setattr(docs.launcher, "launch", launch)
+    monkeypatch.setattr(docs.launcher, "stop", lambda sid: {})
+    # a missing check would go on to wait for the engine's files: fail fast instead (QA FR2-8)
+    monkeypatch.setattr(docs, "_wait_written", lambda shadow, sid: pytest.fail("not refused"))
+    with pytest.raises(HarnessError) as e:
+        docs._generate(str(exe), [], dest)
+    assert "changed while its API reference" in e.value.message
+
+
+
+def test_a_rebuild_after_the_scan_is_caught_where_the_image_cannot_be_compared(
+        tmp_path, tmp_runtime, monkeypatch):
+    # issue #51 QA FR3-1: Windows, a wrapper or a packed AppImage: the stamp after the start
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"old build")
+    dest = docs.cache_dir(str(exe), [], tmp_path)
+    monkeypatch.setattr(docs.shadowdir, "make", lambda fs2, where: tmp_path)
+    monkeypatch.setattr(docs.paths, "fs2path", lambda: tmp_path)
+    monkeypatch.setattr(docs.launcher, "runs_launched_file", lambda sess: None)
+
+    def launch(req):
+        s = session.new_session(kind="game", binary=str(exe), fs2path=str(tmp_path), mods=[],
+                                mission=None, renderer="opengl", width=1, height=1,
+                                switches={"engine_hash": features.file_sha12(exe),
+                                          "engine_file": launcher.engine_file_stamp(str(exe))},
+                                allow_eval=False, extra_args=[])
+        new = tmp_path / "built"
+        new.write_bytes(b"new build")        # replaced after the scan, before the start
+        os.replace(new, exe)
+        return {"id": s.id}
+    monkeypatch.setattr(docs.launcher, "launch", launch)
+    monkeypatch.setattr(docs.launcher, "stop", lambda sid: {})
+    monkeypatch.setattr(docs, "_wait_written", lambda shadow, sid: pytest.fail("not refused"))
+    with pytest.raises(HarnessError) as e:
+        docs._generate(str(exe), [], dest)
+    assert "changed while its API reference" in e.value.message
+
+
+def test_a_running_image_that_is_not_the_scanned_file_files_nothing(tmp_path, tmp_runtime,
+                                                                    monkeypatch):
+    # issue #51 QA FR3-2: the Linux comparison's own refusal
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"build")
+    dest = docs.cache_dir(str(exe), [], tmp_path)
+    monkeypatch.setattr(docs.shadowdir, "make", lambda fs2, where: tmp_path)
+    monkeypatch.setattr(docs.paths, "fs2path", lambda: tmp_path)
+    monkeypatch.setattr(docs.launcher, "runs_launched_file", lambda sess: False)
+    monkeypatch.setattr(docs.launcher, "launch", lambda req: {"id": session.new_session(
+        kind="game", binary=str(exe), fs2path=str(tmp_path), mods=[], mission=None,
+        renderer="opengl", width=1, height=1, switches={"engine_hash": features.file_sha12(exe)},
+        allow_eval=False, extra_args=[]).id})
+    monkeypatch.setattr(docs.launcher, "stop", lambda sid: {})
+    monkeypatch.setattr(docs, "_wait_written", lambda shadow, sid: pytest.fail("not refused"))
+    with pytest.raises(HarnessError):
+        docs._generate(str(exe), [], dest)

@@ -348,7 +348,9 @@ def test_a_linked_channel_folder_is_reported_as_tampering(tmp_runtime, tmp_path)
     assert e.value.message == "channel tampered: cache is not a plain folder"
     assert e.value.hint.startswith("the engine left a link, a FIFO or another non-file") \
         and "do not retry" in e.value.hint
-    assert ch.reap_reply(1, within=0.1) is False
+    with pytest.raises(HarnessError) as e:                   # the late read says so too
+        ch.take_late_reply(1, within=0.1)
+    assert e.value.code == EXIT_REFUSED and e.value.details == {"kind": "channel_tampered"}
 
 
 def test_a_planted_reply_link_is_tampering(tmp_runtime, tmp_path):
@@ -365,14 +367,6 @@ def test_other_channel_errors_stay_plain_unusable():
     assert err.code == EXIT_REFUSED and err.details == {}
     assert err.message == "the session's command channel is unusable: [Errno 2] gone"
     assert err.hint == "stop the session (`fsoctl stop <id>`)"
-
-
-def test_reap_reply_removes_a_late_reply(tmp_runtime):
-    ch = _live_channel(tmp_runtime)
-    assert ch.reap_reply(3, within=0.1) is False
-    (ch.dir / "res-000003.json").write_text("{}")
-    assert ch.reap_reply(3, within=0.1) is True
-    assert not (ch.dir / "res-000003.json").exists()
 
 
 def test_popups_skip_bad_lines_and_keep_reading(tmp_runtime):

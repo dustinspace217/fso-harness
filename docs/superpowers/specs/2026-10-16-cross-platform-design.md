@@ -170,7 +170,7 @@ Two methods, side by side:
 | Locks | `msvcrt.locking` or a lock file with exclusive create | `fcntl` (works) |
 | Run folders | `%LOCALAPPDATA%\fso-harness\...` | `~/Library/Caches/fso-harness/...` |
 | Screenshots | window capture API | window capture API |
-| Input (keys, clicks, scroll) | SendInput to the session's window (desktop-aware) | CGEvent posting |
+| Input (keys, clicks, scroll) | SendInput to the session's window (desktop-aware). Refused by design since 2026-12-16 (owner, issue #61): SendInput is refused from a session's desktop and posted clicks cannot be aimed (VM results Probe 13) | CGEvent posting |
 | Crash reports | Windows Error Reporting local dumps, read with the debugger tools available on the runner | macOS crash reports in `~/Library/Logs/DiagnosticReports` |
 | Builds (`build`) | cmake with the MSVC toolchain | cmake with clang/Xcode tools |
 | Per-session audio | needs a virtual audio device; if none is available, `--sound` refuses and the README says why | same |
