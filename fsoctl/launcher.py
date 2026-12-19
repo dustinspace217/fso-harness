@@ -1698,11 +1698,15 @@ def quit(sid: str, timeout: float = 30.0) -> dict:
     engine writes on shutdown (profiling.csv) end up empty. A clean exit flushes them.
     """
     sess = require_running(sid)
-    channel.Channel(sess).send("quit", timeout=10, alive=lambda: alive(sess))
+    res = channel.Channel(sess).send("quit", timeout=10, alive=lambda: alive(sess))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and alive(session.load(sid)):
         time.sleep(0.25)
-    return stop(sid)
+    out = stop(sid)
+    # the bridge looked before quitting (issue #32 QA FR-7); stop's own look found no engine
+    if isinstance(res.get("closing_look"), dict):
+        out["closing_look"] = _look_outcome(res["closing_look"])               # QA FR2-6
+    return out
 
 
 def require_running(sid: str) -> session.Session:
@@ -1802,7 +1806,8 @@ def _runner_is_ours(sess: session.Session) -> bool:
 
 
 # A whole look over 5,000 events took 1.6 s in a debug build (probe-results); the reply comes a
-# frame later. Only a stop from the pause screen waits for it (QA FR-8).
+# frame later (QA FR-8). A bridge that has not written a heartbeat for channel.STALE_SEC (a hung
+# or loading engine) is not asked at all (QA FR2-2).
 _CLOSING_LOOK_SEC = 5.0
 
 
@@ -1820,8 +1825,11 @@ def _closing_look(sess: session.Session) -> str:
     try:
         if not alive(sess):
             return "skipped: the engine is not running"
-        res = channel.Channel(sess).send("closing_look", timeout=_CLOSING_LOOK_SEC,
-                                         alive=lambda: alive(sess))
+        ch = channel.Channel(sess)
+        hb = ch.heartbeat()
+        if hb is None or hb["age_sec"] > channel.STALE_SEC:
+            return "skipped: the bridge is not answering (no fresh heartbeat)"
+        res = ch.send("closing_look", timeout=_CLOSING_LOOK_SEC, alive=lambda: alive(sess))
     except Exception as e:      # deliberate: nothing here may keep a stop from running
         # (a scope query that times out raises subprocess errors, not only HarnessError; QA XFA-1)
         return f"failed: {e.message if isinstance(e, HarnessError) else e}"
@@ -1834,6 +1842,8 @@ def _look_outcome(res: dict) -> str:
         return f"failed: {res['failed']}"          # the look raised (QA FR-2), not "not needed"
     if not res.get("looked"):
         return f"not needed: {res.get('why', 'nothing to look at')}"
+    if res.get("full"):                                                      # QA FR2-4
+        return "looked; the on-disk event log was already full, so these records were not saved"
     return "looked" if res.get("saved", True) else "looked, but the event log could not be written"
 
 

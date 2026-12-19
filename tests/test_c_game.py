@@ -249,22 +249,24 @@ def test_sexp_at_the_cap_is_usage_error(live, expr):
 
 def test_wait_name_just_under_the_cap_reaches_the_bridge(live):
     with FakeBridge(channel.Channel(live).dir) as fb, pytest.raises(HarnessError) as e:
-        game.wait_for(live.id, "destroyed", "a" * 1023, timeout=0.3)
+        game.wait_for(live.id, "destroyed", "a" * 31, timeout=0.3)
     assert e.value.code == EXIT_TIMEOUT and "check" in fb.cmds
 
 
 @pytest.mark.parametrize("kind", ["event_true", "event_false", "destroyed", "departed"])
-def test_wait_name_at_the_cap_is_usage_error(live, kind):
+def test_wait_name_at_the_cap_is_refused_as_the_bridge_does(live, kind):
+    # issue #32 QA FR2-1: the engine reads a quoted name only up to 31 bytes
     with FakeBridge(channel.Channel(live).dir) as fb, pytest.raises(HarnessError) as e:
-        game.wait_for(live.id, kind, "a" * 1024, timeout=2)
-    assert e.value.code == EXIT_USAGE and "1024" in e.value.message and fb.cmds == []
+        game.wait_for(live.id, kind, "a" * 32, timeout=2)
+    assert e.value.code == EXIT_REFUSED and "up to 31" in e.value.message and fb.cmds == []
 
 
 # ---- caller text echoed in messages is clipped to 200 characters --------------------------------
 
 def test_wait_timeout_clips_the_echoed_value(live):
+    # a goal name is not pasted into a sexp, so it has no 32-byte cap and reaches the timeout
     with FakeBridge(channel.Channel(live).dir), pytest.raises(HarnessError) as e:
-        game.wait_for(live.id, "destroyed", "a" * 1000, timeout=0.3)
+        game.wait_for(live.id, "goal", "a" * 1000 + "=complete", timeout=0.3)
     assert "a" * 200 + "\u2026" in e.value.message and "a" * 201 not in e.value.message
 
 

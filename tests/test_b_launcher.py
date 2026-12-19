@@ -831,6 +831,7 @@ def test_closing_look_is_bounded_and_never_stops_a_stop(tmp_runtime, monkeypatch
         sent.append((cmd, timeout))
         raise HarnessError(EXIT_TIMEOUT, "no reply", "h")
     monkeypatch.setattr(channel.Channel, "send", send)
+    monkeypatch.setattr(channel.Channel, "heartbeat", lambda self: {"age_sec": 0.1})
     monkeypatch.setattr(launcher, "alive", lambda sess: True)
     s = _mk(status="running", switches={"observe": 1})
     assert launcher._closing_look(s) == "failed: no reply"
@@ -852,7 +853,12 @@ def test_closing_look_survives_any_error_and_says_what_happened(tmp_runtime, mon
     monkeypatch.setattr(launcher, "alive", boom)
     assert launcher._closing_look(s).startswith("failed:")
     monkeypatch.setattr(launcher, "alive", lambda sess: True)
-    for reply, said in (({"looked": True, "saved": True}, "looked"),
+    monkeypatch.setattr(channel.Channel, "heartbeat", lambda self: {"age_sec": 0.1})
+    for reply, said in (({"looked": False, "failed": "Lua: boom"}, "failed: Lua: boom"),  # FR-2
+                        ({"looked": True, "saved": False, "full": True},
+                         "looked; the on-disk event log was already full, so these records were "
+                         "not saved"),                                                # QA FR2-4
+                        ({"looked": True, "saved": True}, "looked"),
                         ({"looked": True, "saved": False}, "looked, but the event log could not "
                                                           "be written"),
                         ({"looked": False, "why": "x"}, "not needed: x")):
@@ -866,10 +872,12 @@ def test_closing_look_is_not_journaled(tmp_runtime):
     assert "closing_look" in record.UNJOURNALED
 
 
-@pytest.mark.parametrize("reply,said", [
-    ({"looked": False, "failed": "Lua: boom"}, "failed: Lua: boom"),      # QA FR-2
-    ({"looked": True, "saved": True}, "looked"),
-    ({"looked": False, "why": "x"}, "not needed: x"),
-])
-def test_stop_words_each_closing_look_reply(reply, said):
-    assert launcher._look_outcome(reply) == said
+def test_a_bridge_that_is_not_answering_is_not_asked(tmp_runtime, monkeypatch):
+    # issue #32 QA FR2-2: a hung or loading engine costs stop no 5 s
+    s = _mk(status="running", switches={"observe": 1})
+    monkeypatch.setattr(launcher, "alive", lambda sess: True)
+    monkeypatch.setattr(channel.Channel, "send",
+                        lambda *a, **k: pytest.fail("asked a stale bridge"))
+    for hb in (None, {"age_sec": channel.STALE_SEC + 1}):
+        monkeypatch.setattr(channel.Channel, "heartbeat", lambda self, _hb=hb: _hb)
+        assert launcher._closing_look(s).startswith("skipped: the bridge is not answering")

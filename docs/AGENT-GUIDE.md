@@ -141,7 +141,9 @@ so it gets one. A stop from the pause screen (or a screen over the paused missio
 nothing, so `stop` asks the bridge for a look first: its records are marked `closing_look: true`
 after a `closing_look` record, and `stop`'s reply says whether it ran (`closing_look`). One
 blind spot remains there: an event decided on the very frame the pause landed reads `pending`
-to it (the engine's event check waits one frame of game time, which a pause stops). A mission
+to it (the engine's event check waits one frame of game time, which a pause stops); and a stop
+sent while an advance is still running can land just as its pause does and get neither look
+(the look sees gameplay and leaves it to the engine, then the pause closes nothing). A mission
 left from the pause screen without a close, or a session ended by its time limit or `cleanup`,
 gets no look. Not logged: a status that flips back between two looks. Not watched:
 all but the first of events sharing a name (ignoring case), and an event whose name cannot go

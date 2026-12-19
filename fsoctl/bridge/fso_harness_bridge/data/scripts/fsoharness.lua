@@ -500,10 +500,13 @@ end
 H.handlers.quit = function()
 	-- From the pause screen the quit closes no mission, so the run gets the look a stop would
 	-- give it first (issue #32 QA FR-7); errors in it are the look's, never the quit's.
-	local ok, err = pcall(H.handlers.closing_look)
-	if not ok then H.note_error(err) end
+	local ok, look = pcall(H.handlers.closing_look)
+	if not ok then
+		H.note_error(look)
+		look = { looked = false, failed = H.decode_error(look) }
+	end
 	ba.postGameEvent(ba.GameEvents["GS_EVENT_QUIT_GAME"])
-	return {}
+	return { closing_look = look }
 end
 
 H.handlers.answer_popup = function(args)
@@ -2323,10 +2326,10 @@ end
 -- (or a screen over the paused mission) the quit closes nothing, and the changes since the last
 -- once-a-second pass were never compared: an advance pauses, then stop, and its last second was
 -- lost. So the look runs except where the engine's own will (gameplay, both hooks installed;
--- the death screens get both, harmlessly, since the final look compares against this one).
--- The state is read on the look's frame and the quit acts a moment later: a pause posted in
--- between (an advance's own pause racing the stop) leaves that stop without either look.
--- it compares every goal and event, marks its records closing_look (the mission did not end, so
+-- the death screens get both, harmlessly, since the final look compares against this one; read
+-- from the source, not run). The state is read on the look's frame and the quit acts a moment
+-- later: a pause posted in between (an advance's own pause racing the stop) leaves that stop
+-- without either look. The look compares every goal and event, marks its records closing_look (the mission did not end, so
 -- not final_look) and writes the event log to disk. It does not end the run's looks (P.final):
 -- a stop that does not follow (its command timed out, the stop was interrupted) leaves the run
 -- watched as before, and a later final look compares against what this one saw, so nothing is
@@ -2349,7 +2352,7 @@ H.handlers.closing_look = function()
 	-- saved: whether the log reached the disk (a busy file on Windows can refuse it, QA XFA-8;
 	-- a full on-disk copy holds none of these records either, QA FR-5)
 	return { looked = ok, saved = not H.evfile.dirty and not H.evfile.full,
-	         failed = (not ok) and H.decode_error(err) or nil }
+	         full = H.evfile.full or nil, failed = (not ok) and H.decode_error(err) or nil }
 end
 
 H.handlers.trace_status = function()

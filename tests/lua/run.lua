@@ -2819,6 +2819,63 @@ test("quit_from_the_pause_screen_looks_first", function(W)
 	eq(#W.posted, 1, "and quit")
 end)
 
+local function paused_with_a_change(W, extra)
+	local on = {}
+	long_mission(W, 3, on)
+	local sw = { poll_events = true, hooks = ALL_HOOKS }
+	for k, v in pairs(extra or {}) do sw[k] = v end
+	local H = boot(W, sw)
+	W.mission_time = 11
+	frames(H, 1)
+	on.E1 = true
+	W.state = "GS_STATE_GAME_PAUSED"
+	return H
+end
+
+test("closing_look_says_when_the_on_disk_log_is_full", function(W)
+	-- issue #32 QA FR2-3(a)/FR2-4
+	local H = paused_with_a_change(W)
+	H.evfile.full = true
+	local r = call(W, H, 5, "closing_look", {}).result
+	eq(r.full, true, "full"); eq(r.saved, false, "not saved")
+end)
+
+test("closing_look_that_raises_says_failed", function(W)
+	-- QA FR2-3(b): the field stop's reply reads
+	local H = paused_with_a_change(W)
+	H.goal_text = function() local t = nil; return t.boom end      -- a runtime error, not error()
+	local r = call(W, H, 5, "closing_look", {}).result
+	eq(r.looked, false, "not looked"); has(r.failed, "a nil value")
+end)
+
+test("quit_still_quits_when_its_look_raises", function(W)
+	-- QA FR2-3(c)
+	local H = paused_with_a_change(W)
+	H.handlers.closing_look = function() local t = nil; return t.boom end
+	local r = call(W, H, 5, "quit", {})
+	eq(#W.posted, 1, "quit posted"); has(r.result.closing_look.failed, "a nil value")
+end)
+
+test("a_ship_departed_check_named_with_eval_skips_the_gate", function(W)
+	-- QA FR2-3(d)
+	W.registry[#W.registry + 1] = stubs.handle({ Name = "Evaluator 2" })
+	local H = boot(W)
+	eq(call(W, H, 1, "check", { kind = "departed", value = "Evaluator 2" }).ok, true, "checked")
+	eq(W.sexps[#W.sexps], "( has-departed-delay 0 !Evaluator 2! )", "the fixed operator")
+end)
+
+test("closing_look_runs_in_gameplay_with_only_one_of_the_hooks", function(W)
+	-- QA FR2-3(e): both hooks are needed for the engine's own look
+	for _, only in ipairs({ "On State End", "On Mission About To End" }) do
+		local on = {}
+		long_mission(W, 3, on)
+		local H = boot(W, { poll_events = true, hooks = { only } })
+		W.state, W.mission_time = "GS_STATE_GAME_PLAY", 11
+		frames(H, 1)
+		eq(H.handlers.closing_look().looked, true, "looked with only " .. only)
+	end
+end)
+
 test("an_event_name_too_long_for_the_engine_is_unwatched_not_fatal", function(W)
 	-- issue #32 QA SA-1/SL-4: past 8192 bytes the engine's sexp buffer ends the engine.
 	W.events = { stubs.handle({ Name = string.rep("a", 8200) }) }
