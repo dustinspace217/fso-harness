@@ -259,24 +259,51 @@ class Channel:
             if not platform.BUSY_FILES_REFUSE:
                 raise
 
-    def reap_reply(self, seq: int, within: float = 2.0) -> bool:
-        """Delete command `seq`'s late reply file, waiting up to `within` seconds for it.
+    def take_late_reply(self, seq: int, within: float) -> dict | None:
+        """Wait up to `within` seconds for command `seq`'s late reply; read it, delete it, return
+        its body ({} when it is not a JSON object), or None when none came.
 
-        Returns True if a reply was found and removed. WHY (QA SL2-8, Y-12): a timed-out command
-        that the bridge took still answers when it finishes (a cancelled pilot does at once), and
-        nobody reads that file; repeated timeouts would pile them up in the channel folder.
-        """
+        For a command the caller gave up on and cancelled (issue #31): the reply says what the
+        command did after all, which the caller's error can then report instead of guessing.
+        A busy reply on Windows is looked at again, as _exchange_files does; a channel that is not
+        usable (a planted link, an oversized file, a folder that refuses the delete) is a
+        HarnessError saying so, never "no reply" (issue #31 QA FR-2/FR-3)."""
         res_rel = f"{REL}/res-{seq:06d}.json"
         deadline = time.monotonic() + within
         while True:   # bounded: returns at the deadline
             try:
-                if safefs.unlink(self.base, res_rel):
-                    return True
-            except OSError:
-                return False             # the channel folder is not usable: nothing to reap
+                data, _ = safefs.read(self.base, res_rel)
+            except FileNotFoundError:
+                data = None
+            except PermissionError as e:
+                if not platform.BUSY_FILES_REFUSE:
+                    raise _unusable(e) from None
+                data = None              # busy (Windows): look again
+            except OSError as e:
+                raise _unusable(e) from None
+            if data is not None:
+                try:
+                    self._drop(res_rel)
+                except OSError as e:
+                    raise _unusable(e) from None
+                try:
+                    body = json.loads(data)
+                except BAD_JSON:
+                    return {}
+                return body if isinstance(body, dict) else {}
             if time.monotonic() >= deadline:
-                return False
+                return None
             time.sleep(_POLL_SEC)
+
+    def late_reply(self, seq: int, within: float) -> tuple[dict | None, dict | None]:
+        """take_late_reply as (reply or None, channel fault or None), the one shape the three
+        cancelling verbs (advance, pilot, wait) report: a fault is {"source": "channel",
+        "error", "kind"}, kept apart from the bridge's own error replies, which carry a "kind"
+        too (issue #31 QA WP-2, FR4-2, FR4-7)."""
+        try:
+            return self.take_late_reply(seq, within=within), None
+        except HarnessError as e:
+            return None, {"source": "channel", "error": e.message, "kind": e.details.get("kind")}
 
     def _timeout_error(self, seq: int, cmd: str, cmd_rel: str, timeout: float) -> HarnessError:
         """Withdraw an unanswered command if the bridge has not taken it; return the error to raise.

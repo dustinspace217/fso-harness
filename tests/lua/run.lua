@@ -2821,6 +2821,34 @@ test("a_hook_before_the_new_runs_first_frame_does_not_count_the_run_twice", func
 	frames(H, 1)
 	eq(H.run_epoch, 1, "one new run, not two (FR2-1)")
 	eq(#H.read_events(0, 100, { "mission" }).events, 2, "and a mission record for it")
+	-- issue #31 item 3: the run's first frame reads 0 when a hook noticed the run first, as it
+	-- does when the frame notices it (frame_holds_count_frames_within_the_current_run)
+	eq(H.run_frames(), 0, "first frame of a hook-noticed run")
+end)
+
+test("the_heartbeat_of_a_restart_frame_names_the_new_run", function(W)
+	-- issue #31 QA XFA-2: written before the frame's count and run check, the heartbeat paired
+	-- the new mission clock with the old run's epoch and frame count.
+	local H = boot(W)
+	H.HEARTBEAT_EVERY = 1
+	W.mission_time = 20
+	frames(H, 30)
+	W.mission_time = 0.05                           -- a restart the frame notices
+	frames(H, 1)
+	local hb = heartbeat(W)
+	eq(hb.run_epoch, 1, "new run")
+	eq(hb.run_frames, 0, "its first frame")
+end)
+
+test("a_run_with_no_counted_frame_reads_zero_frames_not_minus_one", function(W)
+	-- issue #31 QA CR-1/SL-2/XFA-1: a hook notices the run and no counted frame follows (a
+	-- standalone, or a popup frame first).
+	local H = boot(W, { hooks = ALL_HOOKS })
+	fire(W, "On Message Received", { Name = "Hi", Message = "go", SenderString = "Command",
+	                                 Builtin = false })
+	eq(H.run_frames(), 0, "no frame of the run counted yet")
+	frames(H, 1, true)
+	eq(H.run_frames(), 0, "a popup frame counts none")
 end)
 
 test("a_lost_events_chunk_keeps_the_file_numbers_without_a_gap", function(W)

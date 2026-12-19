@@ -706,3 +706,28 @@ source (`freespace2/freespace.cpp` GS_EVENT_START_GAME, `missionui/fictionviewer
   Launch is the host's, and `ba.getCurrentMPStatus()` says which this session is:
   MULTIPLAYER_MASTER / HOST / CLIENT (base.cpp). A red-alert copy of M-01 hosted with every skip
   reached gameplay once the red alert screen counted as the briefing for Launch.
+
+## 29. The engine's first mouse move (2026-12-16, issue #62)
+
+Measured with a scratch mod counting the `On Mouse Moved` hook from Game Init and snapshotting the
+count at `On Gameplay Start` (tests/test_prime_pointer_engine.py), SM1-01 with every skip:
+- Without the harness's move: 0 hook calls by gameplay, on Linux (26.3, Weston and Xvfb) and on
+  Windows (VM, 26.2.0, the session's own desktop). A player's game normally gets moves from the
+  real mouse.
+- Mods that keep the pointer only from that hook then hold nil: axui.lua (tss, Solaris, tvwp and
+  other mods) sets MouseX/MouseY only in its hook (axui.lua:9, 1273) and compares them at a click
+  (proBox `$On Mouse Released` -> `AXUI:IsMouseOver`, axui.lua:1297), which ends the session.
+- The hook runs only for a non-zero delta (`io/mouse.cpp` mouse_event); the delta is SDL's, and
+  SDL clears its last position on a new mouse focus, so the first motion after the pointer enters
+  carries none (SDL 3.4 `SDL_mouse.c`). `io.forceMousePosition` moves nothing unless the window is
+  in front (`mouse_force_pos`, `os_foreground`).
+- With the move (xinput.prime_pointer, right after the bridge's first frame): Linux, a warp into
+  the window then 2 px: 1+ calls, all before On Gameplay Start (both displays). Windows, two posted
+  WM_MOUSEMOVE: 1 call, before On Gameplay Start, at (cx + 2, cy), the second post; no other
+  call before gameplay.
+- Issue #61's probe on a hidden Windows desktop (single posted moves, the position read with
+  io.getMouseX a second later and inside an On Mouse Moved hook): every reading was the window
+  centre (640,360), not the posted point; a posted WM_LBUTTONDOWN reached the engine; posted keys
+  did not (SetForegroundWindow returned false, even after AttachThreadInput), and SendInput from
+  that desktop returned 0 with error 5.
+
