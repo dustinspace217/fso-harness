@@ -193,8 +193,9 @@ def obs(tmp_runtime, monkeypatch):
         return a
 
     monkeypatch.setattr(game, "call", fake_call)
-    monkeypatch.setattr(channel.Channel, "reap_reply",
-                        lambda self, seq, within=2.0: reaped.append(seq) or True)
+    # a late reply is read (and removed) or not there: either way it is no longer left behind
+    monkeypatch.setattr(channel.Channel, "take_late_reply",
+                        lambda self, seq, within: reaped.append(seq) and None)
     return s, sent, answers, reaped
 
 
@@ -235,7 +236,8 @@ def test_a_timed_out_wait_is_cancelled_and_reaped(obs):
         game.wait_for(s.id, "mission_time", 99.0, timeout=3)
     assert e.value.code == EXIT_TIMEOUT
     assert "not met in 3s" in e.value.message and "11.5" in e.value.message
-    assert sent[1] == ("wait_cancel", {"seq": 9}, 5) and reaped == [9]
+    # a cancelled wait gets no reply, so none is waited for (QA WP-4)
+    assert sent[1] == ("wait_cancel", {"seq": 9}, 5) and reaped == []
 
 
 def test_a_withdrawn_wait_needs_no_cancel(obs):
@@ -723,3 +725,250 @@ def test_take_late_reply_reads_and_removes_it(tmp_runtime):
     safefs.write_atomic(ch.base, rel, b'{"ok": true, "result": {"paused": true}}')
     assert ch.take_late_reply(4, within=0.1) == {"ok": True, "result": {"paused": True}}
     assert ch.take_late_reply(4, within=0.1) is None
+
+
+def test_a_cancel_that_found_no_advance_reports_how_the_advance_ended(obs, monkeypatch):
+    # issue #31 QA FR-1: commands are read before timers run, so "no matching advance" means the
+    # advance ended just before, and its reply is on disk.
+    s, _, answers, _ = obs
+    late = {"ok": True, "result": {"stopped_because": "condition", "mission_time": 9.5,
+                                   "paused": True}}
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: late)
+    answers += [_timeout(), {"cancelled": False, "reason": "no matching advance"}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert "after the timeout: stopped (condition) at mission time 9.5" in e.value.message
+
+
+def test_a_cancel_that_found_no_advance_and_no_reply_says_so(obs, monkeypatch):
+    s, _, answers, _ = obs
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: None)
+    answers += [_timeout(), {"cancelled": False, "reason": "no matching advance"}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert "advance_cancel: no matching advance" in e.value.message
+
+
+@pytest.mark.parametrize("late,said", [
+    ({"ok": False, "error": "x failed"}, "its late reply: x failed"),
+    ({"ok": True, "result": "not a table"}, "its late reply: unreadable"),
+    ({}, "its late reply: unreadable"),
+])
+def test_a_late_reply_that_is_not_a_result_is_named_as_such(late, said):
+    # QA FR-4(d)
+    assert said in observe._late_advance_note(late)
+
+
+def test_an_unusable_channel_is_named_not_reported_as_a_failed_cancel(obs, monkeypatch):
+    # QA FR-3: a planted link or a delete the folder refuses is the channel's fault.
+    s, _, answers, _ = obs
+
+    def bad(self, seq, within):
+        raise HarnessError(EXIT_TIMEOUT, "channel tampered", "h")
+    monkeypatch.setattr(channel.Channel, "take_late_reply", bad)
+    answers += [_timeout(), {"cancelled": True}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert "cancelled; its reply could not be read: channel tampered" in e.value.message
+    assert "failed too" not in e.value.message
+
+
+def _late_channel(tmp_runtime):
+    sess = session.new_session(kind="game", binary="/x", fs2path="/g", mods=[], mission="m",
+                               renderer="opengl", width=1, height=1, switches={},
+                               allow_eval=False, extra_args=[])
+    ch = channel.Channel(sess)
+    (Path(ch.base) / channel.REL).mkdir(parents=True)
+    return ch
+
+
+@pytest.mark.parametrize("data", [b"not json", b"[1, 2]"])
+def test_take_late_reply_gives_an_empty_body_for_what_is_not_an_object(tmp_runtime, data):
+    # QA FR-4(c)
+    ch = _late_channel(tmp_runtime)
+    safefs.write_atomic(ch.base, f"{channel.REL}/res-000005.json", data)
+    assert ch.take_late_reply(5, within=0.1) == {}
+    assert ch.take_late_reply(5, within=0.1) is None, "and it is removed"
+
+
+def test_take_late_reply_waits_out_a_busy_reply_on_windows(tmp_runtime, monkeypatch):
+    # QA FR-2: a file another process has open refuses a read there now and then.
+    ch = _late_channel(tmp_runtime)
+    safefs.write_atomic(ch.base, f"{channel.REL}/res-000006.json", b'{"ok": true}')
+    real, busy = safefs.read, [2]
+
+    def read(base, rel):
+        if busy[0]:
+            busy[0] -= 1
+            raise PermissionError(13, "in use")
+        return real(base, rel)
+    monkeypatch.setattr(channel.platform, "BUSY_FILES_REFUSE", True)
+    monkeypatch.setattr(channel.safefs, "read", read)
+    assert ch.take_late_reply(6, within=2.0) == {"ok": True}
+
+
+def test_take_late_reply_names_an_unusable_channel(tmp_runtime, monkeypatch):
+    # QA FR-3: tampering is an error, not "the reply did not come".
+    ch = _late_channel(tmp_runtime)
+
+    def read(base, rel):
+        raise safefs.Unsafe("a link")
+    monkeypatch.setattr(channel.safefs, "read", read)
+    with pytest.raises(HarnessError):
+        ch.take_late_reply(7, within=0.1)
+
+
+def test_a_wait_met_as_it_timed_out_reports_met(obs, monkeypatch):
+    # issue #31 QA FR2-2: the bridge answers and drops the wait in one tick, so a cancel that
+    # finds nothing leaves the "met" reply on disk.
+    s, _, answers, _ = obs
+    late = {"ok": True, "result": {"met": True, "detail": 5, "frame": 70, "t": 12.5}}
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: late)
+    answers += [_timeout(), {"cancelled": False, "reason": "no matching wait"}]
+    r = game.wait_for(s.id, "mission_time", 12.0, timeout=3)
+    assert (r["met"], r["frame"], r["mission_time"]) == (True, 70, 12.5)
+    assert "timed out" in r["note"]
+
+
+def test_an_advance_that_failed_before_the_cancel_is_not_called_cancelled(obs, monkeypatch):
+    # QA FR2-3
+    s, _, answers, _ = obs
+    monkeypatch.setattr(channel.Channel, "take_late_reply",
+                        lambda self, seq, within: {"ok": False, "error": "Lua: boom"})
+    answers += [_timeout(), {"cancelled": False, "reason": "no matching advance"}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert "it ended before the cancel: Lua: boom" in e.value.message
+    assert "cancelled;" not in e.value.message
+
+
+def test_a_tampered_late_reply_keeps_its_kind_in_details(obs, monkeypatch):
+    # QA FR2-5: machine readers key on details.kind
+    s, _, answers, _ = obs
+
+    def bad(self, seq, within):
+        raise HarnessError(EXIT_REFUSED, "channel tampered", "h",
+                           details={"kind": channel.TAMPERED})
+    monkeypatch.setattr(channel.Channel, "take_late_reply", bad)
+    answers += [_timeout(), {"cancelled": True}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert e.value.details["late_reply"] == {"source": "channel", "error": "channel tampered",
+                                             "kind": channel.TAMPERED}
+
+
+def test_a_bridge_error_reply_is_not_called_a_channel_fault(obs, monkeypatch):
+    # QA WP-2: a bridge error reply has a "kind" too; only a channel fault goes to details
+    s, _, answers, _ = obs
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: {
+        "ok": False, "error": "Lua: boom", "kind": "script_error"})
+    answers += [_timeout(), {"cancelled": True}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert "late_reply" not in e.value.details
+
+
+def test_a_cancel_that_found_nothing_on_an_unreadable_channel_keeps_its_reason(obs, monkeypatch):
+    # QA WP-3: the channel's error is not how the advance ended
+    s, _, answers, _ = obs
+
+    def bad(self, seq, within):
+        raise HarnessError(EXIT_REFUSED, "channel tampered", "h",
+                           details={"kind": channel.TAMPERED})
+    monkeypatch.setattr(channel.Channel, "take_late_reply", bad)
+    answers += [_timeout(), {"cancelled": False, "reason": "no matching advance"}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert "advance_cancel: no matching advance; its reply could not be read" in e.value.message
+    assert "ended before" not in e.value.message
+
+
+@pytest.mark.parametrize("cancelled,within", [(True, 15.0), (False, 2.0)])
+def test_the_late_read_waits_only_as_long_as_a_reply_can_take(obs, monkeypatch, cancelled,
+                                                              within):
+    # QA WP-10(b): a cancelled advance replies within its 61-frame bound; one already ended has
+    # replied before the cancel was read
+    s, _, answers, _ = obs
+    asked = []
+    monkeypatch.setattr(channel.Channel, "take_late_reply",
+                        lambda self, seq, within: asked.append(within))
+    answers += [_timeout(), {"cancelled": cancelled, "reason": "no matching advance"}]
+    with pytest.raises(HarnessError):
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert asked == [within]
+
+
+def test_an_advance_that_answered_late_hands_back_its_result(obs, monkeypatch):
+    # QA WP-1: the result is kept, and the hint no longer says to run it again
+    s, _, answers, _ = obs
+    result = {"stopped_because": "time", "mission_time": 31.0, "paused": True}
+    monkeypatch.setattr(channel.Channel, "take_late_reply",
+                        lambda self, seq, within: {"ok": True, "result": result})
+    answers += [_timeout(), {"cancelled": True}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert e.value.details["late_result"] == result
+    assert "do not repeat" in e.value.hint and "larger timeout" not in e.value.hint
+
+
+def test_a_wait_that_failed_as_it_timed_out_says_so(obs, monkeypatch):
+    # QA WP-4
+    s, _, answers, _ = obs
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: {
+        "ok": False, "error": "Lua: bad kind"})
+    answers += [_timeout(), {"cancelled": False, "reason": "no matching wait"}]
+    with pytest.raises(HarnessError) as e:
+        game.wait_for(s.id, "mission_time", 99.0, timeout=3)
+    assert "the wait failed: Lua: bad kind" in e.value.message
+
+
+@pytest.mark.parametrize("why", ["cancelled", "expired"])                  # QA FR5-3(b)
+def test_a_cancelled_advance_s_hint_says_to_advance_the_rest(obs, monkeypatch, why):
+    # QA FR4-3: the common case, an advance the cancel cut short
+    s, _, answers, _ = obs
+    result = {"stopped_because": why, "ran_seconds": 12.0, "paused": True}
+    monkeypatch.setattr(channel.Channel, "take_late_reply",
+                        lambda self, seq, within: {"ok": True, "result": result})
+    answers += [_timeout(), {"cancelled": True}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=60, timeout=2))
+    assert "advance the rest with a larger timeout" in e.value.hint
+
+
+def test_a_failed_wait_cancel_reads_nothing(obs):
+    # QA FR4-8(a): no cancel, no reply to wait for
+    s, _, answers, reaped = obs
+    answers += [_timeout(), HarnessError(EXIT_TIMEOUT, "no reply", "h")]
+    with pytest.raises(HarnessError) as e:
+        game.wait_for(s.id, "mission_time", 99.0, timeout=3)
+    assert reaped == [] and "wait_cancel failed" in e.value.message
+
+
+@pytest.mark.parametrize("late,said", [
+    (None, "wait_cancel: no matching wait, and no reply came within 1 s"),   # FR4-1
+    ({}, "it ended, but its reply was not readable"),
+])
+def test_a_wait_that_ended_unread_is_not_called_not_met_alone(obs, monkeypatch, late, said):
+    s, _, answers, _ = obs
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: late)
+    answers += [_timeout(), {"cancelled": False, "reason": "no matching wait"}]
+    with pytest.raises(HarnessError) as e:
+        game.wait_for(s.id, "mission_time", 99.0, timeout=3)
+    assert said in e.value.message
+
+
+def test_a_wait_s_unreadable_reply_is_a_channel_fault_in_details(obs, monkeypatch):
+    # QA FR4-2/FR4-8(b)
+    s, _, answers, _ = obs
+
+    def bad(self, seq, within):
+        raise HarnessError(EXIT_REFUSED, "channel tampered", "h",
+                           details={"kind": channel.TAMPERED})
+    monkeypatch.setattr(channel.Channel, "take_late_reply", bad)
+    answers += [_timeout(), {"cancelled": False, "reason": "no matching wait"}]
+    with pytest.raises(HarnessError) as e:
+        game.wait_for(s.id, "mission_time", 99.0, timeout=3)
+    assert "its reply could not be read: channel tampered" in e.value.message
+    assert "wait_cancel: no matching wait" in e.value.message, "the cancel's answer kept (FR5-1)"
+    assert e.value.details["late_reply"]["kind"] == channel.TAMPERED
+    assert e.value.details["seq"] == 9 and e.value.details["wait_cancel"]["cancelled"] is False

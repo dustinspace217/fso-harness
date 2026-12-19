@@ -89,9 +89,11 @@ def load(mid: str) -> Match:
         raise HarnessError(EXIT_NOT_FOUND, f"no match {mid}", "use `fsoctl match list`")
     # Strict on purpose (issue #31): a record with a field this copy does not know is refused
     # (_from_record). Dropping unknown fields instead would let an older copy sharing the runtime
-    # folder erase a newer copy's field on its next write. So a new value goes into an existing
-    # table (as the fix for #17 did for sessions), never a new field, and
-    # tests/test_record_fields.py pins both field lists so adding one is a decision.
+    # folder erase a newer copy's field on its next write. Neither this nor the field pin keeps
+    # two copies in step: an added field still locks every older copy sharing the folder out of
+    # list, launch, cleanup, stop and its runner's record writes (QA FR-8, FR2-7, WP-8).
+    # tests/test_record_fields.py pins both field lists so that adding one is a decision; a new
+    # value goes into an existing table (as the fix for #17 did for sessions), never a new field.
     return _from_record(json.loads(f.read_text(encoding="utf-8")), f"match {mid}")
 
 
@@ -101,8 +103,9 @@ def _from_record(record: dict, where: str) -> Match:
     unknown = sorted(set(record) - {f.name for f in fields(Match)})
     if unknown:
         raise HarnessError(EXIT_REFUSED, f"{where} has fields this fso-harness does not know: "
-                           f"{', '.join(unknown)}", "it was written by a newer copy sharing this "
-                           "runtime folder: update this copy")
+                           f"{', '.join(unknown)}", "it was written by another copy sharing this "
+                           "runtime folder: update this copy, or give each its own "
+                           "FSO_HARNESS_RUNTIME")
     return Match(**record)
 
 

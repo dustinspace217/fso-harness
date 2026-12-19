@@ -280,3 +280,70 @@ def test_bad_wait_kind_is_clipped_in_the_message():
     with pytest.raises(HarnessError) as e:
         game.check_wait_kind("k" * 500)
     assert "k" * 200 + "\u2026" in e.value.message and "k" * 201 not in e.value.message
+
+
+@pytest.mark.parametrize("late,said", [
+    ({"ok": True, "result": {"stopped_because": "time"}}, "had ended before the cancel (time)"),
+    ({"ok": False, "error": "Lua: nil ship"}, "had ended before the cancel: Lua: nil ship"),
+    ({"ok": True, "result": ["not", "a", "table"]}, None),         # QA FR2-4(a): no traceback
+])
+def test_a_cancel_that_found_no_flight_says_how_it_ended(live, monkeypatch, late, said):
+    # issue #31 QA FR-5/FR2-4/FR2-6: the flight's own late reply, read after the cancel.
+    monkeypatch.setattr(game, "call", lambda sid, cmd, args=None, timeout=None:
+                        {"cancelled": False, "reason": "no matching flight"})
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: late)
+    err = game._cancel_after_timeout(live.id, HarnessError(EXIT_TIMEOUT, "no reply", "h",
+                                                           details={"seq": 3}))
+    assert "pilot_cancel: no matching flight" in err.message
+    if said:
+        assert said in err.message
+    else:
+        assert "ended before" not in err.message
+
+
+def test_an_unreadable_late_flight_reply_is_named_a_channel_fault(live, monkeypatch):
+    # issue #31 QA WP-10(a)
+    monkeypatch.setattr(game, "call", lambda sid, cmd, args=None, timeout=None:
+                        {"cancelled": False, "reason": "no matching flight"})
+
+    def bad(self, seq, within):
+        raise HarnessError(EXIT_REFUSED, "channel tampered", "h",
+                           details={"kind": channel.TAMPERED})
+    monkeypatch.setattr(channel.Channel, "take_late_reply", bad)
+    err = game._cancel_after_timeout(live.id, HarnessError(EXIT_TIMEOUT, "no reply", "h",
+                                                           details={"seq": 3}))
+    assert err.details["late_reply"] == {"source": "channel", "error": "channel tampered",
+                                         "kind": channel.TAMPERED}
+
+
+
+def test_a_flight_s_late_result_and_channel_fault_are_both_reported(live, monkeypatch):
+    # QA FR4-4: the result is kept; a fault is in the message too
+    monkeypatch.setattr(game, "call", lambda sid, cmd, args=None, timeout=None:
+                        {"cancelled": True})
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: {
+        "ok": True, "result": {"stopped_because": "cancelled", "shots": 3}})
+    err = game._cancel_after_timeout(live.id, HarnessError(EXIT_TIMEOUT, "no reply", "h",
+                                                           details={"seq": 3}))
+    assert err.details["late_result"]["shots"] == 3
+
+    def bad(self, seq, within):
+        raise HarnessError(EXIT_REFUSED, "channel tampered", "h",
+                           details={"kind": channel.TAMPERED})
+    monkeypatch.setattr(channel.Channel, "take_late_reply", bad)
+    err = game._cancel_after_timeout(live.id, HarnessError(EXIT_TIMEOUT, "no reply", "h",
+                                                           details={"seq": 3}))
+    assert "its reply could not be read: channel tampered" in err.message
+
+
+def test_a_pilot_timeout_keeps_the_cancel_s_answer_when_the_record_is_gone(live, monkeypatch):
+    # QA FR4-5
+    monkeypatch.setattr(game, "call", lambda sid, cmd, args=None, timeout=None:
+                        {"cancelled": True})
+    monkeypatch.setattr(game.session, "load", lambda sid: (_ for _ in ()).throw(
+        HarnessError(EXIT_REFUSED, "fields this fso-harness does not know: x", "h")))
+    err = game._cancel_after_timeout(live.id, HarnessError(EXIT_TIMEOUT, "no reply", "h",
+                                                           details={"seq": 3}))
+    assert err.code == EXIT_TIMEOUT and "control handed back" in err.message
+    assert "record could not be read" in err.message
+    assert err.details == {"seq": 3, "pilot_cancel": {"cancelled": True}}    # QA FR5-3(a)
