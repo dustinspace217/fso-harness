@@ -347,3 +347,4 @@ def test_a_pilot_timeout_keeps_the_cancel_s_answer_when_the_record_is_gone(live,
                                                            details={"seq": 3}))
     assert err.code == EXIT_TIMEOUT and "control handed back" in err.message
     assert "record could not be read" in err.message
+    assert err.details == {"seq": 3, "pilot_cancel": {"cancelled": True}}    # QA FR5-3(a)

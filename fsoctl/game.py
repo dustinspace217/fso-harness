@@ -501,8 +501,9 @@ def _bridge_wait(sid: str, sess: session.Session, kind: str, value: Any,
     Returns wait_for's result plus the bridge's `frame` and `mission_time` of that frame, or None
     when this session's bridge has no `wait` (a session launched by an older fsoctl, or a bridge
     that refuses the name): the caller then polls `check` as before. On timeout the wait is
-    cancelled in the bridge (it would otherwise keep testing its condition every frame); a cancel
-    that found no wait means the wait had ended, and its reply is read (met is returned as met).
+    cancelled in the bridge (it would otherwise keep testing its condition every frame); after a
+    cancel that found no wait (normally because the wait ended just before) its reply is read,
+    and met is returned as met.
     WHY: polling cost a file exchange four times a second and
     could miss a condition that held for less than a poll.
     """
@@ -518,45 +519,58 @@ def _bridge_wait(sid: str, sess: session.Session, kind: str, value: Any,
             return None
         if e.code != EXIT_TIMEOUT or "seq" not in e.details:
             raise
-        last: Any = None
-        ended = ""
-        details: dict = {}
-        if e.details.get("fate") == "taken_unknown":
-            try:
-                cancel = call(sid, "wait_cancel", {"seq": e.details["seq"]}, timeout=5)
-                last = cancel.get("last")
-            except HarnessError:
-                cancel, last = None, ("(wait_cancel failed; the bridge may still be testing the "
-                                      "condition)")
-            # Only a cancel that found no wait leaves a reply: the bridge answers and drops a
-            # wait in one tick, so the wait ended between the last reply check and the cancel,
-            # met or failed (issue #31 QA FR2-2, WP-4). A cancelled wait gets no reply.
-            late = None
-            if cancel is not None and not cancel.get("cancelled"):
-                late, bad = channel.Channel(sess).late_reply(e.details["seq"], 1.0)
-                # the wait had ended either way (QA FR4-1): say so, not just "not met"
-                ended = (f"; wait_cancel: {cancel.get('reason', 'nothing to cancel')}, and its "
-                         "reply did not come within 1 s")
-                if bad:
-                    details["late_reply"] = bad                                   # QA FR4-2
-                    ended = f"; its reply could not be read: {bad['error']}"
-            res = late.get("result") if isinstance(late, dict) and late.get("ok") else None
-            if isinstance(res, dict) and res.get("met"):
-                return {"met": True, "after_sec": round(time.monotonic() - start, 2),
-                        "detail": res.get("detail"), "frame": res.get("frame"),
-                        "mission_time": res.get("t"), "note": "met as the wait timed out"}
-            if late == {}:
-                ended = "; it ended, but its reply was not readable"    # QA FR4-1
-            elif isinstance(late, dict) and not late.get("ok"):
-                ended = f"; the wait failed: {late.get('error', 'unreadable')}"
-        what = _WAIT_WHAT.get(kind, repr(_clip(str(value))))
-        raise HarnessError(EXIT_TIMEOUT, f"{kind} {what} not met in {timeout:.0f}s "
-                           f"(last: {_clip(str(last))}){ended}",
-                           "take a screenshot or check `fsoctl state`", details=details) from None
+        what = f"{kind} {_WAIT_WHAT.get(kind, repr(_clip(str(value))))}"
+        return _wait_timed_out(sess, what, timeout, start, e)
     if not isinstance(r, dict) or "met" not in r:
         return None
     return {"met": True, "after_sec": round(time.monotonic() - start, 2),
             "detail": r.get("detail"), "frame": r.get("frame"), "mission_time": r.get("t")}
+
+
+def _wait_timed_out(sess: session.Session, what: str, timeout: float, start: float,
+                    e: HarnessError) -> dict:
+    """A bridge wait that timed out: cancel it if the bridge took it, read the reply a cancel that
+    found nothing leaves, and return a met result or raise the timeout saying what happened
+    (issue #31). Receives the session, the condition in words ("kind value"), the timeout, the
+    wait's start time and the timeout error."""
+    sid = sess.id
+    last: Any = None
+    ended = ""
+    details = dict(e.details)        # seq and fate, as the other two verbs keep (QA FR5-4)
+    if e.details.get("fate") == "taken_unknown":
+        try:
+            cancel = call(sid, "wait_cancel", {"seq": e.details["seq"]}, timeout=5)
+            last = cancel.get("last")
+            details["wait_cancel"] = cancel
+        except HarnessError:
+            cancel, last = None, ("(wait_cancel failed; the bridge may still be testing the "
+                                  "condition)")
+        # Only a cancel that found no wait leaves a reply: the bridge answers and drops a wait in
+        # one tick, so the wait normally ended between the last reply check and the cancel, met
+        # or failed (issue #31 QA FR2-2, WP-4). A cancelled wait gets no reply.
+        late = None
+        if cancel is not None and not cancel.get("cancelled"):
+            late, bad = channel.Channel(sess).late_reply(e.details["seq"], 1.0)
+            # the cancel's own answer (QA FR4-1); not "the wait ended", which on Windows a third
+            # party holding the command file could make untrue (QA FR5-2)
+            ended = f"; wait_cancel: {cancel.get('reason', 'nothing to cancel')}"
+            if bad:
+                details["late_reply"] = bad                                       # QA FR4-2
+                ended += f"; its reply could not be read: {bad['error']}"         # QA FR5-1
+            elif late is None:
+                ended += ", and no reply came within 1 s"
+        res = late.get("result") if isinstance(late, dict) and late.get("ok") else None
+        if isinstance(res, dict) and res.get("met"):
+            return {"met": True, "after_sec": round(time.monotonic() - start, 2),
+                    "detail": res.get("detail"), "frame": res.get("frame"),
+                    "mission_time": res.get("t"), "note": "met as the wait timed out"}
+        if late == {}:
+            ended += "; it ended, but its reply was not readable"         # QA FR4-1
+        elif isinstance(late, dict) and not late.get("ok"):
+            ended += f"; the wait failed: {late.get('error', 'unreadable')}"
+    raise HarnessError(EXIT_TIMEOUT, f"{what} not met in {timeout:.0f}s "
+                       f"(last: {_clip(str(last))}){ended}",
+                       "take a screenshot or check `fsoctl state`", details=details)
 
 
 def wait_for(sid: str, kind: str, value: Any, timeout: float = 60.0, poll: float = 0.25) -> dict:

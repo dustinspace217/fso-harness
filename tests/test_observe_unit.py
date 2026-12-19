@@ -922,10 +922,11 @@ def test_a_wait_that_failed_as_it_timed_out_says_so(obs, monkeypatch):
     assert "the wait failed: Lua: bad kind" in e.value.message
 
 
-def test_a_cancelled_advance_s_hint_says_to_advance_the_rest(obs, monkeypatch):
+@pytest.mark.parametrize("why", ["cancelled", "expired"])                  # QA FR5-3(b)
+def test_a_cancelled_advance_s_hint_says_to_advance_the_rest(obs, monkeypatch, why):
     # QA FR4-3: the common case, an advance the cancel cut short
     s, _, answers, _ = obs
-    result = {"stopped_because": "cancelled", "ran_seconds": 12.0, "paused": True}
+    result = {"stopped_because": why, "ran_seconds": 12.0, "paused": True}
     monkeypatch.setattr(channel.Channel, "take_late_reply",
                         lambda self, seq, within: {"ok": True, "result": result})
     answers += [_timeout(), {"cancelled": True}]
@@ -944,7 +945,7 @@ def test_a_failed_wait_cancel_reads_nothing(obs):
 
 
 @pytest.mark.parametrize("late,said", [
-    (None, "wait_cancel: no matching wait, and its reply did not come within 1 s"),   # FR4-1
+    (None, "wait_cancel: no matching wait, and no reply came within 1 s"),   # FR4-1
     ({}, "it ended, but its reply was not readable"),
 ])
 def test_a_wait_that_ended_unread_is_not_called_not_met_alone(obs, monkeypatch, late, said):
@@ -968,4 +969,6 @@ def test_a_wait_s_unreadable_reply_is_a_channel_fault_in_details(obs, monkeypatc
     with pytest.raises(HarnessError) as e:
         game.wait_for(s.id, "mission_time", 99.0, timeout=3)
     assert "its reply could not be read: channel tampered" in e.value.message
+    assert "wait_cancel: no matching wait" in e.value.message, "the cancel's answer kept (FR5-1)"
     assert e.value.details["late_reply"]["kind"] == channel.TAMPERED
+    assert e.value.details["seq"] == 9 and e.value.details["wait_cancel"]["cancelled"] is False
