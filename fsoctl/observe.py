@@ -47,6 +47,7 @@ _INTERRUPT = re.compile(r"(player_hit|message|death|arrive|depart|goal|event|col
 # folder, at most TRACE_FILES of them, one JSON checkpoint per line.
 TRACE_FILES = 240              # = the bridge's H.TRACE_MAX_CHUNKS
 _TRACE_FILE_CAP = 16 * 1024 * 1024
+_AFTER_ALL = 2 ** 62           # events_from_files' gap_last when everything after a point is lost
 # The bridge's on-disk copy of its event log (fsoharness.lua flush_evfile): events-NNNN.txt in
 # the channel folder, at most EVENT_FILES of them, one JSON record per line; read once the engine
 # is gone.
@@ -130,6 +131,9 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
     last_i = max(since, 1) - 1          # the live log's records start at 1, and so does `next`
     full = False
     gap = False          # a record number skipped (a lost chunk), or the copy was cut off
+    # the highest record number that may be missing (checks: was anything lost after a run's
+    # start? issue #67 QA FRW67-2); _AFTER_ALL when the copy stopped taking records
+    gap_last = None
     prev = 0             # the log starts at record 1, so records lost before the first one kept
                          # are a gap like any other (they were not flagged when this was None)
     prev_lines = 0       # lines in the last file read
@@ -140,7 +144,8 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
         if lines is None:
             # the next-to-last file is full but the last never appeared: the copy reached its cap
             # and its "stops here" record never landed (the engine ended first; QA FR7-4)
-            gap = gap or (n == EVENT_FILES - 1 and prev_lines >= EVENT_CHUNK)
+            cut = n == EVENT_FILES - 1 and prev_lines >= EVENT_CHUNK
+            gap, gap_last = gap or cut, _AFTER_ALL if cut else gap_last
             break
         prev_lines = len(lines)
         for line in lines:
@@ -159,11 +164,12 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
             # page at or past it is short (QA FR7-5; checked after the limit so a marker past the
             # page does not mark this page, FR8-6)
             if rec.get("k") == "events_on_disk_full":
-                gap = True
+                gap, gap_last = True, _AFTER_ALL
             # a gap counts when a missing number (prev+1 .. i-1) is in the caller's window, and
             # only for records within this page (QA FR6-7, FR7-5)
             if i != prev + 1 and i - 1 >= since:
                 gap = True
+                gap_last = max(gap_last or 0, i - 1)
             prev = i
             if i < since:
                 continue
@@ -171,7 +177,7 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
             if want is None or rec.get("k") in want:
                 out.append(rec)
     return {"events": out, "next": last_i + 1, "first": first if first is not None else 1,
-            "dropped": gap, "from_files": True}
+            "dropped": gap, "from_files": True, "gap_last": gap_last}
 
 
 def damage(sid: str, target: str | None = None, limit: int = 50) -> dict:

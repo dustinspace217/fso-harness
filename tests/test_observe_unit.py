@@ -678,6 +678,10 @@ def test_a_stopped_sessions_events_say_when_the_disk_copy_is_incomplete(tmp_runt
     assert observe.events(u.id)["dropped"] is True
     # a gap before the caller's window is not this page's loss (FR6-7)
     assert observe.events(t.id, since=5)["dropped"] is False
+    # where: the highest missing number, or "everything after" at the cap (issue #67 FRW67-2)
+    assert observe.events(s.id)["gap_last"] is None
+    assert observe.events(t.id)["gap_last"] == 4
+    assert observe.events(u.id)["gap_last"] == observe._AFTER_ALL
 
 
 def test_a_cut_off_copy_reads_as_dropped_for_every_window(tmp_runtime, monkeypatch):
