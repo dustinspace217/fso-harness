@@ -59,19 +59,24 @@ def test_no_campaign_is_left_alone():
 @pytest.mark.parametrize("kw", [dict(mission="SM1-01.fs2"), dict(role="host", match="m01234567"),
                                 dict(kind="qtfred")])
 def test_campaign_is_for_a_single_player_game_without_a_mission(kw):
-    assert "--campaign" in _refused(_req(**kw)).message
+    e = _refused(_req(**kw))
+    assert "--campaign is for a single-player game session" in e.message
+    assert "--mission, --role or --qtfred" in e.message and "first (or saved) mission" in e.hint
 
 
 def test_campaign_needs_a_pilot_the_harness_sets_up():
     # The chooser would wait for a human at the pilot screen, before the main hall.
     e = _refused(_req(pilot_mode="chooser"))
+    assert e.message == "--campaign needs a pilot the harness sets up"
     assert "create:NAME" in e.hint and "--pilot-source" in e.hint
 
 
 @pytest.mark.parametrize("name", ["../x.fc2", "a/b.fc2", "-x.fc2", "a b.fc2", 'a"b', "",
                                   "x.fc2\n", "a" * 28, "a" * 28 + ".fc2"])
 def test_campaign_name_must_be_a_plain_file_name(name):
-    _refused(_req(campaign=name))
+    e = _refused(_req(campaign=name))
+    assert ("is not a plain file name" in e.message and "FreeSpace2.fc2" in e.hint) or \
+        ("is longer than 27 characters" in e.message and "32-byte buffer" in e.hint)
 
 
 def test_existing_pilot_continues_a_campaign():
@@ -165,6 +170,12 @@ def test_replay_of_a_resumed_campaign_starts_from_the_pilot_it_was_launched_with
         == b"saved"
 
 
+def test_resume_without_campaign_never_warns_about_a_campaign_save(tmp_path):
+    src = _players(tmp_path / "p", csg=None)
+    assert launcher._campaign_save_note(_req(campaign=None, pilot_mode="existing",
+                                             pilot_name="Camp", pilot_source=str(src))) is None
+
+
 def test_campaign_without_a_save_warns(tmp_path):
     # QA XFA-6: a fresh campaign must not pass as a resume.
     src = _players(tmp_path / "p", csg=None)
@@ -190,3 +201,27 @@ def test_launch_cleanup_spares_the_session_a_pilot_is_copied_from(tmp_runtime, m
     out = launcher._cleanup_locked(0, keep=str(players))
     assert other.id in out["removed"] and old.id not in out["removed"]
     assert (players / "Camp.json").exists()
+
+
+def test_replay_of_an_older_record_without_the_launch_copy_uses_its_prefs(tmp_runtime):
+    s = session.new_session(kind="game", binary="/x/fs2_open", fs2path="/g", mods=[],
+                            mission=None, renderer="opengl", width=1280, height=720,
+                            switches={"campaign": "FreeSpace2", "pilot_mode": "existing",
+                                      "pilot_name": "Camp"},
+                            allow_eval=False, extra_args=[])
+    want = str(session.prefs_dir(s) / "data" / "players")
+    assert record.launch_request_for(s).pilot_source == want
+
+
+def test_cleanup_keep_also_matches_a_sandbox_session_s_prefs_on_disk(tmp_runtime, tmp_path):
+    s = session.new_session(kind="game", binary="/x/fs2_open", fs2path="/g", mods=[],
+                            mission=None, renderer="opengl", width=1280, height=720,
+                            switches={}, allow_eval=False, extra_args=[])
+    prefs = tmp_path / "sandbox" / s.id / "prefs"
+
+    def on_disk(rec):
+        rec.prefs_root = str(prefs)
+    s = session.update(s.id, on_disk)
+    players = _players(prefs / "data" / "players")
+    assert launcher._holds(s, str(players))
+    assert not launcher._holds(s, str(tmp_path / "elsewhere"))
