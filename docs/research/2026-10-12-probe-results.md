@@ -722,3 +722,20 @@ GS_EVENT_NEW_CAMPAIGN, `missionui/missionscreencommon.cpp`, `scripting/api/libs/
 - `ca.jumpToMission(file, false, true)` from the main hall marks earlier missions skipped, keeps the
   campaign's loadout and posts GS_EVENT_START_GAME; SM1-01's briefing then reported previous
   Training-3.
+- (QA round, same day) The red alert screen and the debriefing are set up when their state is
+  entered (`game_enter_state`: `common_select_init` and `red_alert_init`, `debrief_init`), and a
+  skip or a mission flagged for no debriefing can leave them on their first frame, so a record
+  taken there must be taken on that frame. The red alert screen has live pools too.
+  `GS_STATE_BRIEFING` is re-entered from team, ship and weapon select, options and gameplay help,
+  and `GS_STATE_DEBRIEF` from medals and options, without a new handoff (the engine's own lists in
+  `game_enter_state`). A won copy of SM1-01 (goal formula `( true )`) in a three-mission scratch
+  campaign handed off through `keys ctrl+Return`; `allow-weapon "Prometheus S"` in the first
+  mission showed in the second briefing's `AllowedInCampaign` classes (FSO 2023-08); the third, a
+  red-alert mission, was recorded with every skip on. A campaign file without `#End` ends the
+  engine at startup ("Required token = [#End] or [$Mission:]", parselo.cpp).
+- Lua library names can be tested without the fatal lookup: an engine library's functions and
+  sublibraries sit in the raw table `getmetatable(lib).__ademembers` (scripting/ade.cpp), so
+  `rawget` on it answers present/absent (probed on a 26.1 build: `ui.MultiSync`,
+  `ui.MultiSync.startCountdown`, `ba.postGameEvent`, `engine.addHook` present, a made-up name
+  absent). Virtual variables (`ba.MultiplayerMode`) are not in it, and a class handle's fields
+  (`AllowedInCampaign`) are not library names.

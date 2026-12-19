@@ -240,7 +240,7 @@ def test_manual_cleanup_keeps_no_crashed_run_longer(tmp_runtime, scopes):
 
 def test_automatic_cleanup_failure_never_fails_the_launch(tmp_runtime, fs2, scopes, monkeypatch,
                                                           capsys):
-    def broken(*a):
+    def broken(*a, **kw):
         raise OSError("disk on fire")
     monkeypatch.setattr(launcher, "_cleanup_locked", broken)
     r = _ready_launch(monkeypatch)
@@ -250,7 +250,7 @@ def test_automatic_cleanup_failure_never_fails_the_launch(tmp_runtime, fs2, scop
 
 def test_automatic_cleanup_reports_a_folder_it_could_not_remove(tmp_runtime, fs2, scopes,
                                                                 monkeypatch, capsys):
-    monkeypatch.setattr(launcher, "_cleanup_locked", lambda *a: {
+    monkeypatch.setattr(launcher, "_cleanup_locked", lambda *a, **kw: {
         "removed": [], "removed_folders": [], "failed": [{"path": "/x/y", "error": "busy"}]})
     _ready_launch(monkeypatch)
     assert "could not remove /x/y: busy" in capsys.readouterr().err

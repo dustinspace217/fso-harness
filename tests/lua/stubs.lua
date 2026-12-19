@@ -331,8 +331,11 @@ function M.install()
 	-- while a briefing is open (common_select_init) and dereferences unchecked (ui.cpp), so a read
 	-- with W.pools_live unset is recorded as fatal, as the real read would end the game.
 	W.campaign, W.loaded_campaigns = "FreeSpace2", {}
-	W.ship_classes = { M.handle({ Name = "GTF Ulysses" }), M.handle({ Name = "GTF Myrmidon" }) }
-	W.weapon_classes = { M.handle({ Name = "Subach HL-7" }), M.handle({ Name = "Rockeye" }) }
+	W.ship_classes = { M.handle({ Name = "GTF Ulysses", AllowedInCampaign = true }),
+	                   M.handle({ Name = "GTF Myrmidon", AllowedInCampaign = false }) }
+	W.weapon_classes = { M.handle({ Name = "Subach HL-7", AllowedInCampaign = true }),
+	                     M.handle({ Name = "Rockeye", AllowedInCampaign = true }) }
+	W.in_campaign = true
 	W.ship_pool, W.weapon_pool = { 2, -1 }, { 0, 15 }
 	local function pool(counts, what)
 		return setmetatable({}, { __index = function(_, i)
@@ -343,20 +346,33 @@ function M.install()
 	ui.ShipWepSelect.Ship_Pool = pool(W.ship_pool, "Ship_Pool")
 	ui.ShipWepSelect.Weapon_Pool = pool(W.weapon_pool, "Weapon_Pool")
 	tb = { ShipClasses = W.ship_classes, WeaponClasses = W.weapon_classes }
+	-- loadCampaign stores the name whatever happens, loads, and always posts GS_EVENT_MAIN_MENU
+	-- (player.cpp); it returns false only for an invalid player (QA TA-9).
 	W.player_handle = M.handle({
 		loadCampaign = function(_, name)
 			W.loaded_campaigns[#W.loaded_campaigns + 1] = name
-			if W.load_fails then return false end
 			W.campaign = name
+			W.posted[#W.posted + 1] = "GS_EVENT_MAIN_MENU"
 			return true
 		end,
 		getCampaignFilename = function() return W.campaign end,
 	})
-	ba.getCurrentPlayer = function() return W.player_handle end
+	ba.getCurrentPlayer = function()
+		if W.no_player then return invalid() end
+		return W.player_handle
+	end
 	ca = {
 		getPrevMissionFilename = function() return W.prev_mission end,
 		getNextMissionFilename = function() return W.next_mission end,
 	}
+	rawset(mn, "isInCampaign", function() return W.in_campaign end)
+	-- ca, tb and ui.ShipWepSelect are engine libraries: a name they lack is fatal (QA TA-9).
+	for libname, lib in pairs({ ca = ca, tb = tb, ["ui.ShipWepSelect"] = ui.ShipWepSelect }) do
+		setmetatable(lib, { __index = function(_, k)
+			if not W.fatal then W.fatal = "read missing name " .. libname .. "." .. tostring(k) end
+			return nil
+		end })
+	end
 
 	-- The engine's error() is fatal; record it and stop the frame like the engine would.
 	error = function(m)

@@ -178,6 +178,15 @@ def split_seed(extra: list[str]) -> tuple[list[str], int | None]:
     return extra, None
 
 
+def _replay_pilot_source(sess: session.Session, players: Path) -> str:
+    """The folder a replay copies an existing pilot from: the files the session was launched with
+    (launcher.PILOT_AT_LAUNCH), else, for a record older than that copy, its prefs folder. The
+    prefs folder holds the pilot as the run LEFT it: a campaign's save moves on as each mission
+    starts, so a replay from it starts at a later mission (QA CR-2 / SL-2 / XFA-7 / TA-5)."""
+    at_launch = session.run_dir(sess) / "pilot-at-launch"
+    return str(at_launch) if at_launch.is_dir() else str(players)
+
+
 def launch_request_for(sess: session.Session, binary: str | None = None,
                        renderer: str | None = None):
     """Rebuild the LaunchRequest a session was started with (optionally another binary/renderer).
@@ -193,7 +202,8 @@ def launch_request_for(sess: session.Session, binary: str | None = None,
         renderer=renderer or sess.renderer, width=sess.width, height=sess.height,
         skip_movies=sw.get("skip_movies", False), pilot_mode=sw.get("pilot_mode", "chooser"),
         pilot_name=sw.get("pilot_name", "HarnessPilot"),
-        pilot_source=str(players) if sw.get("pilot_mode") == "existing" else None,
+        pilot_source=_replay_pilot_source(sess, players) if sw.get("pilot_mode") == "existing"
+        else None,
         dismiss_popups=sw.get("dismiss_popups", False),
         skip_command_briefing=sw.get("skip_command_briefing", False),
         skip_briefing=sw.get("skip_briefing", False), campaign=sw.get("campaign"),

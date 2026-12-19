@@ -799,7 +799,7 @@ def test_a_start_is_abandoned_from_the_moment_its_grace_is_over(tmp_runtime, win
 def test_the_automatic_cleanup_prints_each_failure_once(tmp_runtime, monkeypatch, capsys):
     # a session that could not be ended has had its line already ("said"); a folder that
     # could not be removed has not, and one skipped line must not swallow the next
-    monkeypatch.setattr(launcher, "_cleanup_locked", lambda *ages: {
+    monkeypatch.setattr(launcher, "_cleanup_locked", lambda *ages, **kw: {
         "removed": [], "failed": [{"path": "A", "error": "could not end", "said": True},
                                   {"path": "B", "error": "in use"},
                                   {"path": "C", "error": "could not end", "said": True},

@@ -4,9 +4,19 @@ from typing import Any
 
 import pytest
 
-from fsoctl import cli, launcher, record, session
+from fsoctl import cli, launcher, record, scope, session
 from fsoctl.errors import EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
+
+
+@pytest.fixture
+def fs2(tmp_path, monkeypatch):
+    """A throwaway FS2PATH, as in test_b_launcher (no real harness scopes block it)."""
+    d = tmp_path / "FS2"
+    d.mkdir()
+    monkeypatch.setenv("FS2PATH", str(d))
+    monkeypatch.setattr(scope, "active_units", lambda: [])
+    return d
 
 
 def _req(**kw) -> LaunchRequest:
@@ -22,11 +32,20 @@ def _refused(req: LaunchRequest) -> HarnessError:
     return e.value
 
 
+def test_campaign_name_at_the_length_limit_is_accepted():
+    req = _req(campaign="a" * 27 + ".fc2")
+    launcher._check_campaign(req)
+    assert req.campaign == "a" * 27
+
+
 def test_campaign_name_loses_its_extension():
     req = _req()
     launcher._check_campaign(req)
     assert req.campaign == "FreeSpace2"
     req = _req(campaign="FreeSpace2")
+    launcher._check_campaign(req)
+    assert req.campaign == "FreeSpace2"
+    req = _req(campaign="FreeSpace2.FC2")
     launcher._check_campaign(req)
     assert req.campaign == "FreeSpace2"
 
@@ -49,7 +68,8 @@ def test_campaign_needs_a_pilot_the_harness_sets_up():
     assert "create:NAME" in e.hint and "--pilot-source" in e.hint
 
 
-@pytest.mark.parametrize("name", ["../x.fc2", "a/b.fc2", "-x.fc2", "a b.fc2", 'a"b', ""])
+@pytest.mark.parametrize("name", ["../x.fc2", "a/b.fc2", "-x.fc2", "a b.fc2", 'a"b', "",
+                                  "x.fc2\n", "a" * 28, "a" * 28 + ".fc2"])
 def test_campaign_name_must_be_a_plain_file_name(name):
     _refused(_req(campaign=name))
 
@@ -60,16 +80,24 @@ def test_existing_pilot_continues_a_campaign():
     assert req.campaign == "FreeSpace2"
 
 
-def test_campaign_reaches_the_bridge_switches():
-    assert "campaign" in launcher._SWITCH_NAMES
-
-
-def test_campaign_session_has_no_start_mission(tmp_runtime):
+def test_validated_campaign_reaches_the_bridge_switches_bare(tmp_runtime, fs2, monkeypatch):
+    # QA TA-3/TA-10: _validate runs _check_campaign, and the switches the bridge reads carry the
+    # bare name. Stops before any scope starts.
+    req = _req(campaign="FreeSpace2.FC2")
+    launcher._validate(req)
+    assert req.campaign == "FreeSpace2"
     s = session.new_session(kind="game", binary="/x/fs2_open", fs2path="/g", mods=[],
                             mission=None, renderer="opengl", width=1280, height=720,
-                            switches={"campaign": "FreeSpace2", "pilot_mode": "create"},
+                            switches={k: getattr(req, k) for k in launcher._SWITCH_NAMES},
                             allow_eval=False, extra_args=[])
+    assert s.switches["campaign"] == "FreeSpace2"
     assert "-start_mission" not in launcher.build_argv(s)
+
+
+def test_validate_refuses_campaign_with_mission(tmp_runtime, fs2):
+    with pytest.raises(HarnessError) as e:
+        launcher._validate(_req(mission="SM1-01.fs2"))
+    assert "--campaign" in e.value.message
 
 
 def test_replay_of_a_campaign_session_is_a_campaign_launch(tmp_runtime):
@@ -82,6 +110,83 @@ def test_replay_of_a_campaign_session_is_a_campaign_launch(tmp_runtime):
     assert req.campaign == "FreeSpace2" and req.mission is None
 
 
-def test_cli_passes_campaign():
-    args = cli.build_parser().parse_args(["launch", "--campaign", "FreeSpace2.fc2"])
-    assert args.campaign == "FreeSpace2.fc2"
+def test_cli_campaign_reaches_the_request(monkeypatch):
+    # QA TA-3: through cli.main and _cli_launch, not only the parser.
+    got = {}
+    monkeypatch.setattr(launcher, "launch", lambda req: got.setdefault("req", req) and {})
+    monkeypatch.setenv("FSO_BIN", "/bin/true")
+    cli.main(["launch", "--campaign", "FreeSpace2.fc2", "--pilot", "create:P"])
+    assert got["req"].campaign == "FreeSpace2.fc2"
+
+
+def test_engine_campaign_flag_is_the_harness_s_own(tmp_runtime, fs2):
+    # QA XFN-6: the engine's -campaign would start one the bridge does not follow.
+    with pytest.raises(HarnessError) as e:
+        launcher._validate(LaunchRequest(binary="/bin/true", extra_args=["-campaign", "x"]))
+    assert "-campaign" in e.value.message
+
+
+@pytest.mark.parametrize("kw", [dict(mission="a" * 28 + ".fs2"), dict(pilot_name="p" * 28)])
+def test_names_longer_than_the_engine_buffers_are_refused(tmp_runtime, fs2, kw):
+    # QA CR-3/TA-4/SL-4/XFA-8/XFN-5: a strcpy_s overflow is a fatal Error() in the engine.
+    with pytest.raises(HarnessError) as e:
+        launcher._validate(LaunchRequest(binary="/bin/true", pilot_mode="create", **kw))
+    assert e.value.code == EXIT_USAGE and "longer than" in e.value.message
+
+
+def test_names_at_the_engine_limits_are_accepted(tmp_runtime, fs2):
+    launcher._validate(LaunchRequest(binary="/bin/true", mission="a" * 27 + ".fs2",
+                                     pilot_mode="create", pilot_name="p" * 27))
+
+
+def _players(folder, name="Camp", campaign="FreeSpace2", csg=b"saved"):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.json").write_bytes(b"{}")
+    if csg is not None:
+        (folder / f"{name}.{campaign}.csg").write_bytes(csg)
+    return folder
+
+
+def test_replay_of_a_resumed_campaign_starts_from_the_pilot_it_was_launched_with(tmp_runtime):
+    # QA CR-2/SL-2/TA-5/XFA-7/XFN-7: the engine moves the save on in prefs; replay must not.
+    s = session.new_session(kind="game", binary="/x/fs2_open", fs2path="/g", mods=[],
+                            mission=None, renderer="opengl", width=1280, height=720,
+                            switches={"campaign": "FreeSpace2", "pilot_mode": "existing",
+                                      "pilot_name": "Camp", "seed": 5},
+                            allow_eval=False, extra_args=[])
+    prefs = session.prefs_dir(s)
+    names = launcher._copy_pilot(_players(tmp_runtime / "src"), "Camp", prefs)
+    launcher._keep_pilot_at_launch(s, names)
+    (prefs / "data" / "players" / "Camp.FreeSpace2.csg").write_bytes(b"later mission")
+    req = record.launch_request_for(s)
+    src = req.pilot_source
+    assert src is not None and src.endswith(launcher.PILOT_AT_LAUNCH)
+    assert (session.run_dir(s) / launcher.PILOT_AT_LAUNCH / "Camp.FreeSpace2.csg").read_bytes() \
+        == b"saved"
+
+
+def test_campaign_without_a_save_warns(tmp_path):
+    # QA XFA-6: a fresh campaign must not pass as a resume.
+    src = _players(tmp_path / "p", csg=None)
+    note = launcher._campaign_save_note(_req(campaign="FreeSpace2", pilot_mode="existing",
+                                             pilot_name="Camp", pilot_source=str(src)))
+    assert note and "starts from its first mission" in note
+    _players(src)
+    assert launcher._campaign_save_note(_req(campaign="FreeSpace2", pilot_mode="existing",
+                                             pilot_name="Camp", pilot_source=str(src))) is None
+
+
+def test_launch_cleanup_spares_the_session_a_pilot_is_copied_from(tmp_runtime, monkeypatch):
+    # QA XFA-4/XFN-3: a day-old run must survive the launch that resumes from it.
+    old = session.new_session(kind="game", binary="/x/fs2_open", fs2path="/g", mods=[],
+                              mission=None, renderer="opengl", width=1280, height=720,
+                              switches={}, allow_eval=False, extra_args=[])
+    other = session.new_session(kind="game", binary="/x/fs2_open", fs2path="/g", mods=[],
+                                mission=None, renderer="opengl", width=1280, height=720,
+                                switches={}, allow_eval=False, extra_args=[])
+    players = _players(session.prefs_dir(old) / "data" / "players")
+    monkeypatch.setattr(launcher, "_removable", lambda s, now, age: True)
+    monkeypatch.setattr(launcher, "_ended_cleanly", lambda s: True)
+    out = launcher._cleanup_locked(0, keep=str(players))
+    assert other.id in out["removed"] and old.id not in out["removed"]
+    assert (players / "Camp.json").exists()

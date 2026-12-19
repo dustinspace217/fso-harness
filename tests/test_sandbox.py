@@ -831,14 +831,17 @@ def _replay_players(tmp_runtime: Path, tmp_path: Path) -> tuple[Path, Path]:
     return players, secret
 
 
-def test_replay_copy_skips_a_planted_link_and_copies_the_plain_file(tmp_runtime, tmp_path):
+def test_replay_copy_skips_a_planted_link_and_then_refuses_a_pilot_without_its_json(
+        tmp_runtime, tmp_path):
+    # The link is never followed (the secret is never read); with X.json skipped there is no
+    # pilot, so nothing is copied rather than a pilot without its .json (QA #68 XFA-6).
     players, secret = _replay_players(tmp_runtime, tmp_path)
     (players / "X.json").symlink_to(secret)
     (players / "X.0.csg").write_bytes(b"csg")
     dest = tmp_path / "dest"
-    launcher._copy_pilot(players, "X", dest)
-    got = {p.name: p.read_bytes() for p in (dest / "data" / "players").iterdir()}
-    assert got == {"X.0.csg": b"csg"}
+    with pytest.raises(HarnessError) as e:
+        launcher._copy_pilot(players, "X", dest)
+    assert "X.json could not be read" in e.value.message and not dest.exists()
 
 
 def test_replay_with_a_glob_name_and_a_planted_link_copies_nothing(tmp_runtime, tmp_path):

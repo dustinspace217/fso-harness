@@ -686,8 +686,10 @@ real match is reachable from the LAN like the stock game, but no LAN peer is set
 
 - **A campaign needs `keys` to pass a debriefing.** The stock debriefing's Accept has no safe Lua
   call (`ui.Debriefing.acceptMission` closes the screen a second time), so `--campaign` sessions
-  on Windows, where input verbs are refused, stop at their first debriefing. The handoff records
-  need the loadout pools (FSO PR #4698, 2022-09).
+  on Windows, where input verbs are refused, stop at their first debriefing.
+- **`--campaign` needs an engine from 2023-08 or later.** Its briefing records read the loadout
+  pools (FSO PR #4698, 2022-09) and each class's `AllowedInCampaign` (2023-08); on an older
+  engine the session ends at its first briefing (a name the engine lacks is fatal).
 - **The briefing skips need an engine from 2022-09 or later.** `--skip-briefing` calls
   `ui.Briefing.commitToMission` (FSO PR #4656, 2022-09); `--skip-command-briefing` reads
   `mn.isRedAlertMission` (2020-08) at a command briefing and `mn.hasCommandBriefing` (#4584,

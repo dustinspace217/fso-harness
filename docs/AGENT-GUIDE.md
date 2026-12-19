@@ -361,30 +361,48 @@ what each handoff carried over (issue #68).
 - Start: `launch --campaign FreeSpace2.fc2 --pilot create:Camp` plus the skips you want
   (`--skip-movies --skip-command-briefing --skip-briefing --dismiss-popups`). The bridge loads the
   campaign onto the pilot at the main hall and starts its current mission, as the ready room's
-  Continue does. `status` shows switch `campaign`: `done` once the main hall is left, `failed: ...`
-  when the engine could not load the file (a wrong name, or a mod missing).
-- Each handoff leaves one record: `events --kinds campaign`. `screen` is `briefing`, `debriefing`
-  or `red_alert`; every record has `campaign`, `mission` and `previous`; a debriefing has `next`
-  (where Accept goes: a lost mission that the campaign repeats names itself); a briefing has
-  `ships` and `weapons`, the classes left in the loadout pool after the default loadout, with
-  their counts.
-- Never read `ui.ShipWepSelect.Ship_Pool` or `Weapon_Pool` with `lua` yourself: they exist only
-  while a briefing is open, and a read at any other moment ends the game (no pcall catches it).
-  The briefing record is the safe copy.
+  Continue does. `status` shows switch `campaign`: `done` once the mission's first screen is up,
+  `failed: ...` when it did not start (a wrong name or a missing mod, or a campaign that is over or
+  has no missions: bridge_info's popups say which). A campaign file the engine cannot parse ends
+  the engine at startup (it reads every campaign file then): `crash_report` shows the line.
+- Each handoff leaves one record: `events --kinds campaign`. `screen` is `briefing`, `debriefing`,
+  `red_alert` or `loop_brief`; every record has `campaign`, `mission` and `previous`.
+  - A debriefing and a loop offer have `next`: the campaign's main branch (null after its last
+    mission). A loop offer can still send you elsewhere; a lost mission that the campaign repeats
+    names itself.
+  - A briefing has `ships` and `weapons` (the classes left in the loadout pool, with counts:
+    what the loadout did not put on the player's wings; on a replayed mission that loadout is the
+    previous attempt's) and `allowed_ships` / `allowed_weapons`: every class the campaign allows so
+    far, which is how an unlock shows, whether or not this mission stocks it.
+  - A visit to ship or weapon select, options or medals and back is the same handoff, not a new
+    record. No records in a simulator mission started from the main hall.
+- Never read `ui.ShipWepSelect.Ship_Pool`, `Weapon_Pool` or `Loadout_Wings` with `lua` yourself:
+  they exist only from a briefing or red alert screen's entry until its loadout screens close,
+  and a read at any other moment ends the game (no pcall catches it). The briefing record is the
+  safe copy. Under SCPUI (MVPS 5) the briefing leaves the pools empty until its own loadout
+  screen fills them, so the record has `ships`/`weapons` null and a `pools_note`; the
+  `allowed_*` lists still hold.
 - Finish a mission as you would any other (fly it, or `sexp` for test endings). At the
   debriefing, Accept is `keys ctrl+Return` (the button's own hotkey); there is no Lua way that is
   safe on the stock screen (On Windows, below). A lost mission cannot be accepted: the engine
   asks "Return to Debriefing / Go to Flight Deck / Replay Mission", which `dismiss_popups`
   answers with the first; to replay, `answer_popup` 2 on a session launched without it.
+- A loop offer (`loop_brief`) waits for a choice: `lua 'ui.LoopBrief.setLoopChoice(true)'` takes
+  the loop, `false` declines (needs `allow_eval`), or click its buttons (`screenshot` first).
 - Continue later from a saved point: the engine saves the pilot's campaign file when each mission
-  starts. Launch again with `--campaign <same> --pilot existing:<name> --pilot-source
-  <old run folder>/prefs/data/players` (`status <old id>` names the run folder; it stays until
-  `cleanup`). That session starts at the mission the old one had reached. A run folder lives on
-  the runtime root, which is in memory on Linux: copy the two pilot files somewhere lasting to
-  keep a save past a reboot.
+  starts. `stop` the old session, then launch again with `--campaign <same> --pilot
+  existing:<name> --pilot-source <the old session's status pilot_source>`. That session starts at
+  the mission the old one had reached; the reply warns when the folder holds no save for that
+  campaign (it would start from the first mission). The old run folder lasts until `cleanup` or a
+  day of other launches (a launch never removes the one it copies from); it lives on the runtime
+  root, which is in memory on Linux, so copy the two pilot files (`<name>.json`,
+  `<name>.<campaign>.csg`) somewhere lasting to keep a save past a reboot. `replay` of such a
+  session starts from the pilot it was launched with, not from where it ended.
 - To start at a later mission of a fresh campaign, from the main hall (`allow_eval`):
   `lua 'return ca.jumpToMission("SM1-01.fs2", false, true)'` (false: earlier missions count as
-  skipped; true: keep the campaign's own loadout instead of unlocking every class).
+  skipped; true: keep the campaign's own loadout instead of unlocking every class). Check that it
+  returns true: a wrong name returns false after marking every mission skipped, until the
+  campaign is loaded again.
 
 ## Reproduce a multiplayer bug
 

@@ -38,6 +38,7 @@ H.switch_status = setmetatable({}, { __jsontype = "object" })
 H.allow_eval = false
 H.popup = nil                  -- text of the popup currently up, or nil
 H.last_state = ""
+H.prev_state = ""            -- the state before last_state (campaign records, issue #68)
 H.last_error = nil             -- last Lua error caught by the frame guard (reported in heartbeat)
 H.errors = 0
 H.override_pending = false
@@ -327,7 +328,7 @@ local function check_state_change()
 	local name = H.state_name()
 	if name ~= H.last_state then
 		H.log_event("state", { from = H.last_state, to = name })
-		H.last_state = name
+		H.prev_state, H.last_state = H.last_state, name
 		-- outside gameplay nothing else writes the disk copy (a crash while loading must still
 		-- leave its events behind)
 		local fok, ferr = pcall(H.flush_evfile)
@@ -1636,17 +1637,29 @@ end, "skip_briefing")
 -- campaign room makes; with a pilot copied from an earlier session it keeps that pilot's progress)
 -- and posts GS_EVENT_NEW_CAMPAIGN, the event the ready room posts, which starts the campaign's
 -- current mission (freespace.cpp: mission_load_up_campaign, then readyroom_continue_campaign).
--- The skip switches then carry it through the screens before the mission as for --mission.
+-- loadCampaign's own GS_EVENT_MAIN_MENU does not flush the queued event: setting the state the
+-- game is already in returns early (gamesequence.cpp). The skip switches then carry it through the
+-- screens before the mission as for --mission.
 -- Once per session: the main hall is also where a campaign's end and a lost mission return, and
 -- starting the campaign again from there is the agent's choice, not the bridge's.
--- A file the engine cannot load leaves the game at the main hall (NEW_CAMPAIGN does nothing when
--- mission_load_up_campaign fails), so the switch fails when the main hall is still up
--- CAMPAIGN_START_FRAMES frames later.
+-- "done" only once a screen of the mission's start is reached: a start that shows a popup and
+-- falls back to the main hall is not one (QA XFA-9). The main hall stays up when the file did not
+-- load (NEW_CAMPAIGN then does nothing), and also, behind a popup, when the campaign is over or
+-- has no missions (readyroom.cpp); the failure says all three (QA CR-5/SL-3/TA-7). Popup frames
+-- are not counted, so a popup waiting for an answer does not use up the window.
 H.CAMPAIGN_START_FRAMES = 300
+local CAMPAIGN_STARTED = { GS_STATE_FICTION_VIEWER = true, GS_STATE_CMD_BRIEF = true,
+                           GS_STATE_BRIEFING = true, GS_STATE_RED_ALERT = true,
+                           GS_STATE_GAME_PLAY = true }
 H.on_state("GS_STATE_MAIN_MENU", function()
+	if H.switch_status.campaign ~= "pending" then return end
 	local name = H.switches.campaign
-	if not name or H.switch_status.campaign ~= "pending" then return end
-	local loaded = ba.getCurrentPlayer():loadCampaign(name)
+	local player = ba.getCurrentPlayer()
+	if not player:isValid() then
+		H.set_switch("campaign", "failed: no valid player at the main hall")
+		return
+	end
+	local loaded = player:loadCampaign(name)
 	H.event("campaign: loadCampaign " .. name .. " -> " .. tostring(loaded))
 	if loaded ~= true then
 		H.set_switch("campaign", "failed: loadCampaign(" .. name .. ") returned " .. tostring(loaded))
@@ -1661,15 +1674,17 @@ H.on_state("GS_STATE_MAIN_MENU", function()
 	local frames = 0
 	H.timers[#H.timers + 1] = {
 		tick = function()
-			if H.state_name() ~= "GS_STATE_MAIN_MENU" then
+			if CAMPAIGN_STARTED[H.state_name()] then
 				H.set_switch("campaign", "done")
 				return true
 			end
+			if H.in_dialog then return false end
 			frames = frames + 1
 			if frames < H.CAMPAIGN_START_FRAMES then return false end
-			H.set_switch("campaign", "failed: still at the main hall " .. H.CAMPAIGN_START_FRAMES ..
-				" frames after starting " .. name .. "; the engine could not load the campaign file " ..
-				"(check its name and the mods; the engine log says why)")
+			H.set_switch("campaign", "failed: " .. name .. " did not start in " ..
+				H.CAMPAIGN_START_FRAMES .. " frames: the engine could not load it (its name, or a " ..
+				"mod missing), or the campaign is over or has no missions (bridge_info's popups " ..
+				"and the engine log say which)")
 			return true
 		end,
 		on_error = function(err) H.set_switch("campaign", "failed: " .. (H.decode_error(err))) end,
@@ -1679,8 +1694,9 @@ end, "campaign")
 -- Classes with a count above zero in a loadout pool, as { class name = count }. `pool` is
 -- ui.ShipWepSelect.Ship_Pool or Weapon_Pool (FSO PR #4698, 2022-09), indexed by class number;
 -- a class the mission does not offer reads -1 (ships) or 0 (weapons). The counts are what is
--- left in the pool after the default loadout filled the player's wings (SM1-01, probed 2026-12-18:
--- the mission's +Weaponry Pool lists Rockeye 35, the briefing's pool held 15).
+-- left in the pool after the loadout filled the player's wings (SM1-01, probed 2026-12-18: the
+-- mission's +Weaponry Pool lists Rockeye 35, the briefing's pool held 15); on a replayed mission
+-- that loadout is the previous attempt's (common_select_init keeps it, QA CR-11).
 local function pool_counts(pool, classes)
 	local out = setmetatable({}, { __jsontype = "object" })
 	for i = 1, #classes do
@@ -1690,57 +1706,104 @@ local function pool_counts(pool, classes)
 	return out
 end
 
--- A campaign mission name without its ".fs2", as mn.getMissionFilename gives the current one
--- (the campaign library's names keep the extension); json null for none.
+-- Names of the classes the campaign allows in loadouts: what its missions have unlocked so far
+-- (Campaign.ships_allowed / weapons_allowed, which a mission's grants add to). AllowedInCampaign
+-- (FSO 2023-08) is the engine's own answer, apart from what one mission's pool happens to hold
+-- (QA XFA-1/XFN-2: a class unlocked but not stocked, or all of it equipped, is still listed).
+local function allowed(classes)
+	local out = {}
+	for i = 1, #classes do
+		if classes[i].AllowedInCampaign then out[#out + 1] = classes[i].Name end
+	end
+	return out
+end
+
+-- A mission name without its ".fs2", as mn.getMissionFilename gives the current one (the
+-- campaign library's names keep the extension); json null for none.
 local function bare(name)
 	if name == nil then return json.null end
 	return (string.gsub(name, "%.[Ff][Ss]2$", ""))
 end
 
--- What every campaign record carries: the screen it was taken on, the campaign, the mission and
--- the one before it. On a debriefing also `next`, the mission Accept goes to (debrief_init
--- evaluates it; before that the campaign's "next" is the mission being played, so it is left out).
-local function campaign_fields(screen)
+-- One "campaign" event record: the screen, the campaign, the mission and the one before it. On a
+-- debriefing and a loop offer also `next`, the main branch Accept goes to (debrief_init evaluates
+-- it; a loop offer can still replace it, QA CR-6/SL-6). Logged only while the game is in campaign
+-- mode: a simulator mission started from the main hall later is no campaign handoff (QA CR-13).
+local function log_campaign(screen, extra)
+	if not mn.isInCampaign() then return end
 	local rec = { screen = screen, campaign = ba.getCurrentPlayer():getCampaignFilename(),
 	              mission = mn.getMissionFilename(), previous = bare(ca.getPrevMissionFilename()) }
-	if screen == "debriefing" then rec.next = bare(ca.getNextMissionFilename()) end
-	return rec
+	if screen == "debriefing" or screen == "loop_brief" then
+		rec.next = bare(ca.getNextMissionFilename())
+	end
+	for k, v in pairs(extra or {}) do rec[k] = v end
+	H.log_event("campaign", rec)
 end
 
--- One "campaign" event record per handoff screen of a --campaign session, read on that screen's
--- second frame (the frame the screen itself runs after its init; never on a dialog frame):
---   * briefing: plus the ship and weapon pools the player may choose from. The pools are read
---     ONLY here: the engine sets them up when the briefing opens (common_select_init) and clears
---     them when the loadout screens close (common_select_close), and Ship_Pool/Weapon_Pool read through that pointer without a check
---     (ui.cpp), so a read on any other screen ends the game. That is why the bridge reads them
---     and not the agent: with skip_briefing the briefing is gone before a `lua` command could land.
---     The record comes before skip_briefing commits (its frame 5, H.BRIEFING_COMMIT_FRAME).
---   * debriefing: `next` is the mission the campaign goes to on Accept (debrief_init evaluates it).
---   * red alert: a red-alert mission has no briefing, so no pools.
-local CAMPAIGN_SCREENS = { GS_STATE_BRIEFING = "briefing", GS_STATE_DEBRIEF = "debriefing",
-                           GS_STATE_RED_ALERT = "red_alert" }
-for state, screen in pairs(CAMPAIGN_SCREENS) do
+-- Screens a briefing or debriefing pushes and returns from without a new handoff (the engine's own
+-- lists, freespace.cpp game_enter_state: it skips the pre-briefing movie for the same ones). The
+-- record is one per handoff, not per entry (QA CR-4/SL-5/XFN-9).
+local SAME_HANDOFF = {
+	GS_STATE_BRIEFING = { GS_STATE_TEAM_SELECT = true, GS_STATE_SHIP_SELECT = true,
+	                      GS_STATE_WEAPON_SELECT = true, GS_STATE_OPTIONS_MENU = true,
+	                      GS_STATE_GAMEPLAY_HELP = true },
+	GS_STATE_DEBRIEF = { GS_STATE_VIEW_MEDALS = true, GS_STATE_OPTIONS_MENU = true },
+}
+
+-- Debriefing, red alert and loop offer: logged on the screen's first frame, in the hook. A skip
+-- can leave on that same frame (the red alert skip posts ENTER_GAME at once; a mission flagged
+-- for no debriefing accepts on its first frame), and their data is set when the state is entered
+-- (debrief_init, red_alert_init in game_enter_state), so waiting would only lose the record (QA
+-- CR-1/SL-1/TA-2/XFA-3/XFN-1). No pools there: a red-alert mission keeps the loadout the previous
+-- one ended with and offers no choice (the engine sets its pools up all the same, QA SL-9).
+for state, screen in pairs({ GS_STATE_DEBRIEF = "debriefing", GS_STATE_RED_ALERT = "red_alert",
+                             GS_STATE_LOOP_BRIEF = "loop_brief" }) do
 	H.on_state(state, function()
 		if not H.switches.campaign then return end
-		local seen = 0
-		H.timers[#H.timers + 1] = {
-			tick = function()
-				if H.state_name() ~= state then return true end
-				if H.in_dialog then return false end
-				seen = seen + 1
-				if seen < 2 then return false end
-				local rec = campaign_fields(screen)
-				if screen == "briefing" then
-					rec.ships = pool_counts(ui.ShipWepSelect.Ship_Pool, tb.ShipClasses)
-					rec.weapons = pool_counts(ui.ShipWepSelect.Weapon_Pool, tb.WeaponClasses)
-				end
-				H.log_event("campaign", rec)
-				return true
-			end,
-			on_error = function(err) H.note_error(err) end,
-		}
+		if SAME_HANDOFF[state] and SAME_HANDOFF[state][H.prev_state] then return end
+		log_campaign(screen)
 	end)
 end
+
+-- Briefing: logged on its CAMPAIGN_POOL_FRAME-th own frame (never a popup frame), with the pools
+-- and what the campaign allows. The pools are read ONLY here: the engine sets them up as the
+-- briefing state is entered (common_select_init; SCPUI's briefing sets the pointer up through
+-- ui.Briefing.initBriefing but leaves the pools empty, see below) and clears them when the
+-- loadout screens close (common_select_close), and Ship_Pool/Weapon_Pool read through that pointer without a
+-- check (ui.cpp), so a read at any other moment ends the game. That is why the bridge reads them
+-- and not the agent: with skip_briefing the briefing is gone before a `lua` command could land.
+-- The read must come before skip_briefing commits (H.BRIEFING_COMMIT_FRAME; a Lua test pins the
+-- order, QA SL-7), and a briefing left after one frame (a red-alert mission: brief_init posts
+-- GS_EVENT_RED_ALERT before setting the pools up) is never read (QA TA-6).
+H.CAMPAIGN_POOL_FRAME = 2
+H.on_state("GS_STATE_BRIEFING", function()
+	if not H.switches.campaign then return end
+	if SAME_HANDOFF.GS_STATE_BRIEFING[H.prev_state] then return end
+	local seen = 0
+	H.timers[#H.timers + 1] = {
+		tick = function()
+			if H.state_name() ~= "GS_STATE_BRIEFING" then return true end
+			if H.in_dialog then return false end
+			seen = seen + 1
+			if seen < H.CAMPAIGN_POOL_FRAME then return false end
+			local rec = { allowed_ships = allowed(tb.ShipClasses),
+			              allowed_weapons = allowed(tb.WeaponClasses) }
+			if rawget(_G, "ScpuiSystem") ~= nil then
+				-- SCPUI's briefing (MVPS 5) leaves the pools empty until its own loadout screen
+				-- sets them up: read on SM1-01 for seconds into the briefing, 0 of every class
+				-- (2026-12-18). An empty map would read as "nothing left", so they are left out.
+				rec.ships, rec.weapons = json.null, json.null
+				rec.pools_note = "not read: SCPUI sets the loadout pools up in its loadout screen"
+			else
+				rec.ships = pool_counts(ui.ShipWepSelect.Ship_Pool, tb.ShipClasses)
+				rec.weapons = pool_counts(ui.ShipWepSelect.Weapon_Pool, tb.WeaponClasses)
+			end
+			log_campaign("briefing", rec)
+			return true
+		end,
+		-- no on_error: tick_timers notes the error itself (QA XFA-11)
+	}
+end)
 
 -- ---- repeatability and observability (2026-12-05) -----------------------------------------------
 -- Dustin's three asks for the harness: repeatable runs (seeded AI), cheap runs, and an agent that

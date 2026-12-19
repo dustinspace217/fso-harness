@@ -3282,7 +3282,7 @@ end)
 
 
 -- ---- issue #68: campaign play ----------------------------------------------------------------
--- A --campaign session loads the campaign at the main hall and starts it once; each handoff screen
+-- A --campaign session loads the campaign at the main hall and starts it once; each handoff
 -- leaves one "campaign" event record, and the pools are read only on a briefing frame.
 
 local function campaign_boot(W, extra)
@@ -3296,22 +3296,26 @@ local function campaign_records(H)
 	return H.read_events(0, 100, { "campaign" }).events
 end
 
+local function count(list, value)
+	local n = 0
+	for _, v in ipairs(list) do if v == value then n = n + 1 end end
+	return n
+end
+
 test("campaign_is_loaded_and_started_once_at_the_main_hall", function(W)
 	local H = campaign_boot(W)
 	eq(H.switch_status.campaign, "pending", "pending before the main hall")
 	frames(H, 3)
 	eq(#W.loaded_campaigns, 1, "loaded once")
 	eq(W.loaded_campaigns[1], "FreeSpace2", "name")
-	eq(#W.posted, 1, "posted once")
-	eq(W.posted[1], "GS_EVENT_NEW_CAMPAIGN", "the ready room's event")
-	eq(H.switch_status.campaign, "starting", "starting until the main hall closes")
+	eq(count(W.posted, "GS_EVENT_NEW_CAMPAIGN"), 1, "the ready room's event, once")
+	eq(H.switch_status.campaign, "starting", "starting until a mission screen is reached")
 	W.state = "GS_STATE_CMD_BRIEF"
 	frames(H, 1)
-	eq(H.switch_status.campaign, "done", "done once the main hall is left")
+	eq(H.switch_status.campaign, "done", "done at the mission's first screen")
 end)
 
 test("campaign_is_not_started_again_on_a_return_to_the_main_hall", function(W)
-	-- A lost mission or the campaign's end comes back here; starting again is the agent's call.
 	local H = campaign_boot(W)
 	frames(H, 1)
 	W.state = "GS_STATE_BRIEFING"
@@ -3319,24 +3323,40 @@ test("campaign_is_not_started_again_on_a_return_to_the_main_hall", function(W)
 	W.state = "GS_STATE_MAIN_MENU"
 	frames(H, 2)
 	eq(#W.loaded_campaigns, 1, "loaded once")
-	eq(#W.posted, 1, "posted once")
+	eq(count(W.posted, "GS_EVENT_NEW_CAMPAIGN"), 1, "posted once")
 end)
 
-test("campaign_that_the_player_cannot_load_is_reported", function(W)
-	W.load_fails = true
-	local H = campaign_boot(W)
-	frames(H, 1)
-	has(H.switch_status.campaign, "failed: loadCampaign(FreeSpace2) returned false")
-	eq(#W.posted, 0, "nothing posted")
-	eq(H.errors, 1, "counted as a bridge error")
-end)
-
-test("campaign_whose_start_never_leaves_the_main_hall_is_reported", function(W)
-	-- The engine stays at the main hall when it cannot load the file (mission_load_up_campaign).
+test("campaign_start_that_falls_back_to_the_main_hall_is_not_done", function(W)
+	-- QA XFA-9: a passing state (START_GAME) then a popup and the main hall again is no start.
 	local H = campaign_boot(W)
 	H.CAMPAIGN_START_FRAMES = 4
+	frames(H, 1)
+	W.state = "GS_STATE_START_GAME"
+	frames(H, 1)
+	W.state = "GS_STATE_MAIN_MENU"
 	frames(H, 6)
-	has(H.switch_status.campaign, "failed: still at the main hall 4 frames after starting FreeSpace2")
+	has(H.switch_status.campaign, "failed: FreeSpace2 did not start in 4 frames")
+	has(H.switch_status.campaign, "the campaign is over or has no missions")
+end)
+
+test("campaign_start_window_does_not_count_popup_frames", function(W)
+	-- QA CR-5/SL-3/TA-7: a popup waiting for an answer must not use up the window.
+	local H = campaign_boot(W)
+	H.CAMPAIGN_START_FRAMES = 4
+	frames(H, 1)
+	frames(H, 10, true)
+	eq(H.switch_status.campaign, "starting", "still waiting behind the popup")
+	frames(H, 4)
+	has(H.switch_status.campaign, "failed:")
+end)
+
+test("campaign_without_a_valid_player_is_reported", function(W)
+	W.no_player = true
+	local H = campaign_boot(W)
+	frames(H, 1)
+	has(H.switch_status.campaign, "failed: no valid player")
+	eq(#W.loaded_campaigns, 0, "nothing loaded")
+	eq(H.errors, 1, "counted as a bridge error")
 end)
 
 test("campaign_start_refused_by_the_engine_is_reported", function(W)
@@ -3352,12 +3372,14 @@ test("no_campaign_switch_means_no_load_and_no_records", function(W)
 	frames(H, 2)
 	W.state, W.pools_live = "GS_STATE_BRIEFING", true
 	frames(H, 3)
+	W.state = "GS_STATE_DEBRIEF"
+	frames(H, 2)
 	eq(#W.loaded_campaigns, 0, "nothing loaded")
 	eq(#campaign_records(H), 0, "no records")
 	eq(H.switch_status.campaign, nil, "no status")
 end)
 
-test("briefing_record_carries_the_pools_read_on_its_second_frame", function(W)
+test("briefing_record_carries_pools_and_unlocks_read_on_its_second_frame", function(W)
 	local H = campaign_boot(W)
 	frames(H, 1)
 	W.state, W.pools_live, W.mission_file = "GS_STATE_BRIEFING", true, "SM1-02"
@@ -3376,10 +3398,41 @@ test("briefing_record_carries_the_pools_read_on_its_second_frame", function(W)
 	eq(r[1].ships["GTF Myrmidon"], nil, "a class not offered (-1) is left out")
 	eq(r[1].weapons["Rockeye"], 15, "weapon pool")
 	eq(r[1].weapons["Subach HL-7"], nil, "an empty class is left out")
+	eq(table.concat(r[1].allowed_ships, ","), "GTF Ulysses", "allowed ships")
+	eq(table.concat(r[1].allowed_weapons, ","), "Subach HL-7,Rockeye", "allowed weapons, used up or not")
 end)
 
-test("briefing_record_comes_before_the_skip_commits", function(W)
+test("scpui_briefing_pools_are_not_read", function(W)
+	-- Under SCPUI the pools are still empty during the briefing (probed on SM1-01, MVPS 5).
+	ScpuiSystem = {}
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.state = "GS_STATE_BRIEFING"   -- pools_live unset: a read would be recorded as fatal
+	frames(H, 3)
+	ScpuiSystem = nil
+	local r = campaign_records(H)
+	eq(#r, 1, "record")
+	eq(r[1].ships, json.null, "ships left out (json null)")
+	has(r[1].pools_note, "SCPUI", "note")
+	eq(#r[1].allowed_ships, 1, "allowed still read")
+end)
+
+test("empty_pools_are_objects_in_the_record", function(W)
+	-- QA TA-8: a fully used pool must encode as {} for a reader that calls .get on it.
+	for i = 1, 2 do W.ship_pool[i], W.weapon_pool[i] = -1, 0 end
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.state, W.pools_live = "GS_STATE_BRIEFING", true
+	frames(H, 3)
+	local text = table.concat(H.evfile.lines, "\n")
+	has(text, '"ships":{}', "ships")
+	has(text, '"weapons":{}', "weapons")
+end)
+
+test("briefing_pool_read_comes_before_the_skip_commits", function(W)
+	-- QA SL-7: the order is a relation between two constants, pinned here.
 	local H = campaign_boot(W, { skip_briefing = true })
+	truthy(H.CAMPAIGN_POOL_FRAME < H.BRIEFING_COMMIT_FRAME, "pool frame before commit frame")
 	frames(H, 1)
 	W.state, W.pools_live = "GS_STATE_BRIEFING", true
 	local at_commit
@@ -3392,47 +3445,128 @@ test("briefing_record_comes_before_the_skip_commits", function(W)
 	eq(at_commit, 1, "the record was taken before commit")
 end)
 
-test("briefing_record_waits_out_a_popup_frame", function(W)
-	-- On a dialog frame the screen under the popup did not run; the read waits for its own frames.
+test("briefing_record_skips_frames_a_popup_covers", function(W)
+	-- QA TA-1: the popup comes after the briefing's first frame, so the timer is running.
 	local H = campaign_boot(W)
 	frames(H, 1)
 	W.state, W.pools_live = "GS_STATE_BRIEFING", true
-	frames(H, 4, true)
-	eq(#campaign_records(H), 0, "nothing on popup frames")
-	frames(H, 2)
-	eq(#campaign_records(H), 1, "taken on the briefing's own frames")
+	frames(H, 1)
+	frames(H, 3, true)
+	eq(#campaign_records(H), 0, "nothing read on popup frames")
+	frames(H, 1)
+	eq(#campaign_records(H), 1, "read on the briefing's own second frame")
 end)
 
-test("debriefing_and_red_alert_records_never_read_the_pools", function(W)
+test("briefing_left_after_one_frame_is_never_read", function(W)
+	-- QA TA-6: a red-alert mission's brief_init posts RED_ALERT before setting the pools up.
 	local H = campaign_boot(W)
 	frames(H, 1)
-	W.state, W.mission_file, W.next_mission = "GS_STATE_DEBRIEF", "SM1-01", "SM1-02.fs2"
-	frames(H, 3)
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 1)
 	W.state = "GS_STATE_RED_ALERT"
 	frames(H, 3)
 	local r = campaign_records(H)
-	eq(#r, 2, "one each")
-	eq(r[1].screen, "debriefing", "debriefing")
-	eq(r[1].next, "SM1-02", "the mission Accept goes to")
-	eq(r[1].ships, nil, "no pools")
-	eq(r[2].screen, "red_alert", "red alert")
-	eq(r[2].ships, nil, "no pools")
+	eq(#r, 1, "only the red alert record")
+	eq(r[1].screen, "red_alert", "screen")
 end)
 
-test("a_second_briefing_leaves_a_second_record", function(W)
-	-- A replayed mission or the next one: each entry is its own handoff.
+test("red_alert_record_survives_the_skip_leaving_at_once", function(W)
+	-- QA CR-1/SL-1/TA-2/XFA-3/XFN-1: the skip posts ENTER_GAME on the screen's first frame and
+	-- the engine is in gameplay on the next one.
+	local H = campaign_boot(W, { skip_briefing = true })
+	frames(H, 1)
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	eq(W.posted[#W.posted], "GS_EVENT_ENTER_GAME", "the skip left")
+	W.state, W.in_mission = "GS_STATE_GAME_PLAY", true
+	frames(H, 2)
+	local r = campaign_records(H)
+	eq(#r, 1, "one record")
+	eq(r[1].screen, "red_alert", "red alert")
+	eq(r[1].ships, nil, "no pools")
+end)
+
+test("debriefing_record_is_taken_on_its_first_frame", function(W)
+	-- A mission flagged for no debriefing accepts on that frame (QA XFN-9).
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.state, W.mission_file, W.next_mission = "GS_STATE_DEBRIEF", "SM1-01", "SM1-02.fs2"
+	frames(H, 1)
+	W.state = "GS_STATE_BRIEFING"
+	local r = campaign_records(H)
+	eq(#r, 1, "taken")
+	eq(r[1].screen, "debriefing", "debriefing")
+	eq(r[1].next, "SM1-02", "the main branch Accept goes to")
+	eq(r[1].ships, nil, "no pools")
+end)
+
+test("debriefing_of_the_last_mission_has_a_null_next", function(W)
+	-- QA TA-11
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.state, W.next_mission = "GS_STATE_DEBRIEF", nil
+	frames(H, 1)
+	has(table.concat(H.evfile.lines, "\n"), '"next":null', "next is null, not left out")
+end)
+
+test("loop_offer_leaves_a_record_with_the_main_branch", function(W)
+	-- QA CR-6/SL-6/XFN-9
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.state, W.next_mission = "GS_STATE_LOOP_BRIEF", "SM2-01.fs2"
+	frames(H, 1)
+	local r = campaign_records(H)
+	eq(r[1].screen, "loop_brief", "screen")
+	eq(r[1].next, "SM2-01", "main branch")
+end)
+
+test("returning_from_a_loadout_screen_is_the_same_handoff", function(W)
+	-- QA CR-4/SL-5/XFN-9: ship select and back is one briefing; gameplay and back is another.
 	local H = campaign_boot(W)
 	frames(H, 1)
 	W.pools_live = true
-	for _ = 1, 2 do
-		W.state = "GS_STATE_BRIEFING"
-		frames(H, 3)
-		W.state = "GS_STATE_GAME_PLAY"
-		frames(H, 1)
-	end
-	eq(#campaign_records(H), 2, "two records")
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 3)
+	W.state = "GS_STATE_SHIP_SELECT"
+	frames(H, 1)
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 3)
+	eq(#campaign_records(H), 1, "one record for the visit")
+	W.state = "GS_STATE_DEBRIEF"
+	frames(H, 1)
+	W.state = "GS_STATE_VIEW_MEDALS"
+	frames(H, 1)
+	W.state = "GS_STATE_DEBRIEF"
+	frames(H, 1)
+	eq(#campaign_records(H), 2, "one debriefing record")
+	W.state = "GS_STATE_GAME_PLAY"
+	frames(H, 1)
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 3)
+	eq(#campaign_records(H), 3, "a replayed mission's briefing is a new handoff")
 end)
 
+test("no_records_outside_campaign_mode", function(W)
+	-- QA CR-13/SL-10: a simulator mission after the campaign is no campaign handoff.
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.in_campaign = false
+	W.state, W.pools_live = "GS_STATE_BRIEFING", true
+	frames(H, 3)
+	W.state = "GS_STATE_DEBRIEF"
+	frames(H, 1)
+	eq(#campaign_records(H), 0, "none")
+end)
+
+test("a_failing_record_counts_one_error", function(W)
+	-- QA XFA-11: the timer dispatcher notes the error; the record adds no second count.
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.state, W.pools_live = "GS_STATE_BRIEFING", true
+	mn.getMissionFilename = function() error_raise_for_test() end
+	frames(H, 3)
+	eq(H.errors, 1, "one error")
+end)
 
 -- ---- runner -----------------------------------------------------------------------------------
 

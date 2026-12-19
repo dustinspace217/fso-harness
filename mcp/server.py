@@ -285,9 +285,10 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
     dismiss_popups, skip_command_briefing (with any fiction viewer before it), skip_briefing
     (with mission = straight into gameplay). campaign (e.g. "FreeSpace2.fc2", instead of
     mission; needs pilot create:NAME, or existing:NAME + pilot_source to continue an earlier
-    session's campaign): starts the campaign's current mission from the main hall; the events
-    log a "briefing" record (mission, pools) and a "debriefing" record (next mission) at each
-    handoff; guide campaign. allow_eval enables lua/post_event. interactive
+    session's campaign): starts the campaign's current mission from the main hall; each handoff
+    leaves an event of kind "campaign" (events kinds=["campaign"]; its screen is briefing,
+    debriefing, red_alert or loop_brief); status's pilot_source continues it later; guide
+    campaign. allow_eval enables lua/post_event. interactive
     drops -noninteractive (an engine Error() then waits on a dialog instead of ending the
     session). runtime is the hard limit in seconds after which the session is killed (default
     30 min). sound=true plays the
