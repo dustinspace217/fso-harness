@@ -197,11 +197,18 @@ def _generate(exe: str, mods: list[str], dest: Path) -> None:
         # engine that writes it is the one this launch scanned, and on Linux the running image
         # is checked against that scan. A rebuild landing between the two would file one build's
         # API under another's name (issue #51 QA FR-4, FR2-4, XFA-3): refused, as is a launch
-        # whose build cannot be named.
+        # whose build cannot be named. Where the running image cannot be compared (Windows, a
+        # wrapper, a packed AppImage), a file that still carries the launch's stamp after the
+        # engine started shows nothing replaced it in between; one that changed is refused,
+        # even if the change came after the start (the safe side, QA FR3-1).
         gen = launcher.session.load(sid)
         ran = gen.switches.get("engine_hash")
-        if (ran is None or not dest.name.startswith(f"{ran}-")
-                or launcher.runs_launched_file(gen) is False):
+        if ran is None:
+            raise HarnessError(EXIT_ENGINE, "the launch could not hash the engine file, so its "
+                               "reference cannot be named", "check that the file is readable")
+        runs = launcher.runs_launched_file(gen)
+        if (not dest.name.startswith(f"{ran}-") or runs is False
+                or (runs is None and launcher.engine_file_changed(gen))):
             raise HarnessError(EXIT_ENGINE, "the engine file changed while its API reference "
                                "was being made", "run api_docs again once the build is done")
         _wait_written(shadow, sid)

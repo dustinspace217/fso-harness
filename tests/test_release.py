@@ -405,3 +405,51 @@ def test_a_rebuild_during_api_docs_is_not_filed_under_the_old_name(tmp_path, tmp
     with pytest.raises(HarnessError) as e:
         docs._generate(str(exe), [], dest)
     assert "changed while its API reference" in e.value.message
+
+
+
+def test_a_rebuild_after_the_scan_is_caught_where_the_image_cannot_be_compared(
+        tmp_path, tmp_runtime, monkeypatch):
+    # issue #51 QA FR3-1: Windows, a wrapper or a packed AppImage: the stamp after the start
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"old build")
+    dest = docs.cache_dir(str(exe), [], tmp_path)
+    monkeypatch.setattr(docs.shadowdir, "make", lambda fs2, where: tmp_path)
+    monkeypatch.setattr(docs.paths, "fs2path", lambda: tmp_path)
+    monkeypatch.setattr(docs.launcher, "runs_launched_file", lambda sess: None)
+
+    def launch(req):
+        s = session.new_session(kind="game", binary=str(exe), fs2path=str(tmp_path), mods=[],
+                                mission=None, renderer="opengl", width=1, height=1,
+                                switches={"engine_hash": features.file_sha12(exe),
+                                          "engine_file": launcher.engine_file_stamp(str(exe))},
+                                allow_eval=False, extra_args=[])
+        new = tmp_path / "built"
+        new.write_bytes(b"new build")        # replaced after the scan, before the start
+        os.replace(new, exe)
+        return {"id": s.id}
+    monkeypatch.setattr(docs.launcher, "launch", launch)
+    monkeypatch.setattr(docs.launcher, "stop", lambda sid: {})
+    monkeypatch.setattr(docs, "_wait_written", lambda shadow, sid: pytest.fail("not refused"))
+    with pytest.raises(HarnessError) as e:
+        docs._generate(str(exe), [], dest)
+    assert "changed while its API reference" in e.value.message
+
+
+def test_a_running_image_that_is_not_the_scanned_file_files_nothing(tmp_path, tmp_runtime,
+                                                                    monkeypatch):
+    # issue #51 QA FR3-2: the Linux comparison's own refusal
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"build")
+    dest = docs.cache_dir(str(exe), [], tmp_path)
+    monkeypatch.setattr(docs.shadowdir, "make", lambda fs2, where: tmp_path)
+    monkeypatch.setattr(docs.paths, "fs2path", lambda: tmp_path)
+    monkeypatch.setattr(docs.launcher, "runs_launched_file", lambda sess: False)
+    monkeypatch.setattr(docs.launcher, "launch", lambda req: {"id": session.new_session(
+        kind="game", binary=str(exe), fs2path=str(tmp_path), mods=[], mission=None,
+        renderer="opengl", width=1, height=1, switches={"engine_hash": features.file_sha12(exe)},
+        allow_eval=False, extra_args=[]).id})
+    monkeypatch.setattr(docs.launcher, "stop", lambda sid: {})
+    monkeypatch.setattr(docs, "_wait_written", lambda shadow, sid: pytest.fail("not refused"))
+    with pytest.raises(HarnessError):
+        docs._generate(str(exe), [], dest)

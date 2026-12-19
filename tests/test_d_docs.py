@@ -170,4 +170,4 @@ def test_a_launch_that_cannot_name_its_build_files_nothing(engine, monkeypatch):
     monkeypatch.setattr(launcher, "launch", nameless)
     with pytest.raises(HarnessError) as e:
         docs.api_docs(engine["exe"], [])
-    assert "changed while its API reference" in e.value.message
+    assert "could not hash the engine file" in e.value.message           # QA FR3-3
