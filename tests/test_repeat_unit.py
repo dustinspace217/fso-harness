@@ -6,6 +6,7 @@ because engine.addHook with an unknown name ends a -noninteractive session.
 """
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -282,6 +283,7 @@ def test_repeatability_uses_the_launch_s_scan(tmp_runtime, tmp_path, monkeypatch
 
 
 
+@pytest.mark.linux
 def test_the_running_image_is_compared_with_the_launch_stamp(tmp_runtime, tmp_path):
     # issue #51 QA FR-2: /proc/<pid>/exe is the running image; this test's own process stands in
     exe = Path(os.readlink(f"/proc/{os.getpid()}/exe"))
@@ -295,6 +297,32 @@ def test_the_running_image_is_compared_with_the_launch_stamp(tmp_runtime, tmp_pa
     assert launcher.runs_launched_file(s) is False
     s.engine_pid = None
     assert launcher.runs_launched_file(s) is None
+
+
+@pytest.mark.linux
+def test_a_wrapper_or_appimage_launch_cannot_be_asked(tmp_runtime, tmp_path):
+    # issue #51 QA FR2-1: the process runs another file by design; "cannot be asked", never False
+    script = tmp_path / "gamemoderun-fso"
+    script.write_bytes(b"#!/bin/sh\nexec fs2_open\n")
+    s = _sess(tmp_runtime, binary=str(script),
+              switches={"engine_file": launcher.engine_file_stamp(str(script))})
+    s.engine_pid = os.getpid()                 # runs python, not the script
+    assert launcher.runs_launched_file(s) is None
+
+
+def test_an_in_place_rewrite_with_its_times_restored_is_scanned_again(tmp_runtime, tmp_path):
+    # issue #51 QA FR2-8: same inode, same size, mtime put back; only ctime tells
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"aaaa")
+    first = features.of(str(exe))["sha12"]
+    st = exe.stat()
+    time.sleep(0.02)                            # a later change time than the first write
+    with open(exe, "r+b") as f:
+        f.write(b"bbbb")
+    os.utime(exe, ns=(st.st_atime_ns, st.st_mtime_ns))
+    if exe.stat().st_ctime_ns == st.st_ctime_ns:
+        pytest.skip("this filesystem's change time is too coarse to tell the rewrite")
+    assert features.of(str(exe))["sha12"] != first
 
 
 def test_a_same_size_replacement_with_its_time_kept_is_scanned_again(tmp_runtime, tmp_path):

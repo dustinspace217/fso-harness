@@ -396,6 +396,8 @@ def test_a_rebuild_during_api_docs_is_not_filed_under_the_old_name(tmp_path, tmp
         return {"id": "s00000001"}
     monkeypatch.setattr(docs.launcher, "launch", launch)
     monkeypatch.setattr(docs.launcher, "stop", lambda sid: {})
+    # a missing check would go on to wait for the engine's files: fail fast instead (QA FR2-8)
+    monkeypatch.setattr(docs, "_wait_written", lambda shadow, sid: pytest.fail("not refused"))
     with pytest.raises(HarnessError) as e:
         docs._generate(str(exe), [], dest)
     assert "changed while its API reference" in e.value.message

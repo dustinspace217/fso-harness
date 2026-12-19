@@ -105,7 +105,7 @@ def cache_dir(binary: str, mods: list[str], fs2: Path | None = None,
     base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     if engine_hash is None:
         engine_hash = _file_hash(Path(release.engine_of(binary)[0] or binary))
-    elif not _SHA_RE.match(engine_hash):     # it becomes a folder name (QA FR-10)
+    elif not _SHA_RE.fullmatch(engine_hash):  # it becomes a folder name (QA FR-10, FR2-6)
         raise HarnessError(EXIT_USAGE, f"not a build hash: {engine_hash!r}",
                            "the session record's engine_hash is damaged")
     return base / "fso-harness" / "docs" / f"{engine_hash}-{mods_hash}"
@@ -197,8 +197,9 @@ def _generate(exe: str, mods: list[str], dest: Path) -> None:
         # engine that writes it is the one the launch scanned (features.of, cached per file). A
         # rebuild landing between the two would file one build's API under another's name
         # (issue #51 QA FR-4).
+        # A file that cannot be read now counts as changed too (QA FR2-4).
         ran = features.of(exe).get("sha12")
-        if ran is not None and not dest.name.startswith(f"{ran}-"):
+        if ran is None or not dest.name.startswith(f"{ran}-"):
             raise HarnessError(EXIT_ENGINE, "the engine file changed while its API reference "
                                "was being made", "run api_docs again once the build is done")
         _wait_written(shadow, sid)

@@ -1163,15 +1163,21 @@ def runs_launched_file(sess: session.Session) -> bool | None:
     """Whether the running engine's own image is the file the launch scanned: False when it is
     not (a rebuild landed between the scan and the engine's start, QA FR-2), None when that
     cannot be asked. Linux only: /proc/<pid>/exe names the running image even after the file at
-    its path was replaced. Compares device and inode with the launch's stamp."""
+    its path was replaced. Asked only when the process runs the launched path at all: a packed
+    AppImage or a wrapper script runs some other file by design (QA FR2-1). Then compares device,
+    inode and size (a running image cannot change size; an inode number can be reused, FR2-5)."""
     then = sess.switches.get("engine_file")
     if not sess.engine_pid or not then or len(then) != 4 or not platform.PROC_EXE:
         return None
+    exe = f"/proc/{sess.engine_pid}/exe"
     try:
-        st = os.stat(f"/proc/{sess.engine_pid}/exe")
+        runs = os.readlink(exe).removesuffix(" (deleted)")
+        if runs != os.path.realpath(sess.engine):
+            return None
+        st = os.stat(exe)
     except OSError:
         return None
-    return [st.st_dev, st.st_ino] == list(then[:2])
+    return [st.st_dev, st.st_ino, st.st_size] == list(then[:3])
 
 
 # Kept in the session record for fsoctl only: the bridge never reads them, and bridge_info would

@@ -38,28 +38,31 @@ _CACHE_MAX_ENTRIES = 64        # builds remembered; the oldest entries go first
 
 
 def _key(binary: Path) -> str:
-    """Return the cache key for a binary: its resolved path, size, modification time, and a digest
-    of FLAGS and HOOKS. WHY the digest: a cached answer lists only the names that were looked for
-    when it was made, so after fsoctl adds a hook or flag a cached build would report the new name
-    missing for good (QA CR-6, 2026-12-05)."""
+    """Return the cache key for a binary: its resolved path, device, inode, size, modification and
+    change times, and a digest of FLAGS and HOOKS. WHY the digest: a cached answer lists only the
+    names that were looked for when it was made, so after fsoctl adds a hook or flag a cached build
+    would report the new name missing for good (QA CR-6, 2026-12-05)."""
     st = binary.stat()
     # _FORMAT: bumped when the cached answer's shape changes ("scanned" added, QA FR6-1; "sha12"
     # and "stamp", issue #51)
     names = hashlib.sha256("\0".join((_FORMAT, *FLAGS, *HOOKS)).encode()).hexdigest()[:12]
-    # inode and change time too: the answer now names the build's API reference, and a same-size
-    # replacement with its modification time kept (cp -p, an archive) must not reuse the old
-    # one; ctime cannot be set from user space (issue #51 QA FR-3)
-    return (f"{binary.resolve()}|{st.st_ino}|{st.st_size}|{st.st_mtime_ns}|{st.st_ctime_ns}|"
-            f"{names}")
+    # device, inode and change time too: the answer now names the build's API reference and
+    # carries the stamp, so a same-size replacement with its modification time kept (cp -p, an
+    # archive) must not reuse the old one, nor a remount the old device (issue #51 QA FR-3,
+    # FR2-3). On Linux ctime cannot be set from user space; on Windows st_ctime is the creation
+    # time, which SetFileTime can set, so an in-place same-size rewrite that restores both times
+    # there reuses the old scan: an accepted hole (FR2-7).
+    return (f"{binary.resolve()}|{st.st_dev}|{st.st_ino}|{st.st_size}|{st.st_mtime_ns}|"
+            f"{st.st_ctime_ns}|{names}")
 
 
 SHA_DIGITS = 12                   # hex digits of sha256 that name a build (docs.cache_dir)
 
 
 def file_sha12(path: Path) -> str:
-    """The first SHA_DIGITS hex digits of a file's sha256 (read in 1 MiB chunks). The one
-    definition of a build's name: docs uses it to file a reference, the scan below to record the
-    same name at launch (issue #51 QA FR-1)."""
+    """The first SHA_DIGITS hex digits of a file's sha256 (read in 1 MiB chunks): a build's name,
+    under which docs files its reference. The scan below computes the same digest in its own read
+    of the file (one pass), and a test pins the two equal (issue #51 QA FR-1, FR2-11)."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
