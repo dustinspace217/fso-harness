@@ -103,6 +103,7 @@ CASES = {
                     interrupts=["death:-Leo", "player_hit"], pause_after=False, timeout=90),
     "sitrep": dict(id=S, radius=3000, limit=3),
     "events": dict(id=S, since=12, limit=5, kinds=["death", "goal"]),
+    "checks": dict(id=S, file="-c.json"),
     "damage": dict(id=S, target="-Alpha 1", limit=4), "summary": dict(id=S),
     "trace_status": dict(id=S), "diverge": dict(a=S, b="s87654321"), "bridge_info": dict(id=S),
     "build": dict(worktree="/tmp/w", targets=["-x", "fs2"]),

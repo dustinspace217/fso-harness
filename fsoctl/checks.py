@@ -9,15 +9,22 @@ nothing either way. "inconclusive" names that case.
 A check file is a JSON list (at most MAX_CHECKS) of objects:
   {"name": "...",                        what the reply calls it
    "expect" | "forbid": MATCHER,         exactly one of the two
-   "after": MATCHER,                     optional: the window starts at its first match
+   "after": MATCHER,                     optional: the window opens just after its first match
    "within": seconds,                    optional: the window's length in mission seconds
    "unless_seen": MATCHER}               optional: a match in the window waives the check
 A MATCHER is {"kind": <record kind>, <field>: <value>, ...}: a record of that kind whose fields
-equal every value given (goal/event "name" and "status", death/arrive/depart "ship", message
-"name", state "to"; see `events`). Only the current run's records count: those from the last
-"mission" record on (a restart starts a new run).
+equal every value given. Kinds and fields are checked against RECORD_FIELDS (the bridge's
+records; tests/test_checks_unit.py reads the bridge so the table cannot drift), so a misspelled
+kind or field is refused, never read as "never matched" (QA CR67-3).
 
-Evaluated per check (window = from the `after` match, or the run's start, to `within` later):
+Only the current run's records count: those from the last "mission" record on (a restart starts
+a new run). A log with no "mission" record holds no run that can be judged (none began, or its
+start was pushed out of the live log): every check is inconclusive (QA CR67-1, CR67-4). The
+window is by log order: from the record after the `after` match (or after the run's "mission"
+record) on, while its mission time is within `within` of the window's start (QA CR67-2: the
+`after` record must not count as its own window's match).
+
+Per check:
   after given and never seen            inconclusive
   unless_seen seen in the window        inconclusive (waived)
   expect: a match in the window         passed
@@ -26,27 +33,70 @@ Evaluated per check (window = from the `after` match, or the run's start, to `wi
   forbid: a match in the window         failed
           none, the window is over      passed
           none, the window is not over  inconclusive
-A verdict that rests on a record NOT being seen (expect failed, forbid passed) is inconclusive
-when the log dropped records: the missing one may be among them (QA, design audit). The run's
-verdict is failed if any check failed, else inconclusive if any was, else passed. A failed check
-is a finding, not a failure of the command: exit 0 (project rule).
+A verdict that rests on a record NOT being seen (expect failed, forbid passed, a seen forbid or
+expect with an `unless_seen` that might have been missed, a window opened by an `after` that
+might have been missed) is inconclusive when the log cannot be trusted to be complete: it
+dropped records, or the engine stopped with neither the run's end nor the stop's closing look
+logged (a crash: the disk copy lags up to about a real second; QA CR67-5, CR67-6, TA67-6/7).
+The run's verdict is failed if any check failed, else inconclusive if any was, else passed;
+`first_unmet` names the first check with the run's verdict (QA CR67-9). A failed check is a
+finding, not a failure of the command: exit 0 (project rule).
 """
 import argparse
 import json
-from pathlib import Path
+import math
+import os
+import stat
 
 from . import launcher, observe, session
 from .cli import register
-from .errors import EXIT_USAGE, HarnessError
+from .errors import EXIT_FAILED, EXIT_USAGE, HarnessError
 
 MAX_CHECKS = 200
 MAX_FILE_BYTES = 1024 * 1024
-_PAGE = 1000                    # = the bridge's H.EVENTS_READ_MAX
-# The live log keeps 20,000 records; the disk copy at most its file cap. 200 pages of 1000 is
-# more than either, so a read that needs more pages is a broken cursor, not a long run.
-_MAX_PAGES = 200
+_PAGE = observe._EVENTS_MAX
+# The disk copy holds at most EVENT_FILES chunks of up to twice EVENT_CHUNK records (a chunk
+# grows while its writes fail); the live log keeps fewer. Twice that many pages is never needed
+# by a real log, so more is a broken cursor (QA CR67-14).
+_MAX_PAGES = 2 * (observe.EVENT_FILES * 2 * observe.EVENT_CHUNK) // _PAGE + 2
 _KEYS = {"name", "expect", "forbid", "after", "within", "unless_seen"}
 _MATCHERS = ("expect", "forbid", "after", "unless_seen")
+# Kinds the end of a run and a clean stop leave in the log; always read, whatever the checks name.
+_RUN_KINDS = ("mission", "mission_end", "closing_look")
+_LOOKS = ("name", "status", "was", "first_look", "final_look", "closing_look")
+# Every record kind the bridge logs and its fields (besides i, k, f, t). Fields that are absent
+# when false (first_look and the look markers) match only a value of true.
+RECORD_FIELDS = {
+    "arrive": ("ship",),
+    "campaign": ("screen", "campaign", "mission", "previous", "next", "ships", "weapons",
+                 "pools_note"),
+    "claims_reset": ("live",),
+    "closing_look": ("mission_time", "state"),
+    "collision": ("direction", "other", "other_kind"),
+    "damage": ("target", "attacker", "source", "weapon", "hull", "shield", "hits", "lethal",
+               "first_n", "sec"),
+    "death": ("killer", "killer_kind", "ship", "weapon"),
+    "depart": ("method", "ship"),
+    "event": _LOOKS,
+    "events_on_disk_full": ("records",),
+    "events_unwatched": ("count", "name", "reason"),
+    "events_write_failed": ("chunk", "records"),
+    "expired": ("cmd", "seq"),
+    "goal": _LOOKS,
+    "hold_expired": ("seq",),
+    "hold_released_by_time": ("hold_t", "seq"),
+    "hold_released_late": ("epoch", "run_epoch", "seq"),
+    "hud": ("text",),
+    "lua_seeded": ("seed",),
+    "message": ("builtin", "name", "sender", "text"),
+    "mission": ("epoch", "mission", "seed"),
+    "mission_end": (),
+    "player_lethal_hit": ("attacker", "source", "via", "weapon"),
+    "state": ("from", "to"),
+    "subsystem": ("ship", "subsystem"),
+    "trace_full": ("checkpoints",),
+    "trace_write_failed": ("checkpoints", "chunk"),
+}
 
 
 def _bad(i: int, why: str) -> HarnessError:
@@ -57,14 +107,22 @@ def _bad(i: int, why: str) -> HarnessError:
 
 
 def _check_matcher(i: int, key: str, m) -> None:
-    """Raise EXIT_USAGE unless `m` is {"kind": str, field: scalar, ...}. A typo must never read
-    as "never matched", so the shape is checked strictly."""
-    if not isinstance(m, dict) or not isinstance(m.get("kind"), str) or not m["kind"]:
+    """Raise EXIT_USAGE unless `m` is {"kind": <a record kind>, <its field>: <a plain value>}."""
+    if not isinstance(m, dict) or not isinstance(m.get("kind"), str):
         raise _bad(i, f'"{key}" must be an object with a "kind"')
+    fields = RECORD_FIELDS.get(m["kind"])
+    if fields is None:
+        raise _bad(i, f'"{key}": no record kind {m["kind"]!r} (events lists the kinds)')
     for field, value in m.items():
-        plain = value is None or isinstance(value, str | int | float | bool)
-        if not isinstance(field, str) or not plain:
-            raise _bad(i, f'"{key}" field {field!r} must name a plain value')
+        if field == "kind":
+            continue
+        if field not in fields:
+            raise _bad(i, f'"{key}": a {m["kind"]} record has no field {field!r} '
+                          f"(it has {', '.join(fields) or 'none'})")
+        # no null (it would match every record lacking the field) and no NaN (equal to nothing)
+        if not isinstance(value, str | int | float | bool) or (
+                isinstance(value, float) and not math.isfinite(value)):
+            raise _bad(i, f'"{key}" field {field!r} must be a string, number or true/false')
 
 
 def validate(checks) -> list:
@@ -85,111 +143,166 @@ def validate(checks) -> list:
         for key in _MATCHERS:
             if key in c:
                 _check_matcher(i, key, c[key])
-        w = c.get("within")
-        if w is not None and (isinstance(w, bool) or not isinstance(w, int | float) or w <= 0):
-            raise _bad(i, '"within" must be a positive number of mission seconds')
+        if "within" in c:
+            w = c["within"]
+            if isinstance(w, bool) or not isinstance(w, int | float) or not (
+                    math.isfinite(w) and w > 0):
+                raise _bad(i, '"within" must be a positive number of mission seconds')
     return checks
+
+
+def _same(a, b) -> bool:
+    """Equality that keeps true/false apart from 1/0 (in Python True == 1; QA CR67-11)."""
+    return isinstance(a, bool) == isinstance(b, bool) and a == b
 
 
 def _matches(rec: dict, m: dict) -> bool:
     """True when record `rec` is of m's kind and has every other field m names, equal."""
-    return rec.get("k") == m["kind"] and all(rec.get(f) == v for f, v in m.items() if f != "kind")
+    return rec.get("k") == m["kind"] and all(
+        f in rec and _same(rec[f], v) for f, v in m.items() if f != "kind")
 
 
-def _first(recs: list, m: dict | None, start: float, end: float) -> dict | None:
-    """Return the first record matching `m` with start <= t <= end, or None."""
+def _first(recs: list, m: dict | None, lo: int, end: float) -> int | None:
+    """Return the index of the first record in recs[lo:] matching `m` whose mission time is at
+    most `end`, or None. A record with no mission time never matches (the bridge writes null
+    only when the engine's clock could not be read)."""
     if m is None:
         return None
-    for r in recs:
-        t = r.get("t")
-        if isinstance(t, int | float) and start <= t <= end and _matches(r, m):
-            return r
+    for i in range(lo, len(recs)):
+        t = recs[i].get("t")
+        if isinstance(t, int | float) and t <= end and _matches(recs[i], m):
+            return i
     return None
 
 
-def _one(c: dict, recs: list, last_t: float, ended: bool, dropped: bool) -> dict:
-    """Return {"name", "verdict", "why", "at"} for check `c` over the current run's records.
-    last_t: the latest mission time seen; ended: the run is over (mission_end, or the engine
-    stopped); dropped: the log is missing records."""
-    out = {"name": c["name"], "at": None}
-    start = 0.0
-    if "after" in c:
-        hit = _first(recs, c["after"], 0.0, float("inf"))
-        if hit is None:
-            return {**out, "verdict": "inconclusive", "why": '"after" never happened'}
-        start = hit["t"]
-    end = start + c["within"] if "within" in c else float("inf")
-    over = ended or last_t > end
-    waived = _first(recs, c.get("unless_seen"), start, end)
-    if waived is not None:
-        return {**out, "verdict": "inconclusive", "why": '"unless_seen" happened',
-                "at": waived["t"]}
-    want = c.get("expect", c.get("forbid"))
-    hit = _first(recs, want, start, end)
+def _judge(c: dict, recs: list, window: tuple, over: bool, trusted: bool) -> tuple:
+    """Return (verdict, why, index of the deciding record or None) for check `c` over the window
+    (lo, end): recs[lo:] up to mission time `end`. over: the window has closed; trusted: see the
+    module docstring."""
+    lo, end = window
+    w = _first(recs, c.get("unless_seen"), lo, end)
+    if w is not None:
+        return "inconclusive", '"unless_seen" happened', w
+    hit = _first(recs, c.get("expect", c.get("forbid")), lo, end)
     if hit is not None:
-        verdict = "passed" if "expect" in c else "failed"
-        return {**out, "verdict": verdict, "why": "seen", "at": hit["t"]}
+        # what a missed record could change: the waiver, or (with a window) where it starts
+        if not trusted and ("unless_seen" in c or ("after" in c and "within" in c)):
+            return "inconclusive", "seen, but the log may be missing a record that changes " \
+                "the window", hit
+        return ("passed" if "expect" in c else "failed"), "seen", hit
     if not over:
-        return {**out, "verdict": "inconclusive", "why": "not seen yet; the window is still open"}
-    if dropped:
-        return {**out, "verdict": "inconclusive",
-                "why": "not seen, but the log dropped records (it may be among them)"}
-    return {**out, "verdict": "failed" if "expect" in c else "passed", "why": "not seen"}
+        return "inconclusive", "not seen yet; the window is still open", None
+    if not trusted:
+        return "inconclusive", "not seen, but the log may be missing records (dropped, or a " \
+            "crash)", None
+    return ("failed" if "expect" in c else "passed"), "not seen", None
 
 
-def evaluate(checks: list, records: list, ended: bool, dropped: bool) -> dict:
-    """Return {"verdict", "first_unmet", "checks"} for validated `checks` over `records` (a
-    session's event records in order). Only the current run counts: from the last "mission"
-    record on. `ended`: the engine stopped (a "mission_end" record in the run also counts)."""
-    last_run = max((i for i, r in enumerate(records) if r.get("k") == "mission"), default=0)
-    recs = records[last_run:]
-    ended = ended or any(r.get("k") == "mission_end" for r in recs)
+def _one(c: dict, recs: list, last_t: float, over_run: bool, trusted: bool) -> dict:
+    """Return {"name", "verdict", "why", "at"} for check `c` over one run's records (recs[0] is
+    its "mission" record). last_t: the latest mission time seen; over_run: the run is over;
+    trusted: the log is known complete (see the module docstring)."""
+    lo, start = 1, recs[0].get("t") or 0.0
+    if "after" in c:
+        a = _first(recs, c["after"], 1, math.inf)
+        if a is None:
+            return {"name": c["name"], "verdict": "inconclusive", "why": '"after" never happened',
+                    "at": None}
+        lo, start = a + 1, recs[a]["t"]
+    end = start + c["within"] if "within" in c else math.inf
+    verdict, why, i = _judge(c, recs, (lo, end), over_run or last_t > end, trusted)
+    return {"name": c["name"], "verdict": verdict, "why": why,
+            "at": recs[i]["t"] if i is not None else None}
+
+
+def evaluate(checks: list, records: list, engine_stopped: bool, dropped: bool) -> dict:
+    """Return {"verdict", "first_unmet", "checks", ...} for validated `checks` over `records` (a
+    session's event records in log order). engine_stopped: the engine is gone; dropped: the
+    reader reported missing records."""
+    starts = [i for i, r in enumerate(records) if r.get("k") == "mission"]
+    if not starts:
+        why = "no run in the log: none began, or its start was pushed out of the live log"
+        results = [{"name": c["name"], "verdict": "inconclusive", "why": why, "at": None}
+                   for c in checks]
+        return _overall(results, {"mission_end_seen": False, "engine_stopped": engine_stopped,
+                                  "dropped": dropped})
+    recs = records[starts[-1]:]
+    ended = any(r.get("k") == "mission_end" for r in recs)
+    looked = any(r.get("k") == "closing_look" for r in recs)
+    # a stopped engine whose run neither ended nor was looked at by the stop: a crash, whose
+    # disk copy may lack its last second
+    short = engine_stopped and not ended and not looked
     times = [r["t"] for r in recs if isinstance(r.get("t"), int | float)]
     last_t = max(times, default=0.0)
-    results = [_one(c, recs, last_t, ended, dropped) for c in checks]
-    verdicts = {r["verdict"] for r in results}
+    trusted = not dropped and not short
+    results = [_one(c, recs, last_t, ended or engine_stopped, trusted) for c in checks]
+    return _overall(results, {"mission_end_seen": ended, "engine_stopped": engine_stopped,
+                              "dropped": dropped, "crash_suspected": short})
+
+
+def _overall(results: list, extra: dict) -> dict:
+    """Return the run's verdict, the first check with that verdict, the checks and `extra`."""
+    verdicts = [r["verdict"] for r in results]
     verdict = ("failed" if "failed" in verdicts
                else "inconclusive" if "inconclusive" in verdicts else "passed")
-    unmet = next((r["name"] for r in results if r["verdict"] != "passed"), None)
-    return {"verdict": verdict, "first_unmet": unmet, "checks": results,
-            "run_end_seen": ended, "dropped": dropped}
+    first = next((r["name"] for r in results if r["verdict"] == verdict), None)
+    return {"verdict": verdict, "first_unmet": None if verdict == "passed" else first,
+            "checks": results, **extra}
 
 
-def _read_all(sid: str) -> tuple[list, bool]:
-    """Return (every record `events` gives for session sid, whether any page said records were
-    dropped). Pages through the cursor, at most _MAX_PAGES pages."""
+def _kinds(checks: list) -> list:
+    """The record kinds the checks name, plus those that mark a run's start and end."""
+    named = {c[k]["kind"] for c in checks for k in _MATCHERS if k in c}
+    return sorted(named | set(_RUN_KINDS))
+
+
+def _read_all(sid: str, kinds: list) -> tuple[list, bool]:
+    """Return (every record of `kinds` that `events` gives for session sid, whether any page
+    said records were dropped). Pages through the cursor, at most _MAX_PAGES pages."""
     records, dropped, since = [], False, 0
     for _ in range(_MAX_PAGES):
-        page = observe.events(sid, since, _PAGE)
+        page = observe.events(sid, since, _PAGE, kinds)
         records += page.get("events", [])
         dropped = dropped or bool(page.get("dropped"))
         if not page.get("events") or page.get("next") in (None, since):
             return records, dropped
         since = page["next"]
-    raise HarnessError(EXIT_USAGE, f"the event log did not end within {_MAX_PAGES} pages",
+    raise HarnessError(EXIT_FAILED, f"the event log did not end within {_MAX_PAGES} pages",
                        "a bridge bug: report it")
 
 
 def load(path: str) -> list:
-    """Read and validate a check file (UTF-8 JSON, at most MAX_FILE_BYTES)."""
-    p = Path(path)
+    """Read and validate a check file: a regular file (not a FIFO or device, which would block
+    or never end; QA CR67-7), UTF-8 with or without a BOM, at most MAX_FILE_BYTES, plain JSON
+    (NaN and Infinity refused; QA CR67-8)."""
+    def no_constants(name):
+        raise ValueError(f"{name} is not allowed")
     try:
-        if p.stat().st_size > MAX_FILE_BYTES:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise HarnessError(EXIT_USAGE, f"check file {path} is not a regular file",
+                                   "give the path of a JSON file")
+            data = os.read(fd, MAX_FILE_BYTES + 1)
+        finally:
+            os.close(fd)
+        if len(data) > MAX_FILE_BYTES:
             raise HarnessError(EXIT_USAGE, f"check file {path} is over 1 MiB", "split it")
-        return validate(json.loads(p.read_text(encoding="utf-8")))
-    except (OSError, ValueError) as e:
+        return validate(json.loads(data.decode("utf-8-sig"), parse_constant=no_constants))
+    except (OSError, ValueError, RecursionError) as e:
         raise HarnessError(EXIT_USAGE, f"cannot read check file {path}: {e}",
                            "a JSON list; guide checks") from e
 
 
 def run(sid: str, path: str) -> dict:
     """Evaluate the check file at `path` over session sid's event log (live, or the disk copy
-    once the engine has stopped); return evaluate()'s answer plus the session id."""
+    once the engine has stopped); return evaluate()'s answer plus the session id. Whether the
+    engine is gone is asked BEFORE the read: an engine that ends during the read then counts as
+    running, whose verdicts are the cautious ones (QA CR67-5, TA67-5)."""
     checks = load(path)
-    sess = session.load(sid)
-    records, dropped = _read_all(sid)
-    ended = not launcher.alive(sess)
-    return {"id": sid, **evaluate(checks, records, ended, dropped)}
+    engine_stopped = not launcher.alive(session.load(sid))
+    records, dropped = _read_all(sid, _kinds(checks))
+    return {"id": sid, **evaluate(checks, records, engine_stopped, dropped)}
 
 
 def _cfg(p: argparse.ArgumentParser) -> None:
