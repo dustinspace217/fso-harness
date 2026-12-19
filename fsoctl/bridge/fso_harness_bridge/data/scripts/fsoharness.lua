@@ -494,11 +494,14 @@ local function frame_body(in_dialog)
 	poll_commands()
 	tick_timers()
 	if in_dialog then handle_popup() end
-	-- The one paced write of the disk copies (issue #14): on every frame, gameplay or not, a popup
-	-- or not, at most once per H.WRITE_EVERY_REAL_SEC of real time. Last in the frame, so this
-	-- frame's checkpoint and records go too. (Before #14 gameplay frames wrote per mission second
-	-- and this block covered the others, QA WP-13; one site now, so a popup over gameplay cannot
-	-- leave checkpoints in memory, QA CR14-1/2, TA14-1, XFA-1.)
+end
+
+-- The one paced write of the disk copies (issue #14): on every frame, gameplay or not, a popup or
+-- not, at most once per H.WRITE_EVERY_REAL_SEC of real time. After frame_body, so this frame's
+-- checkpoint and records go too; in its own pcall in H.frame, so a raise anywhere in the frame
+-- cannot skip it (QA FR14-1). (Before #14 gameplay frames wrote per mission second; one site now,
+-- so a popup over gameplay cannot leave checkpoints in memory, QA CR14-1/2, TA14-1, XFA-1.)
+local function paced_write()
 	local now = H.now_real()
 	if now - (H.written_at or -math.huge) >= H.WRITE_EVERY_REAL_SEC then
 		H.written_at = now
@@ -519,6 +522,8 @@ function H.frame(in_dialog)
 	local okr, dt = pcall(ba.getRealFrametime)
 	if okr and type(dt) == "number" then H.real_sec = H.real_sec + dt end
 	local ok, err = pcall(frame_body, in_dialog)
+	if not ok then H.note_error(err) end
+	ok, err = pcall(paced_write)
 	if not ok then H.note_error(err) end
 	ok, err = pcall(maybe_heartbeat)
 	if not ok then H.note_error(err) end
@@ -803,9 +808,11 @@ H.handlers.sexp = function(args)
 		H.raise("sexps need a running mission (state " .. H.state_name() .. ")",
 		        "launch with --mission, or wait until the state is GS_STATE_GAME_PLAY")
 	end
-	-- a sexp that runs Lua or acts can end the engine (a fatal Error): the disk copies first, so
-	-- the crash costs none of the last real second (issue #14 QA SL-1)
-	if mode == "run" or H.runs_script(tostring(args.expr or "")) then H.flush_copies() end
+	-- any sexp can act (eval and number modes run action operators too: mission.cpp
+	-- evaluateSEXP calls run_sexp) and so end the engine with a fatal Error: the disk copies
+	-- first, so the crash costs none of the last real second (issue #14 QA SL-1, FR14-2). Nearly
+	-- free when nothing waits: both flushes return at once.
+	H.flush_copies()
 	local value = H.eval_sexp(args.expr, mode)
 	local out = { value = value }
 	-- The engine answers false (eval) or 0 / NaN (number) for an expression it could not parse,
@@ -2375,8 +2382,7 @@ H.HOOK_FNS = {
 		H.termination = H.termination or "mission_end"
 		H.log_event("mission_end", {})
 		H.run_mark.ended = true
-		H.flush_evfile()
-		H.flush_trace()
+		H.flush_copies()
 	end,
 	-- The engine runs this after a state's own closing code, so after a mission was stopped
 	-- (unless another script overrides the hook: then nothing was closed, and no look is taken).
@@ -2563,8 +2569,7 @@ function H.final_look()
 	P.final = true
 	local ok, err = pcall(poll_changes, "final_look")
 	if not ok then H.note_error(err) end
-	H.flush_evfile()     -- now: another screen loads next, and a crash there must not lose these
-	H.flush_trace()
+	H.flush_copies()     -- now: another screen loads next, and a crash there must not lose these
 end
 
 -- Trace: one checkpoint per mission second; a checkpoint hashes every ship's position (0.1 m),
@@ -2772,7 +2777,8 @@ H.handlers.closing_look = function()
 	H.flush_damage()
 	local ok, err = pcall(poll_changes, "closing_look")
 	if not ok then H.note_error(err) end
-	H.flush_evfile()
+	local eok, eerr = pcall(H.flush_evfile)     -- each in its own pcall (QA FR14-6)
+	if not eok then H.note_error(eerr) end
 	-- the trace's last checkpoints too, reported apart (issue #14 QA CR14-6, XFA-5)
 	local tok, tsaved = pcall(H.flush_trace)
 	if not tok then H.note_error(tsaved) end

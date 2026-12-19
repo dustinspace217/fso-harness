@@ -456,14 +456,24 @@ def test_diverge_has_a_running_session_write_its_waiting_checkpoints_first(tmp_r
     _trace(b, [[_cp(1, "x", {"A": "1"})]])
     asked = []
     monkeypatch.setattr(observe.launcher, "alive", lambda s: s.id == a.id)
-    monkeypatch.setattr(observe, "trace_status", lambda sid: asked.append(sid) or {})
+    monkeypatch.setattr(observe.channel.Channel, "heartbeat", lambda self: {"age_sec": 0.1})
+    monkeypatch.setattr(observe.game, "call",
+                        lambda sid, cmd, args, timeout: asked.append((sid, cmd, timeout)) or {})
     observe.diverge(a.id, b.id)
-    assert asked == [a.id], "only the running one is asked"
+    assert asked == [(a.id, "trace_status", observe._WRITE_WAIT)], "only the running one"
 
-    def gone(sid):
+    def gone(sid, cmd, args, timeout):
         raise HarnessError(EXIT_TIMEOUT, "no answer", "x")
-    monkeypatch.setattr(observe, "trace_status", gone)
+    monkeypatch.setattr(observe.game, "call", gone)
     assert observe.diverge(a.id, b.id)["diverged"] is False, "a silent bridge is read as it is"
+    # a stale heartbeat (loading, hung) is not asked at all (QA FR14-3)
+    asked.clear()
+    monkeypatch.setattr(observe.game, "call",
+                        lambda sid, cmd, args, timeout: asked.append(sid) or {})
+    monkeypatch.setattr(observe.channel.Channel, "heartbeat",
+                        lambda self: {"age_sec": observe.channel.STALE_SEC + 1})
+    observe.diverge(a.id, b.id)
+    assert asked == []
 
 
 def test_diverge_says_when_runs_without_a_fixed_step_cannot_be_compared_exactly(tmp_runtime,

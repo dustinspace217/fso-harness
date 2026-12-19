@@ -465,6 +465,9 @@ def _fixed_dt(extra_args: list) -> str | None:
     return None
 
 
+_WRITE_WAIT = 3.0               # seconds diverge waits for a running bridge to write its trace
+
+
 def _write_waiting_trace(sid: str) -> None:
     """Have a running session's bridge write the checkpoints waiting for its paced write (issue
     #14: up to about a real second of them), so diverge does not read them as missing (QA
@@ -474,7 +477,12 @@ def _write_waiting_trace(sid: str) -> None:
     if not launcher.alive(sess):
         return
     try:
-        trace_status(sid)
+        # a bridge that has not beaten lately (loading, hung) would only cost the wait; a short
+        # timeout, since this is best effort and a held replay command can queue it (QA FR14-3)
+        hb = channel.Channel(sess).heartbeat()
+        if not hb or hb.get("age_sec", channel.STALE_SEC + 1) > channel.STALE_SEC:
+            return
+        game.call(sid, "trace_status", {}, timeout=_WRITE_WAIT)
     except (HarnessError, OSError):
         return          # deliberate: the files are still read; see the docstring
 

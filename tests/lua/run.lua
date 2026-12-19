@@ -2559,6 +2559,26 @@ test("a_lua_command_writes_the_disk_copies_first", function(W)
 	truthy(string.find(cache(W)["events-0000.txt"], "last words", 1, true), "and the events")
 end)
 
+test("a_frame_that_raises_still_gets_its_paced_write", function(W)
+	-- QA FR14-1: the paced write has its own pcall in H.frame
+	local H = boot(W)
+	one_waiting(H, W)
+	local real = H.state_name
+	H.state_name = function() local t = nil return t.x end   -- a runtime error, not error()
+	W.real_frametime = 1.0
+	frames(H, 1)
+	H.state_name = real
+	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "written though the frame body raised")
+end)
+
+test("an_eval_mode_sexp_writes_the_disk_copies_first", function(W)
+	-- QA FR14-2: eval and number modes run action operators too
+	local H = boot(W)
+	one_waiting(H, W)
+	call(W, H, 1, "sexp", { expr = "( true )" })
+	eq(lines_in(cache(W)["trace-0000.txt"]), 2, "written before the sexp ran")
+end)
+
 test("trace_status_counts_what_is_on_disk", function(W)
 	-- QA TA14-7, XFA-2, CR14-4, SL-3: checkpoints taken vs on disk
 	local H = boot(W)
