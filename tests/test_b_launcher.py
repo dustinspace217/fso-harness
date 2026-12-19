@@ -874,6 +874,34 @@ def test_a_launch_from_a_running_session_s_pilot_says_so(tmp_runtime, fs2, scope
     assert any(f"session {old.id}, which is still running" in w for w in r["warnings"]), r
 
 
+def test_the_live_source_note_comes_before_the_copy_and_survives_a_failed_launch(
+        tmp_runtime, fs2, scopes, monkeypatch):
+    # issue #75 QA WP-4: asked before the copy; WP-3: a failed launch keeps it
+    old = _aged(2, status="stopped", ended_by="stop")
+    players = session.prefs_dir(old) / "data" / "players"
+    players.mkdir(parents=True)
+    (players / "Camp.json").write_bytes(b"{}")
+    real = launcher.alive
+    monkeypatch.setattr(launcher, "alive", lambda s, _r=real: s.id == old.id or _r(s))
+    order = []
+    note, copy = launcher._live_source_note, launcher._copy_pilot
+    monkeypatch.setattr(launcher, "_live_source_note",
+                        lambda req: order.append("note") or note(req))
+    monkeypatch.setattr(launcher, "_copy_pilot",
+                        lambda *a, **k: order.append("copy") or copy(*a, **k))
+
+    def never_ready(self, timeout, alive):
+        raise HarnessError(EXIT_TIMEOUT, "not ready", "x")
+    monkeypatch.setattr(channel.Channel, "wait_ready", never_ready)
+    with pytest.raises(HarnessError) as e:
+        launcher.launch(LaunchRequest(binary="/bin/true", campaign="FreeSpace2",
+                                      pilot_mode="existing", pilot_name="Camp",
+                                      pilot_source=str(players)))
+    assert order[:2] == ["note", "copy"], order
+    assert any("still running" in w for w in e.value.details.get("launch_warnings", [])), \
+        e.value.details
+
+
 def test_stop_asks_for_the_closing_look_first(tmp_runtime, scopes, monkeypatch):
     # issue #32 item 11: stop's SIGTERM runs no engine code, so the last second is compared first.
     s = _mk(status="running", switches={"observe": 1})
