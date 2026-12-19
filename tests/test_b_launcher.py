@@ -864,3 +864,12 @@ def test_closing_look_is_not_journaled(tmp_runtime):
     # QA CR-2/SL-1/XFA-6: replay would re-issue it into a run that goes on.
     from fsoctl import record  # noqa: PLC0415 - only this test needs it
     assert "closing_look" in record.UNJOURNALED
+
+
+@pytest.mark.parametrize("reply,said", [
+    ({"looked": False, "failed": "Lua: boom"}, "failed: Lua: boom"),      # QA FR-2
+    ({"looked": True, "saved": True}, "looked"),
+    ({"looked": False, "why": "x"}, "not needed: x"),
+])
+def test_stop_words_each_closing_look_reply(reply, said):
+    assert launcher._look_outcome(reply) == said

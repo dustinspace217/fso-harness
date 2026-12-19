@@ -49,7 +49,7 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   Python side and the bridge check; Python audits. One exception (issue #32 item 6): the bridge's
   own name reads (event status, destroyed, departed) put a quoted name into a fixed operator and
   skip the gate, so event and ship names may hold the letters "eval"; quoted() (no `" ! ( )`,
-  under 1024 bytes) is what makes that safe, so never loosen it.
+  under 32 bytes: the engine's sexp token length) is what makes that safe, so never loosen it.
 - **No vendor defaults:** `VK_ICD_FILENAMES` only if the caller sets it.
 - Everything runs in a named scope with caps; every wait is bounded.
 - **Display: headless Weston (default shell) + a FULL-SCREEN Xwayland** when weston, Xwayland and

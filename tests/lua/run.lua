@@ -2736,6 +2736,89 @@ test("a_run_with_no_counted_frame_reads_zero_frames_not_minus_one", function(W)
 	eq(H.run_frames(), 0, "a popup frame counts none")
 end)
 
+test("closing_look_runs_in_gameplay_when_the_engine_s_own_look_cannot", function(W)
+	-- QA FR-4(c): each part of the gate. A popup over gameplay, or a build without the hooks,
+	-- gets no final look from the engine, so the stop looks itself.
+	for _, case in ipairs({ { dialog = true, hooks = ALL_HOOKS }, { dialog = false, hooks = {} } }) do
+		local on = {}
+		long_mission(W, 3, on)
+		local H = boot(W, { poll_events = true, hooks = case.hooks })
+		W.state, W.mission_time = "GS_STATE_GAME_PLAY", 11
+		frames(H, 1)
+		on.E1 = true
+		H.in_dialog = case.dialog
+		eq(H.handlers.closing_look().looked, true, "looked")
+	end
+end)
+
+test("an_event_name_the_engine_would_cut_short_is_unwatched", function(W)
+	-- QA FR-1: get_sexp cuts a quoted token to 31 bytes; 31 is read, 32 is not.
+	W.events = { stubs.handle({ Name = string.rep("a", 31) }),
+	             stubs.handle({ Name = string.rep("b", 32) }) }
+	local texts = {}
+	W.sexp_fn = function(text) texts[#texts + 1] = text return false end
+	local H = boot(W, { poll_events = true })
+	W.mission_time = 11
+	frames(H, 1)
+	for _, t in ipairs(texts) do truthy(not string.find(t, "bbb", 1, true), "the long name unsent") end
+	truthy(#texts > 0, "the 31-byte name is read")
+	local u = H.read_events(0, 100, { "events_unwatched" }).events
+	eq(#u, 1, "one unwatched"); eq(u[1].name, string.rep("b", 32), "the 32-byte one")
+end)
+
+test("a_ship_named_with_eval_is_checked_without_the_gate", function(W)
+	-- QA FR-4(d): destroyed/departed are fixed operators with a quoted name too (CR-5)
+	W.registry[#W.registry + 1] = stubs.handle({ Name = "Evaluator 1" })
+	local H = boot(W)
+	local r = call(W, H, 1, "check", { kind = "destroyed", value = "Evaluator 1" })
+	eq(r.ok, true, "checked without allow_eval")
+	eq(W.sexps[#W.sexps], "( is-destroyed-delay 0 !Evaluator 1! )", "the fixed operator")
+end)
+
+test("a_death_on_a_new_run_s_first_frame_keeps_its_reason", function(W)
+	-- QA FR-4(a)/SL-5: the reset is where the run is noticed, not at its first pass
+	local H = boot(W, { hooks = ALL_HOOKS, poll_events = true })
+	W.mission_time = 20
+	frames(H, 2)
+	H.termination = "mission_end"
+	W.mission_time = 0.05                             -- restart; a death before any frame of it
+	fire(W, "On Ship Death Started", { Ship = W.player, Killer = shot(flyer("Mara 1", 7)) })
+	frames(H, 1)                                      -- the new run's first pass
+	eq(H.termination, "player_died", "this run's reason, not the old one's or none")
+end)
+
+test("a_restart_files_the_old_run_s_damage_before_its_marker", function(W)
+	-- QA FR-4(b)/SL-10
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 20
+	frames(H, 2)
+	local mara = flyer("Mara 1", 7)
+	fire(W, "On Ship Damage", { Target = W.player, Attacker = mara, Source = shot(mara),
+	                            SourceKind = "NON_BEAM_WEAPON", HullDamage = 5, ShieldDamage = 2,
+	                            LethalHit = false })
+	W.mission_time = 0.05
+	frames(H, 1)
+	local kinds = {}
+	for _, r in ipairs(H.read_events(0, 100, { "mission", "damage" }).events) do
+		kinds[#kinds + 1] = r.k
+	end
+	eq(table.concat(kinds, ","), "mission,damage,mission", "old damage before the new marker")
+end)
+
+test("quit_from_the_pause_screen_looks_first", function(W)
+	-- QA FR-7: the quit closes no mission from there either
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11
+	frames(H, 1)
+	on.E1 = true
+	W.state = "GS_STATE_GAME_PAUSED"
+	call(W, H, 5, "quit", {})
+	eq(#H.read_events(0, 100, { "closing_look" }).events, 1, "looked")
+	eq(#W.posted, 1, "and quit")
+end)
+
 test("an_event_name_too_long_for_the_engine_is_unwatched_not_fatal", function(W)
 	-- issue #32 QA SA-1/SL-4: past 8192 bytes the engine's sexp buffer ends the engine.
 	W.events = { stubs.handle({ Name = string.rep("a", 8200) }) }
@@ -2763,7 +2846,7 @@ test("closing_look_compares_the_last_second_before_a_stop", function(W)
 	-- issue #32 item 11: stop's SIGTERM runs no engine code, so fsoctl asks for this first.
 	local on = {}
 	long_mission(W, 3, on)
-	local H = boot(W, { poll_events = true })
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
 	W.mission_time = 11
 	frames(H, 1)                                     -- the run's first pass: the baseline
 	on.E1 = true                                     -- a change after the last pass
@@ -2774,7 +2857,7 @@ test("closing_look_compares_the_last_second_before_a_stop", function(W)
 	eq(#e, 1, "the change is logged"); eq(e[1].closing_look, true, "marked as the stop's look")
 	eq(e[1].final_look, nil, "not as the mission's end")
 	eq(#H.read_events(0, 100, { "closing_look" }).events, 1, "the look leaves its own record")
-	truthy(cache(W)["events-0000.txt"] ~= nil, "on disk (QA SL-11)")
+	has(cache(W)["events-0000.txt"], '"k":"closing_look"', "on disk (QA SL-11, FR-4f)")
 	-- not latched (QA CR-1/SL-2): a stop that does not follow leaves the run's final look to run
 	eq(H.poll_mark.final, false, "the run's last look is still to come")
 	on.E2 = true

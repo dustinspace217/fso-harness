@@ -145,7 +145,8 @@ to it (the engine's event check waits one frame of game time, which a pause stop
 left from the pause screen without a close, or a session ended by its time limit or `cleanup`,
 gets no look. Not logged: a status that flips back between two looks. Not watched:
 all but the first of events sharing a name (ignoring case), and an event whose name cannot go
-into a sexp (empty, 1024 bytes or longer, or holding `!`, `"`, `(`, `)` or a control character). For the events with such names the event log carries one
+into a sexp (empty, 32 bytes or longer, which the engine would cut short, or holding `!`, `"`,
+`(`, `)` or a control character). For the events with such names the event log carries one
 `events_unwatched` record per run (how many, the first such name, the reason); it is logged on a
 run's first look, so read `events` from 0 or with that kind to see it. To catch one event
 exactly, `advance` with `until_kind event_true` tests it every frame. The exception is an event

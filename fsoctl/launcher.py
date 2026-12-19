@@ -1801,7 +1801,9 @@ def _runner_is_ours(sess: session.Session) -> bool:
     return sess.runner_start is None or procs.pid_start(pid) == sess.runner_start
 
 
-_CLOSING_LOOK_SEC = 2.0
+# A whole look over 5,000 events took 1.6 s in a debug build (probe-results); the reply comes a
+# frame later. Only a stop from the pause screen waits for it (QA FR-8).
+_CLOSING_LOOK_SEC = 5.0
 
 
 def _closing_look(sess: session.Session) -> str:
@@ -1823,6 +1825,13 @@ def _closing_look(sess: session.Session) -> str:
     except Exception as e:      # deliberate: nothing here may keep a stop from running
         # (a scope query that times out raises subprocess errors, not only HarnessError; QA XFA-1)
         return f"failed: {e.message if isinstance(e, HarnessError) else e}"
+    return _look_outcome(res)
+
+
+def _look_outcome(res: dict) -> str:
+    """stop's words for the bridge's closing_look reply (QA CR-7, FR-2, XFA-8)."""
+    if res.get("failed"):
+        return f"failed: {res['failed']}"          # the look raised (QA FR-2), not "not needed"
     if not res.get("looked"):
         return f"not needed: {res.get('why', 'nothing to look at')}"
     return "looked" if res.get("saved", True) else "looked, but the event log could not be written"
@@ -1947,7 +1956,7 @@ def stop(sid: str) -> dict:
         # record ("stopped", ended_by "stop") when it has. Marking the record here would say
         # "stopped" before it is true, and for good if that runner were stuck (round-2 CRF-3).
         return {"id": sid, "status": sess.status, "exit_info": sess.exit_info,
-                "runner_first": "asked",
+                "runner_first": "asked", "closing_look": closing_look,
                 "note": "this login cannot see the session's process group (it was started "
                         "from another Windows login); the stop request was left in its run "
                         "folder, and its runner closes the engine (it allows 20 s for that, "
@@ -1970,6 +1979,7 @@ def stop(sid: str) -> dict:
         note = ("its run folder was removed while it was being stopped" if gone else
                 f"the session was stopped, but its record could not be updated ({e})")
         return {"id": sid, "status": "stopped", "exit_info": None, "runner_first": runner_first,
+                "closing_look": closing_look,
                 "note": note}
     out = {"id": sid, "status": sess.status, "exit_info": sess.exit_info,
            "runner_first": runner_first, "closing_look": closing_look}

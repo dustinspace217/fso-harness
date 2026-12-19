@@ -498,6 +498,10 @@ H.handlers.basic_state = function()
 end
 
 H.handlers.quit = function()
+	-- From the pause screen the quit closes no mission, so the run gets the look a stop would
+	-- give it first (issue #32 QA FR-7); errors in it are the look's, never the quit's.
+	local ok, err = pcall(H.handlers.closing_look)
+	if not ok then H.note_error(err) end
 	ba.postGameEvent(ba.GameEvents["GS_EVENT_QUIT_GAME"])
 	return {}
 end
@@ -569,10 +573,14 @@ end
 -- how QA finding SA-1 ran script-eval-num through a wait_for event name on a session without
 -- --allow-eval (confirmed on the engine). ( and ) are refused as well so a name can never open or
 -- close an expression, and control characters because a name never needs them.
--- Names of 1024 bytes or more are refused too (fsoctl's limit, game._NAME_MAX_BYTES): the event
--- reads (H.event_status) pass no length check of their own, and a text past the engine's 8192-byte
--- buffer ends the engine (issue #32 QA SA-1/SL-4; event names have no length limit in a mission).
-H.NAME_MAX_BYTES = 1024
+-- Names of 32 bytes or more are refused too: the engine cuts a quoted string token to 31 bytes
+-- (TOKEN_LENGTH 32, globals.h; get_sexp in sexp.cpp, with only a warning), so a longer event
+-- name would be compared cut short and read "pending" for good, or read another event whose
+-- name is that prefix (issue #32 QA FR-1). Ship and wing names are under 32 already
+-- (NAME_LENGTH). It also keeps every text the name reads build far below the engine's 8192-byte
+-- buffer, past which the engine ends (QA SA-1/SL-4); event names have no length limit in a
+-- mission, so such an event is listed as unwatched.
+H.NAME_MAX_BYTES = 32
 local function quoted(name)
 	name = tostring(name)
 	if name == "" or string.find(name, '[!"()%c]') then
@@ -604,7 +612,7 @@ end
 -- Where the bridge evaluates sexp text a caller wrote (the sexp command and the goal/expression
 -- checks): the eval opt-in is checked on the final text, not on the pieces. The bridge's own
 -- name reads (H.event_status; destroyed and departed in check_in_mission) go straight to
--- mn.evaluateSEXP: a fixed operator and a name quoted() let through (no ! " ( ), under 1024
+-- mn.evaluateSEXP: a fixed operator and a name quoted() let through (no ! " ( ), under 32
 -- bytes) run no Lua, so they need neither the gate nor this length check (issue #32 item 6,
 -- QA SA-2/CR-5). mode: "eval" (boolean), "number" or "run" (inside a when).
 function H.eval_sexp(expr, mode)
@@ -2314,7 +2322,10 @@ end
 -- End) and is the better look: it comes after the last simulated frame. From the pause screen
 -- (or a screen over the paused mission) the quit closes nothing, and the changes since the last
 -- once-a-second pass were never compared: an advance pauses, then stop, and its last second was
--- lost. So the look runs except where the engine's own will (gameplay, both hooks installed);
+-- lost. So the look runs except where the engine's own will (gameplay, both hooks installed;
+-- the death screens get both, harmlessly, since the final look compares against this one).
+-- The state is read on the look's frame and the quit acts a moment later: a pause posted in
+-- between (an advance's own pause racing the stop) leaves that stop without either look.
 -- it compares every goal and event, marks its records closing_look (the mission did not end, so
 -- not final_look) and writes the event log to disk. It does not end the run's looks (P.final):
 -- a stop that does not follow (its command timed out, the stop was interrupted) leaves the run
@@ -2335,8 +2346,10 @@ H.handlers.closing_look = function()
 	local ok, err = pcall(poll_changes, "closing_look")
 	if not ok then H.note_error(err) end
 	H.flush_evfile()
-	-- saved: whether the log reached the disk (a busy file on Windows can refuse it, QA XFA-8)
-	return { looked = ok, saved = not H.evfile.dirty, why = (not ok) and H.decode_error(err) or nil }
+	-- saved: whether the log reached the disk (a busy file on Windows can refuse it, QA XFA-8;
+	-- a full on-disk copy holds none of these records either, QA FR-5)
+	return { looked = ok, saved = not H.evfile.dirty and not H.evfile.full,
+	         failed = (not ok) and H.decode_error(err) or nil }
 end
 
 H.handlers.trace_status = function()
