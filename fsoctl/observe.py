@@ -249,25 +249,43 @@ def _until(sid: str, kind: str, value: Any) -> dict:
     return {"kind": kind, "value": value}
 
 
-_CANCEL_REAP_SEC = 15.0    # about 30 frames at 2 fps: a cancel's pause and reply take a few
+# How long a cancelled advance's late reply is waited for. The bridge replies once the game has
+# paused, which can take up to H.ADVANCE_RESUME_FRAMES (60) frames plus one; 15 s covers that
+# down to about 4 frames a second. Below that the reply may come later and is left in the channel
+# (harmless: sequence numbers are never reused). Only after a cancel that worked: when the cancel
+# failed, no reply can come in time (issue #31 QA CR-2/CR-3/SL-1/SL-4/XFA-3).
+_CANCEL_REAP_SEC = 15.0
+
+
+def _late_advance_note(late: dict | None) -> str:
+    """Words for what a cancelled advance did after all, from its late reply (None: it did not
+    come in time). Issue #31 QA XFA-4: the cancel can arrive after the advance stopped for its
+    own reason, which its reply keeps."""
+    if late is None:
+        return (f"cancelled; its reply did not come within {_CANCEL_REAP_SEC:.0f} s, so whether "
+                "the game is paused is unknown: check `fsoctl state`")
+    if not late.get("ok") or not isinstance(late.get("result"), dict):
+        return f"cancelled; its late reply: {late.get('error', 'unreadable')}"
+    r = late["result"]
+    return (f"stopped ({r.get('stopped_because')}) at mission time {r.get('mission_time')}, "
+            f"paused={r.get('paused')}")
 
 
 def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
-    """Cancel a timed-out advance in the bridge, reap its late reply; return the error to raise."""
+    """Cancel a timed-out advance in the bridge; return the error to raise, saying what the
+    advance did when its late reply says so."""
     seq = err.details["seq"]
+    ch = channel.Channel(sess)
     try:
         res = game.call(sess.id, "advance_cancel", {"seq": seq}, timeout=5)
-        # the cancel lands on a later frame, in whatever phase the advance was in (resuming,
-        # running, pausing), so the game may be running or paused (QA CR-11)
-        note = ("cancelled; check `fsoctl state` for whether the game is paused"
-                if res.get("cancelled")
-                else f"advance_cancel: {res.get('reason', 'nothing to cancel')}")
+        if res.get("cancelled"):
+            note = _late_advance_note(ch.take_late_reply(seq, within=_CANCEL_REAP_SEC))
+        else:
+            # no advance left to cancel: its reply is there already, or never comes
+            note = f"advance_cancel: {res.get('reason', 'nothing to cancel')}"
+            _ = ch.reap_reply(seq, within=2.0)   # a leftover reply only; none is fine
     except HarnessError as c:
         note = f"advance_cancel failed too ({c.message}); the advance may still be running"
-    # The cancelled advance replies on a later frame, after it has paused the game (a few frames).
-    # 2 s covered that above 30 fps only; below it the late reply stayed in the channel (issue #31
-    # item 2). The wait ends as soon as the reply is there, so the usual case is unchanged.
-    channel.Channel(sess).reap_reply(seq, within=_CANCEL_REAP_SEC)
     return HarnessError(EXIT_TIMEOUT, f"{err.message}; {note}",
                         "time compression or a slow machine can make mission seconds long in "
                         "wall time; pass a larger timeout", details=err.details)

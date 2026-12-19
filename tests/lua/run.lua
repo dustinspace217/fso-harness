@@ -2711,6 +2711,31 @@ test("a_restarted_run_s_first_hook_record_comes_after_its_mission_record", funct
 	eq(table.concat(kinds, ","), "mission@0,mission@1,message", "new run's marker before its record")
 end)
 
+test("the_heartbeat_of_a_restart_frame_names_the_new_run", function(W)
+	-- issue #31 QA XFA-2: written before the frame's count and run check, the heartbeat paired
+	-- the new mission clock with the old run's epoch and frame count.
+	local H = boot(W)
+	H.HEARTBEAT_EVERY = 1
+	W.mission_time = 20
+	frames(H, 30)
+	W.mission_time = 0.05                           -- a restart the frame notices
+	frames(H, 1)
+	local hb = heartbeat(W)
+	eq(hb.run_epoch, 1, "new run")
+	eq(hb.run_frames, 0, "its first frame")
+end)
+
+test("a_run_with_no_counted_frame_reads_zero_frames_not_minus_one", function(W)
+	-- issue #31 QA CR-1/SL-2/XFA-1: a hook notices the run and no counted frame follows (a
+	-- standalone, or a popup frame first).
+	local H = boot(W, { hooks = ALL_HOOKS })
+	fire(W, "On Message Received", { Name = "Hi", Message = "go", SenderString = "Command",
+	                                 Builtin = false })
+	eq(H.run_frames(), 0, "no frame of the run counted yet")
+	frames(H, 1, true)
+	eq(H.run_frames(), 0, "a popup frame counts none")
+end)
+
 test("a_lost_events_chunk_keeps_the_file_numbers_without_a_gap", function(W)
 	local H = boot(W)
 	H.EVFILE_CHUNK = 2

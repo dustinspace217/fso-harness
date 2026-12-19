@@ -26,7 +26,7 @@ import os
 import secrets
 import subprocess
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from . import paths, platform, session
@@ -87,11 +87,23 @@ def load(mid: str) -> Match:
     f = paths.match_dir(mid) / "match.json"
     if not f.exists():
         raise HarnessError(EXIT_NOT_FOUND, f"no match {mid}", "use `fsoctl match list`")
-    # Strict on purpose (issue #31): a record with a field this copy does not know fails here.
-    # Dropping unknown fields instead would let an older copy sharing the runtime folder erase a
-    # newer copy's field on its next write. So a new value goes into an existing table (as the
-    # fix for #17 did for sessions), never a new field; session.load is strict for the same reason.
-    return Match(**json.loads(f.read_text(encoding="utf-8")))
+    # Strict on purpose (issue #31): a record with a field this copy does not know is refused
+    # (_from_record). Dropping unknown fields instead would let an older copy sharing the runtime
+    # folder erase a newer copy's field on its next write. So a new value goes into an existing
+    # table (as the fix for #17 did for sessions), never a new field, and
+    # tests/test_record_fields.py pins both field lists so adding one is a decision.
+    return _from_record(json.loads(f.read_text(encoding="utf-8")), f"match {mid}")
+
+
+def _from_record(record: dict, where: str) -> Match:
+    """Build a Match from its record; a field this copy does not know is a refusal naming it (as
+    session.from_record does), not a TypeError traceback (issue #31 QA CR-4)."""
+    unknown = sorted(set(record) - {f.name for f in fields(Match)})
+    if unknown:
+        raise HarnessError(EXIT_REFUSED, f"{where} has fields this fso-harness does not know: "
+                           f"{', '.join(unknown)}", "it was written by a newer copy sharing this "
+                           "runtime folder: update this copy")
+    return Match(**record)
 
 
 def list_matches() -> list[Match]:
@@ -100,7 +112,7 @@ def list_matches() -> list[Match]:
     for d in sorted(paths.matches_root().iterdir()):
         f = d / "match.json"
         if f.exists():
-            out.append(Match(**json.loads(f.read_text(encoding="utf-8"))))
+            out.append(_from_record(json.loads(f.read_text(encoding="utf-8")), f"match {d.name}"))
     return sorted(out, key=lambda m: m.created)
 
 

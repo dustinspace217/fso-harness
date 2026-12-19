@@ -333,9 +333,9 @@ def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = 
     a, b, snaps = _run_both({"opengl": (binary, "opengl"), "vulkan": (binary, "vulkan")}, launch,
                             steps, tol)
     displays = [a.get("display_server"), b.get("display_server")]
-    # One binary twice, so _repeat_pair's warning (builds that repeat differently) cannot fire
-    # here, and need not: both runs share the build, its scan and the seed (issue #31 item 1).
-    # The pair is still reported so the reply has compare's shape.
+    # One binary path twice, so _repeat_pair's warning (builds that repeat differently) fires here
+    # only if the file is replaced between the two runs, which it then rightly reports (issue #31
+    # item 1, QA CR-6/SL-5/XFA-6). The pair is reported either way, in compare's shape.
     out = {"opengl": a["id"], "vulkan": b["id"], "renderers": [a["renderer"], b["renderer"]],
            "displays": displays, "snapshots": snaps,
            "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b),
