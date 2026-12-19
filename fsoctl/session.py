@@ -285,7 +285,7 @@ def from_record(record: dict, where: str) -> Session:
     unknown = sorted(set(record) - {f.name for f in fields(Session)})
     if unknown:
         raise HarnessError(EXIT_REFUSED, f"{where} has fields this fso-harness does not know: "
-                           f"{', '.join(unknown)}", "it was written by a newer copy sharing this "
+                           f"{', '.join(unknown)}", "it was written by another copy sharing this "
                            "runtime folder: update this copy, or give each its own "
                            "FSO_HARNESS_RUNTIME")
     return Session(**record)

@@ -267,8 +267,19 @@ def _late_advance_note(late: dict | None) -> str:
     if not late.get("ok") or not isinstance(late.get("result"), dict):
         return f"cancelled; its late reply: {late.get('error', 'unreadable')}"
     r = late["result"]
-    return (f"stopped ({r.get('stopped_because')}) at mission time {r.get('mission_time')}, "
-            f"paused={r.get('paused')}")
+    # "after the timeout:" because the message begins with the timeout's "outcome unknown",
+    # which this reply has since answered (QA FR-6)
+    return (f"after the timeout: stopped ({r.get('stopped_because')}) at mission time "
+            f"{r.get('mission_time')}, paused={r.get('paused')}")
+
+
+def _take_late(ch: channel.Channel, seq: int, within: float) -> dict | None:
+    """Channel.take_late_reply, with an unusable channel turned into a reply-shaped error, so the
+    note says the channel was the problem and not that the cancel failed (issue #31 QA FR-3)."""
+    try:
+        return ch.take_late_reply(seq, within=within)
+    except HarnessError as e:
+        return {"ok": False, "error": e.message}
 
 
 def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
@@ -279,11 +290,14 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
     try:
         res = game.call(sess.id, "advance_cancel", {"seq": seq}, timeout=5)
         if res.get("cancelled"):
-            note = _late_advance_note(ch.take_late_reply(seq, within=_CANCEL_REAP_SEC))
+            note = _late_advance_note(_take_late(ch, seq, _CANCEL_REAP_SEC))
         else:
-            # no advance left to cancel: its reply is there already, or never comes
-            note = f"advance_cancel: {res.get('reason', 'nothing to cancel')}"
-            _ = ch.reap_reply(seq, within=2.0)   # a leftover reply only; none is fine
+            # No advance left to cancel: it ended between the last reply check and the bridge
+            # reading the cancel (commands are read before timers run), so its reply is on disk
+            # already and says how it ended (issue #31 QA FR-1).
+            late = _take_late(ch, seq, 2.0)
+            note = (f"advance_cancel: {res.get('reason', 'nothing to cancel')}"
+                    if late is None else _late_advance_note(late))
     except HarnessError as c:
         note = f"advance_cancel failed too ({c.message}); the advance may still be running"
     return HarnessError(EXIT_TIMEOUT, f"{err.message}; {note}",

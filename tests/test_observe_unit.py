@@ -723,3 +723,94 @@ def test_take_late_reply_reads_and_removes_it(tmp_runtime):
     safefs.write_atomic(ch.base, rel, b'{"ok": true, "result": {"paused": true}}')
     assert ch.take_late_reply(4, within=0.1) == {"ok": True, "result": {"paused": True}}
     assert ch.take_late_reply(4, within=0.1) is None
+
+
+def test_a_cancel_that_found_no_advance_reports_how_the_advance_ended(obs, monkeypatch):
+    # issue #31 QA FR-1: commands are read before timers run, so "no matching advance" means the
+    # advance ended just before, and its reply is on disk.
+    s, _, answers, _ = obs
+    late = {"ok": True, "result": {"stopped_because": "condition", "mission_time": 9.5,
+                                   "paused": True}}
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: late)
+    answers += [_timeout(), {"cancelled": False, "reason": "no matching advance"}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert "after the timeout: stopped (condition) at mission time 9.5" in e.value.message
+
+
+def test_a_cancel_that_found_no_advance_and_no_reply_says_so(obs, monkeypatch):
+    s, _, answers, _ = obs
+    monkeypatch.setattr(channel.Channel, "take_late_reply", lambda self, seq, within: None)
+    answers += [_timeout(), {"cancelled": False, "reason": "no matching advance"}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert "advance_cancel: no matching advance" in e.value.message
+
+
+@pytest.mark.parametrize("late,said", [
+    ({"ok": False, "error": "x failed"}, "its late reply: x failed"),
+    ({"ok": True, "result": "not a table"}, "its late reply: unreadable"),
+    ({}, "its late reply: unreadable"),
+])
+def test_a_late_reply_that_is_not_a_result_is_named_as_such(late, said):
+    # QA FR-4(d)
+    assert said in observe._late_advance_note(late)
+
+
+def test_an_unusable_channel_is_named_not_reported_as_a_failed_cancel(obs, monkeypatch):
+    # QA FR-3: a planted link or a delete the folder refuses is the channel's fault.
+    s, _, answers, _ = obs
+
+    def bad(self, seq, within):
+        raise HarnessError(EXIT_TIMEOUT, "channel tampered", "h")
+    monkeypatch.setattr(channel.Channel, "take_late_reply", bad)
+    answers += [_timeout(), {"cancelled": True}]
+    with pytest.raises(HarnessError) as e:
+        observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
+    assert "its late reply: channel tampered" in e.value.message
+    assert "failed too" not in e.value.message
+
+
+def _late_channel(tmp_runtime):
+    sess = session.new_session(kind="game", binary="/x", fs2path="/g", mods=[], mission="m",
+                               renderer="opengl", width=1, height=1, switches={},
+                               allow_eval=False, extra_args=[])
+    ch = channel.Channel(sess)
+    (Path(ch.base) / channel.REL).mkdir(parents=True)
+    return ch
+
+
+@pytest.mark.parametrize("data", [b"not json", b"[1, 2]"])
+def test_take_late_reply_gives_an_empty_body_for_what_is_not_an_object(tmp_runtime, data):
+    # QA FR-4(c)
+    ch = _late_channel(tmp_runtime)
+    safefs.write_atomic(ch.base, f"{channel.REL}/res-000005.json", data)
+    assert ch.take_late_reply(5, within=0.1) == {}
+    assert ch.take_late_reply(5, within=0.1) is None, "and it is removed"
+
+
+def test_take_late_reply_waits_out_a_busy_reply_on_windows(tmp_runtime, monkeypatch):
+    # QA FR-2: a file another process has open refuses a read there now and then.
+    ch = _late_channel(tmp_runtime)
+    safefs.write_atomic(ch.base, f"{channel.REL}/res-000006.json", b'{"ok": true}')
+    real, busy = safefs.read, [2]
+
+    def read(base, rel):
+        if busy[0]:
+            busy[0] -= 1
+            raise PermissionError(13, "in use")
+        return real(base, rel)
+    monkeypatch.setattr(channel.platform, "BUSY_FILES_REFUSE", True)
+    monkeypatch.setattr(channel.safefs, "read", read)
+    assert ch.take_late_reply(6, within=2.0) == {"ok": True}
+
+
+def test_take_late_reply_names_an_unusable_channel(tmp_runtime, monkeypatch):
+    # QA FR-3: tampering is an error, not "the reply did not come".
+    ch = _late_channel(tmp_runtime)
+
+    def read(base, rel):
+        raise safefs.Unsafe("a link")
+    monkeypatch.setattr(channel.safefs, "read", read)
+    with pytest.raises(HarnessError):
+        ch.take_late_reply(7, within=0.1)

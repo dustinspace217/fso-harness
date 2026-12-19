@@ -259,9 +259,17 @@ def _cancel_after_timeout(sid: str, err: HarnessError) -> HarnessError:
                             "pilot_cancel did not get through: check `fsoctl state`, and stop the "
                             "session if the ship is still under harness control",
                             details={**err.details, "pilot_cancel": None})
-    channel.Channel(session.load(sid)).reap_reply(seq, within=2.0)
     done = ("the flight was cancelled and control handed back" if res.get("cancelled")
             else f"pilot_cancel: {res.get('reason', 'no flight running')}")
+    # The flight's own late reply: after a cancel that found no flight, the flight had ended on
+    # its own just before, and that reply says why (issue #31 QA FR-5, as observe._cancel_advance)
+    try:
+        late = channel.Channel(session.load(sid)).take_late_reply(seq, within=2.0)
+    except HarnessError:
+        late = None                  # an unusable channel: the cancel's own answer stands
+    why = late.get("result", {}).get("stopped_because") if isinstance(late, dict) else None
+    if why and not res.get("cancelled"):
+        done += f"; the flight had ended before the cancel ({why})"
     return HarnessError(EXIT_TIMEOUT, f"{err.message}; {done}", err.hint,
                         details={**err.details, "pilot_cancel": res})
 

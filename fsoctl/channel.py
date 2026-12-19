@@ -283,7 +283,10 @@ class Channel:
         its body ({} when it is not a JSON object), or None when none came.
 
         For a command the caller gave up on and cancelled (issue #31): the reply says what the
-        command did after all, which the caller's error can then report instead of guessing."""
+        command did after all, which the caller's error can then report instead of guessing.
+        A busy reply on Windows is looked at again, as _exchange_files does; a channel that is not
+        usable (a planted link, an oversized file, a folder that refuses the delete) is a
+        HarnessError saying so, never "no reply" (issue #31 QA FR-2/FR-3)."""
         res_rel = f"{REL}/res-{seq:06d}.json"
         deadline = time.monotonic() + within
         while True:   # bounded: returns at the deadline
@@ -291,10 +294,17 @@ class Channel:
                 data, _ = safefs.read(self.base, res_rel)
             except FileNotFoundError:
                 data = None
-            except OSError:
-                return None              # busy or unusable: the cleanup below cannot run either
+            except PermissionError as e:
+                if not platform.BUSY_FILES_REFUSE:
+                    raise _unusable(e) from None
+                data = None              # busy (Windows): look again
+            except OSError as e:
+                raise _unusable(e) from None
             if data is not None:
-                self._drop(res_rel)
+                try:
+                    self._drop(res_rel)
+                except OSError as e:
+                    raise _unusable(e) from None
                 try:
                     body = json.loads(data)
                 except BAD_JSON:

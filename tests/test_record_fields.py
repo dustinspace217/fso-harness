@@ -46,3 +46,15 @@ def test_a_session_record_from_a_newer_copy_is_refused_with_its_field_named(tmp_
         with pytest.raises(HarnessError) as e:
             read()
         assert e.value.code == EXIT_REFUSED and "future" in e.value.message
+
+
+def test_a_match_record_from_another_copy_is_refused_with_its_field_named(tmp_runtime):
+    # issue #31 QA FR-4(b)
+    rec = {f: None for f in MATCH_FIELDS} | {"id": "m0000abcd", "created": 1.0, "future": 1}
+    d = paths.match_dir("m0000abcd")
+    d.mkdir(parents=True)
+    (d / "match.json").write_text(json.dumps(rec), encoding="utf-8")
+    for read in (lambda: match.load("m0000abcd"), match.list_matches):
+        with pytest.raises(HarnessError) as e:
+            read()
+        assert e.value.code == EXIT_REFUSED and "future" in e.value.message
