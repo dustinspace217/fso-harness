@@ -1,4 +1,5 @@
-"""What an engine build offers, read from the binary itself: command-line flags and Lua hooks.
+"""What an engine build offers, read from the binary itself: command-line flags, Lua hooks and
+the Lua API names a launch option needs (LUA_NAMES).
 
 WHY read the binary: the bridge must never ask the engine for a hook the build lacks.
 engine.addHook with an unknown name is not a false return; it raises LuaError (engine.cpp
@@ -8,7 +9,10 @@ Factory("On Ship Damage", ...), cmdline.cpp cmdline_parm("-seed", ...)), so a bu
 one holds the exact name as a NUL-terminated string. A name is counted only when it stands
 alone between two NULs, so the same words inside a longer string (a hook's help text) never
 count; a compiler that merged the name into the tail of a longer string would make it read as
-absent, which only costs a feature, never a session.
+absent. For a flag or hook that only costs a feature; for a LUA_NAMES entry it refuses the launch
+option that needs it (issue #74: `--campaign` without AllowedInCampaign), and the refusal says it
+comes from this scan. No other FSO string ends in "AllowedInCampaign" today (QA CR-6, checked in
+the engine source 2026-12-19).
 
 The scan reads the file once per (path, inode, size, modification and change time) and keeps
 the answer in <runtime root>/engine-features.json, so a known build's image is not scanned
@@ -32,20 +36,26 @@ FLAGS = ("-seed", "-headless", "-fixed_dt", "-max_sim_time", "-sim_result")
 HOOKS = ("On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
          "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
          "On Mission About To End", "On Load Complete", "On State End")
+# Lua API names a launch option needs, looked for the same way (ADE names are string literals).
+# AllowedInCampaign (a ship or weapon class field, 2023-08) is read by --campaign's briefing
+# records; on an older engine that read ends the session (issue #74). Probed 2026-12-19: present
+# in a 26.1 build, absent from a 3.8.1 one (whose `ShipClasses` library name is found).
+LUA_NAMES = ("AllowedInCampaign",)
 _CACHE = "engine-features.json"
-_FORMAT = "4"
+_FORMAT = "5"
 _CACHE_MAX_ENTRIES = 64        # builds remembered; the oldest entries go first
 
 
 def _key(binary: Path) -> str:
     """Return the cache key for a binary: its resolved path, device, inode, size, modification and
-    change times, and a digest of FLAGS and HOOKS. WHY the digest: a cached answer lists only the
-    names that were looked for when it was made, so after fsoctl adds a hook or flag a cached build
-    would report the new name missing for good (QA CR-6, 2026-12-05)."""
+    change times, and a digest of FLAGS, HOOKS and LUA_NAMES. WHY the digest: a cached answer
+    lists only the names that were looked for when it was made, so after fsoctl adds a hook or
+    flag a cached build would report the new name missing for good (QA CR-6, 2026-12-05)."""
     st = binary.stat()
     # _FORMAT: bumped when the cached answer's shape changes ("scanned" added, QA FR6-1; "sha12"
-    # and "stamp", issue #51)
-    names = hashlib.sha256("\0".join((_FORMAT, *FLAGS, *HOOKS)).encode()).hexdigest()[:12]
+    # and "stamp", issue #51; "names", issue #74)
+    looked_for = "\0".join((_FORMAT, *FLAGS, *HOOKS, *LUA_NAMES))
+    names = hashlib.sha256(looked_for.encode()).hexdigest()[:12]
     # device, inode and change time too: the answer now names the build's API reference and
     # carries the stamp, so a same-size replacement with its modification time kept (cp -p, an
     # archive) must not reuse the old one, nor a remount the old device (issue #51 QA FR-3,
@@ -77,7 +87,8 @@ def stamp_of(st: os.stat_result) -> list[int]:
 
 
 def scan_bytes(data) -> dict:
-    """Return {"flags": {name: bool}, "hooks": [names], "scanned": bool} for an engine image
+    """Return {"flags": {name: bool}, "hooks": [names], "names": {name: bool}, "scanned": bool}
+    for an engine image
     (bytes or mmap). scanned is False when none of the names was found. That is read as a file
     that hides its strings (a packed AppImage keeps the engine in a compressed squashfs, a wrapper
     script has none), not as an engine that lacks every one of them (QA FR6-1)."""
@@ -85,7 +96,9 @@ def scan_bytes(data) -> dict:
         return data.find(b"\0" + name.encode() + b"\0") >= 0
     flags = {f: has(f) for f in FLAGS}
     hooks = [h for h in HOOKS if has(h)]
-    return {"flags": flags, "hooks": hooks, "scanned": any(flags.values()) or bool(hooks)}
+    names = {n: has(n) for n in LUA_NAMES}
+    return {"flags": flags, "hooks": hooks, "names": names,
+            "scanned": any(flags.values()) or bool(hooks)}
 
 
 def _scan_file(binary: Path) -> dict:
@@ -127,8 +140,8 @@ def _store(path: Path, entries: dict) -> None:
 
 
 def of(binary: str) -> dict:
-    """Return what the build at `binary` offers: {"flags": {...}, "hooks": [...], "scanned",
-    "sha12", "stamp"} (the last two only when the file could be read).
+    """Return what the build at `binary` offers: {"flags": {...}, "hooks": [...], "names": {...},
+    "scanned", "sha12", "stamp"} (the last two only when the file could be read).
 
     An unreadable binary gives no flags and no hooks (the launch's own binary check reports
     that case); the bridge then subscribes to nothing optional.
@@ -137,17 +150,21 @@ def of(binary: str) -> dict:
     try:
         key = _key(b)
     except OSError:
-        return {"flags": dict.fromkeys(FLAGS, False), "hooks": [], "scanned": False}
+        return {"flags": dict.fromkeys(FLAGS, False), "hooks": [],
+                "names": dict.fromkeys(LUA_NAMES, False), "scanned": False}
     cache = paths.runtime_root() / _CACHE
     entries = _load_cache(cache)
     hit = entries.get(key)
+    # an entry of another shape is scanned again, never read (QA CR-5: a "names" that is not a
+    # dict would end the launch in a traceback)
     if isinstance(hit, dict) and isinstance(hit.get("flags"), dict) and isinstance(
-            hit.get("hooks"), list):
+            hit.get("hooks"), list) and isinstance(hit.get("names"), dict):
         return hit
     try:
         found = _scan_file(b)
     except (OSError, ValueError):
-        return {"flags": dict.fromkeys(FLAGS, False), "hooks": [], "scanned": False}
+        return {"flags": dict.fromkeys(FLAGS, False), "hooks": [],
+                "names": dict.fromkeys(LUA_NAMES, False), "scanned": False}
     entries.pop(key, None)
     entries[key] = found
     _store(cache, entries)

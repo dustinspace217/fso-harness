@@ -693,8 +693,10 @@ real match is reachable from the LAN like the stock game, but no LAN peer is set
   call (`ui.Debriefing.acceptMission` closes the screen a second time), so `--campaign` sessions
   on Windows, where input verbs are refused, stop at their first debriefing.
 - **`--campaign` needs an engine from 2023-08 or later.** Its briefing records read the loadout
-  pools (FSO PR #4698, 2022-09) and each class's `AllowedInCampaign` (2023-08); on an older
-  engine the session ends at its first briefing (a name the engine lacks is fatal).
+  pools (FSO PR #4698, 2022-09) and each class's `AllowedInCampaign` (2023-08). The launch
+  refuses an older engine when it can read the binary (it looks for that name, as it does for
+  hooks); a packed AppImage or a wrapper script it cannot read is let through, and on an older
+  one the session ends at its first briefing (a name the engine lacks is fatal).
 - **The briefing skips need an engine from 2022-09 or later; multiplayer automation one from
   2024-04-17.** `--skip-briefing` calls `ui.Briefing.commitToMission` (FSO PR #4656, 2022-09);
   `--skip-command-briefing` reads `mn.isRedAlertMission` (2020-08) and `mn.hasCommandBriefing`

@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from fsoctl import cli, launcher, record, scope, session
+from fsoctl import cli, features, launcher, record, scope, session
 from fsoctl.errors import EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
 
@@ -22,6 +22,13 @@ def fs2(tmp_path, monkeypatch):
     monkeypatch.setenv("FS2PATH", str(d))
     monkeypatch.setattr(scope, "active_units", lambda: [])
     return d
+
+
+@pytest.fixture(autouse=True)
+def _unscanned_engine(monkeypatch):
+    """The engine floor check (issue #74) scans the binary; EXE is the host's Python, so every
+    test here gets the answer for a binary the scan cannot read unless it sets its own (QA CR-7)."""
+    monkeypatch.setattr(launcher.features, "of", lambda b: features.scan_bytes(b""))
 
 
 def _req(**kw) -> LaunchRequest:
@@ -243,6 +250,26 @@ def test_cleanup_keep_also_matches_a_sandbox_session_s_prefs_on_disk(tmp_runtime
     assert launcher._holds(s, str(players))
     assert launcher._holds(s, str(players / ".." / "players")), "compared resolved (QA TA-4)"
     assert not launcher._holds(s, str(tmp_path / "elsewhere"))
+
+
+def test_an_engine_without_allowed_in_campaign_is_refused(monkeypatch):
+    # issue #74: a scanned build before 2023-08 would end the session at its first briefing
+    old = features.scan_bytes(b"\0On Ship Damage\0")      # a real shape (QA TA-13)
+    assert old["scanned"] and not old["names"]["AllowedInCampaign"]
+    monkeypatch.setattr(launcher.features, "of", lambda b: old)
+    with pytest.raises(HarnessError) as e:
+        launcher._check_campaign(_req())
+    assert e.value.code == EXIT_USAGE and "2023-08" in e.value.message
+    # a build that has it, and one the scan cannot read (a packed AppImage), go on
+    for ok in ({**old, "names": {"AllowedInCampaign": True}}, {**old, "scanned": False}):
+        monkeypatch.setattr(launcher.features, "of", lambda b, _ok=ok: _ok)
+        launcher._check_campaign(_req())
+
+
+def test_the_scan_finds_the_name_only_as_a_whole_string():
+    assert features.scan_bytes(b"x\0AllowedInCampaign\0y")["names"]["AllowedInCampaign"]
+    assert not features.scan_bytes(b"x\0NotAllowedInCampaignHere\0y")["names"][
+        "AllowedInCampaign"]
 
 
 def _game_session():
