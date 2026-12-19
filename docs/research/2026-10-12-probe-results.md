@@ -793,3 +793,17 @@ GS_EVENT_NEW_CAMPAIGN, `missionui/missionscreencommon.cpp`, `scripting/api/libs/
   loop_brief_close. A pre-debriefing cutscene flips frames while GS_STATE_DEBRIEF is current and
   before debrief_init (movie.cpp, freespace.cpp game_enter_state): with movies on, the debriefing
   record's `next` can still name the mission flown (read from source, not run).
+
+## 31. Telling a pre-2023-08 engine from the binary (2026-12-19, issue #74)
+
+`--campaign`'s briefing records read each class's `AllowedInCampaign` (2023-08), so the launch
+looks for that name in the engine binary the way it looks for hook names (`features.scan_bytes`:
+a NUL-delimited string). Measured with `features._scan_file` on two Linux builds:
+
+- fs2_open 26.1.0 (AVX2): scanned, `AllowedInCampaign` present, 8 of the hook names, `-seed`.
+- fs2_open 3.8.1 (from the Wings of Dawn EX17 AppImage, its squashfs unpacked with `unsquashfs
+  -o 187976`): scanned (5 of the hook names found), `AllowedInCampaign` absent, no flags. So the
+  old build reads as "scanned without the name" and `--campaign` is refused, not let through.
+
+The packed AppImage itself is not readable (the engine sits in compressed squashfs), so a launch
+of the packed file is let through. A Windows `.exe` has not been measured.

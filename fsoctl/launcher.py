@@ -1022,7 +1022,8 @@ def _check_campaign(req: LaunchRequest) -> None:
 
     The bridge loads the campaign onto the session's pilot at the main hall (issue #68), so the
     session needs a pilot the harness creates or copies (the chooser would wait for a human), no
-    -start_mission (which skips the main hall) and a single-player game. The name keeps the
+    -start_mission (which skips the main hall), a single-player game, and an engine from 2023-08
+    or later when the scan can read the binary (issue #74). The name keeps the
     mission names' rules (a plain file name); ".fc2" is dropped because the engine adds it
     (cf_add_ext in mission_campaign_load) and the pilot file stores the bare name.
     """
@@ -1050,8 +1051,8 @@ def _check_campaign(req: LaunchRequest) -> None:
     # the scan cannot read (a packed AppImage) is let through; the README says so.
     feats = features.of(req.binary)
     if feats.get("scanned") and not feats.get("names", {}).get("AllowedInCampaign"):
-        raise HarnessError(EXIT_USAGE, "--campaign needs an engine from 2023-08 or later: this one "
-                           "has no AllowedInCampaign", "use a newer FSO build")
+        raise HarnessError(EXIT_USAGE, "--campaign needs an engine from 2023-08 or later: a scan "
+                           "of this binary found no AllowedInCampaign", "use a newer FSO build")
 
 
 def _check_multi_values(req: LaunchRequest) -> None:

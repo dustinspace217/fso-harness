@@ -48,6 +48,30 @@ def test_the_cache_answer_is_not_reused_once_fsoctl_looks_for_other_names(tmp_ru
     assert features.of(str(exe))["hooks"] == ["On Ship Damage", "On Load Complete"]
 
 
+def test_a_new_lua_name_rescans_cached_builds(tmp_runtime, tmp_path, monkeypatch):
+    """The same for LUA_NAMES, where a stale answer would refuse a good build (issue #74 QA
+    TA-9): the name must be part of the cache key."""
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"\0-seed\0AllowedInCampaign\0")
+    monkeypatch.setattr(features, "LUA_NAMES", ())
+    assert features.of(str(exe))["names"] == {}
+    monkeypatch.setattr(features, "LUA_NAMES", ("AllowedInCampaign",))
+    assert features.of(str(exe))["names"] == {"AllowedInCampaign": True}
+
+
+def test_a_cached_answer_without_names_is_scanned_again(tmp_runtime, tmp_path):
+    """QA CR-5/TA-10: an entry whose "names" is missing or not a dict is never returned."""
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"\0-seed\0AllowedInCampaign\0")
+    key = features._key(exe)
+    cache = features.paths.runtime_root() / features._CACHE
+    for bad in (None, ["AllowedInCampaign"]):
+        entry = {"flags": {"-seed": True}, "hooks": [], "scanned": True}
+        if bad is not None:
+            entry["names"] = bad
+        features._store(cache, {key: entry})
+        assert features.of(str(exe))["names"] == {"AllowedInCampaign": True}
+
 def test_a_change_of_cache_format_rescans_cached_builds(tmp_runtime, tmp_path, monkeypatch):
     """A cached answer in an older shape (no "scanned") must not be reused: an AppImage cached as
     all-absent would keep losing its seed (QA FR6-1, FR7-7)."""
