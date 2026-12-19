@@ -163,7 +163,12 @@ def lua(sid: str, code: str) -> dict:
                       "reference of the engine as launched is cached; launch again to check "
                       "against the new build")
         elif changed:
-            status = "passed (against the engine as launched; its file has changed since)"
+            # Where the running image cannot be compared (Windows, a wrapper), a rebuild in the
+            # moment between the launch's scan and the engine's start cannot be ruled out: say so
+            # (issue #51 QA XFA-2).
+            status = ("passed (against the engine as launched; its file has changed since" +
+                      ("" if launcher.runs_launched_file(sess) else
+                       ", and the running image could not be compared with it") + ")")
     except Exception as e:   # deliberate fail-open (see above); the reply carries the reason
         found, unchecked, status = [], [], f"skipped: check error: {e}"
     if found:

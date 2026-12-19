@@ -393,7 +393,11 @@ def test_a_rebuild_during_api_docs_is_not_filed_under_the_old_name(tmp_path, tmp
 
     def launch(req):
         exe.write_bytes(b"a new build")          # lands between the name and the launch
-        return {"id": "s00000001"}
+        s = session.new_session(kind="game", binary=str(exe), fs2path=str(tmp_path), mods=[],
+                                mission=None, renderer="opengl", width=1, height=1,
+                                switches={"engine_hash": features.file_sha12(exe)},
+                                allow_eval=False, extra_args=[])
+        return {"id": s.id}
     monkeypatch.setattr(docs.launcher, "launch", launch)
     monkeypatch.setattr(docs.launcher, "stop", lambda sid: {})
     # a missing check would go on to wait for the engine's files: fail fast instead (QA FR2-8)

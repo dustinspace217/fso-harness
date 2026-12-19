@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import docs, launcher
+from fsoctl import docs, features, launcher, session
 from fsoctl.errors import EXIT_ENGINE, HarnessError
 
 RESEARCH = Path(__file__).parent.parent / "docs" / "research"
@@ -61,7 +61,12 @@ def engine(tmp_path, tmp_runtime, monkeypatch):
         box["cwd"] = Path(req.cwd)
         for name, data in box["on_launch"].items():
             (box["cwd"] / name).write_bytes(data)
-        return {"id": "s00000001"}
+        # a session record naming the build it scanned, as a real launch writes (issue #51)
+        s = session.new_session(kind="game", binary=str(exe), fs2path=str(fs2), mods=[],
+                                mission=None, renderer="opengl", width=1, height=1,
+                                switches={"engine_hash": features.file_sha12(exe)},
+                                allow_eval=False, extra_args=[])
+        return {"id": s.id}
 
     def quit_(sid, timeout=30.0):
         box["calls"].append("quit")
@@ -152,3 +157,17 @@ def test_a_failed_publication_leaves_no_temp_folder(engine, monkeypatch):
         docs.api_docs(engine["exe"])
     parent = docs.cache_dir(engine["exe"], []).parent
     assert [p.name for p in parent.iterdir() if ".tmp-" in p.name] == []
+
+
+def test_a_launch_that_cannot_name_its_build_files_nothing(engine, monkeypatch):
+    # issue #51 QA XFA-3: the generating session's own record decides, never the file now
+    real = launcher.launch
+
+    def nameless(req):
+        sid = real(req)["id"]
+        session.update(sid, lambda s: s.switches.pop("engine_hash"))
+        return {"id": sid}
+    monkeypatch.setattr(launcher, "launch", nameless)
+    with pytest.raises(HarnessError) as e:
+        docs.api_docs(engine["exe"], [])
+    assert "changed while its API reference" in e.value.message

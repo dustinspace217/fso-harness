@@ -1164,8 +1164,10 @@ def runs_launched_file(sess: session.Session) -> bool | None:
     not (a rebuild landed between the scan and the engine's start, QA FR-2), None when that
     cannot be asked. Linux only: /proc/<pid>/exe names the running image even after the file at
     its path was replaced. Asked only when the process runs the launched path at all: a packed
-    AppImage or a wrapper script runs some other file by design (QA FR2-1). Then compares device,
-    inode and size (a running image cannot change size; an inode number can be reused, FR2-5)."""
+    AppImage or a wrapper script runs some other file by design (QA FR2-1). Then compares the whole
+    stamp: an inode number can be reused (FR2-5), and an in-place rewrite before the engine starts
+    keeps the inode (XFA-4). A `touch` on the running file reads as not launched too, which only
+    skips the lua check, the safe side."""
     then = sess.switches.get("engine_file")
     if not sess.engine_pid or not then or len(then) != 4 or not platform.PROC_EXE:
         return None
@@ -1177,7 +1179,7 @@ def runs_launched_file(sess: session.Session) -> bool | None:
         st = os.stat(exe)
     except OSError:
         return None
-    return [st.st_dev, st.st_ino, st.st_size] == list(then[:3])
+    return _stamp(st) == list(then)
 
 
 # Kept in the session record for fsoctl only: the bridge never reads them, and bridge_info would

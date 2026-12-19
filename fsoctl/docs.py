@@ -194,12 +194,14 @@ def _generate(exe: str, mods: list[str], dest: Path) -> None:
     sid = launcher.launch(req)["id"]
     try:
         # The name the reference is filed under came from the file before this launch; the
-        # engine that writes it is the one the launch scanned (features.of, cached per file). A
-        # rebuild landing between the two would file one build's API under another's name
-        # (issue #51 QA FR-4).
-        # A file that cannot be read now counts as changed too (QA FR2-4).
-        ran = features.of(exe).get("sha12")
-        if ran is None or not dest.name.startswith(f"{ran}-"):
+        # engine that writes it is the one this launch scanned, and on Linux the running image
+        # is checked against that scan. A rebuild landing between the two would file one build's
+        # API under another's name (issue #51 QA FR-4, FR2-4, XFA-3): refused, as is a launch
+        # whose build cannot be named.
+        gen = launcher.session.load(sid)
+        ran = gen.switches.get("engine_hash")
+        if (ran is None or not dest.name.startswith(f"{ran}-")
+                or launcher.runs_launched_file(gen) is False):
             raise HarnessError(EXIT_ENGINE, "the engine file changed while its API reference "
                                "was being made", "run api_docs again once the build is done")
         _wait_written(shadow, sid)

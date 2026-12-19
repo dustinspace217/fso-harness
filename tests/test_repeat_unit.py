@@ -336,3 +336,13 @@ def test_a_same_size_replacement_with_its_time_kept_is_scanned_again(tmp_runtime
     os.utime(new, ns=(st.st_atime_ns, st.st_mtime_ns))
     os.replace(new, exe)
     assert features.of(str(exe))["sha12"] != first
+
+
+@pytest.mark.linux
+def test_an_in_place_rewrite_before_the_start_is_not_the_launched_file(tmp_runtime, tmp_path):
+    # issue #51 QA XFA-4: same inode, other contents and time: the whole stamp must match
+    exe = Path(os.readlink(f"/proc/{os.getpid()}/exe"))
+    stamp = launcher.engine_file_stamp(str(exe))
+    s = _sess(tmp_runtime, binary=str(exe), switches={"engine_file": [*stamp[:3], stamp[3] + 1]})
+    s.engine_pid = os.getpid()
+    assert launcher.runs_launched_file(s) is False

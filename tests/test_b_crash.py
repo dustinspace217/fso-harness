@@ -205,3 +205,11 @@ def test_a_backtrace_read_against_a_changed_file_says_so(tmp_runtime, ended, mon
     if want:
         assert want in hints
     assert unwanted not in hints
+
+
+def test_the_changed_file_hint_comes_without_a_core_too(tmp_runtime, ended, monkeypatch):
+    # issue #51 QA XFA-8: said on every path, not only when gdb ran
+    s = _s(status="exited", engine_pid=4242, binary="/x",
+           exit_info={"returncode": 1, "signal": None, "at": 1.0})
+    monkeypatch.setattr(crash.launcher, "engine_file_changed", lambda sess: True)
+    assert any("replaced or removed" in h for h in crash.report(s.id)["hints"])
