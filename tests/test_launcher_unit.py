@@ -208,6 +208,12 @@ def test_a_refused_run_folder_is_never_made(tmp_path, monkeypatch):
     with pytest.raises(HarnessError) as e:
         launcher._start(LaunchRequest(binary=sys.executable))
     assert e.value.code == EXIT_LAUNCH and not root.parent.exists()
+    # nor by launch() with --pilot-source, whose session lookup would make the root (issue #75
+    # QA WP-1)
+    with pytest.raises(HarnessError) as e:
+        launcher.launch(LaunchRequest(binary=sys.executable, pilot_mode="existing",
+                                      pilot_name="Camp", pilot_source=str(tmp_path)))
+    assert e.value.code == EXIT_LAUNCH and not root.parent.exists()
 
 
 # ---- multiplayer roles (plan Task 5) --------------------------------------------------------

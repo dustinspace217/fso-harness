@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from fsoctl import cli, launcher, record, scope, session
+from fsoctl import cli, features, launcher, record, scope, session
 from fsoctl.errors import EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
 
@@ -22,6 +22,13 @@ def fs2(tmp_path, monkeypatch):
     monkeypatch.setenv("FS2PATH", str(d))
     monkeypatch.setattr(scope, "active_units", lambda: [])
     return d
+
+
+@pytest.fixture(autouse=True)
+def _unscanned_engine(monkeypatch):
+    """The engine floor check (issue #74) scans the binary; EXE is the host's Python, so every
+    test here gets the answer for a binary the scan cannot read unless it sets its own (QA CR-7)."""
+    monkeypatch.setattr(launcher.features, "of", lambda b: features.scan_bytes(b""))
 
 
 def _req(**kw) -> LaunchRequest:
@@ -241,4 +248,66 @@ def test_cleanup_keep_also_matches_a_sandbox_session_s_prefs_on_disk(tmp_runtime
     s = session.update(s.id, on_disk)
     players = _players(prefs / "data" / "players")
     assert launcher._holds(s, str(players))
+    assert launcher._holds(s, str(players / ".." / "players")), "compared resolved (QA TA-4)"
     assert not launcher._holds(s, str(tmp_path / "elsewhere"))
+
+
+def test_an_engine_without_allowed_in_campaign_is_refused(monkeypatch):
+    # issue #74: a scanned build before 2023-08 would end the session at its first briefing
+    old = features.scan_bytes(b"\0On Ship Damage\0")      # a real shape (QA TA-13)
+    assert old["scanned"] and not old["names"]["AllowedInCampaign"]
+    monkeypatch.setattr(launcher.features, "of", lambda b: old)
+    with pytest.raises(HarnessError) as e:
+        launcher._check_campaign(_req())
+    assert e.value.code == EXIT_USAGE and "2023-08" in e.value.message
+    # a build that has it, and one the scan cannot read (a packed AppImage), go on
+    for ok in ({**old, "names": {"AllowedInCampaign": True}}, {**old, "scanned": False}):
+        monkeypatch.setattr(launcher.features, "of", lambda b, _ok=ok: _ok)
+        launcher._check_campaign(_req())
+
+
+def test_the_scan_finds_the_name_only_as_a_whole_string():
+    assert features.scan_bytes(b"x\0AllowedInCampaign\0y")["names"]["AllowedInCampaign"]
+    assert not features.scan_bytes(b"x\0NotAllowedInCampaignHere\0y")["names"][
+        "AllowedInCampaign"]
+
+
+def _game_session():
+    return session.new_session(kind="game", binary="/x/fs2_open", fs2path="/g", mods=[],
+                               mission=None, renderer="opengl", width=1280, height=720,
+                               switches={}, allow_eval=False, extra_args=[])
+
+
+def test_a_pilot_source_in_a_running_session_is_warned_about(tmp_runtime, monkeypatch):
+    # issue #75: a running engine rewrites the campaign save as each mission starts
+    src = _game_session()
+    players = session.prefs_dir(src) / "data" / "players"
+    players.mkdir(parents=True)
+    req = _req(campaign="FreeSpace2", pilot_mode="existing", pilot_name="Camp",
+               pilot_source=str(players))
+    monkeypatch.setattr(launcher, "alive", lambda s: s.id == src.id)
+    note = launcher._live_source_note(req)
+    assert note and src.id in note and "still running" in note
+    monkeypatch.setattr(launcher, "alive", lambda s: False)
+    assert launcher._live_source_note(req) is None, "a stopped source is fine"
+    monkeypatch.setattr(launcher, "alive", lambda s: True)
+    assert launcher._live_source_note(_req(pilot_source=str(tmp_runtime))) is None, \
+        "a folder no session holds"
+    assert launcher._live_source_note(_req(pilot_source=None)) is None, "no source (QA TA-7)"
+    # the run folder's pilot-at-launch copy (replay's source) is never written (QA CR-1)
+    kept = session.run_dir(src) / launcher.PILOT_AT_LAUNCH
+    kept.mkdir()
+    assert launcher._live_source_note(_req(pilot_source=str(kept))) is None
+
+
+def test_a_failed_lookup_is_a_note_not_a_failed_launch(tmp_runtime, monkeypatch):
+    # QA CR-3/TA-2: alive() can time out (systemctl); this function only warns
+    src = _game_session()
+    players = session.prefs_dir(src) / "data" / "players"
+    players.mkdir(parents=True)
+
+    def slow(s):
+        raise launcher.subprocess.TimeoutExpired("systemctl", 5)
+    monkeypatch.setattr(launcher, "alive", slow)
+    note = launcher._live_source_note(_req(pilot_source=str(players)))
+    assert note and note.startswith("could not tell")

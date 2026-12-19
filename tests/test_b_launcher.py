@@ -854,6 +854,68 @@ def test_a_campaign_resume_launch_keeps_its_source_and_its_pilot(tmp_runtime, fs
     kept = session.run_dir(session.load(r["id"])) / launcher.PILOT_AT_LAUNCH
     assert (kept / "Camp.json").read_bytes() == b"{}"
     assert any("no saved FreeSpace2 campaign" in w for w in r["warnings"]), r["warnings"]
+    assert not any("still running" in w for w in r["warnings"]), "a stopped source is fine"
+
+
+def test_a_launch_from_a_running_session_s_pilot_says_so(tmp_runtime, fs2, scopes, monkeypatch):
+    # issue #75 QA TA-1/CR-4: the note reaches the launch reply
+    old = _aged(2, status="stopped", ended_by="stop")
+    players = session.prefs_dir(old) / "data" / "players"
+    players.mkdir(parents=True)
+    (players / "Camp.json").write_bytes(b"{}")
+    real = launcher.alive
+    monkeypatch.setattr(launcher, "alive", lambda s, _r=real: s.id == old.id or _r(s))
+    hb = {"state": "GS_STATE_MAIN_MENU", "errors": 0, "last_error": None, "switches": {}}
+    monkeypatch.setattr(channel.Channel, "wait_ready", lambda self, timeout, alive: hb)
+    monkeypatch.setattr(launcher.procs, "loaded_libraries", lambda pid: "")
+    r = launcher.launch(LaunchRequest(binary="/bin/true", campaign="FreeSpace2",
+                                      pilot_mode="existing", pilot_name="Camp",
+                                      pilot_source=str(players)))
+    assert any(f"session {old.id}, which is still running" in w for w in r["warnings"]), r
+
+
+def test_the_live_source_note_comes_before_the_copy_and_survives_a_failed_launch(
+        tmp_runtime, fs2, scopes, monkeypatch):
+    # issue #75 QA WP-4: asked before the copy; WP-3: a failed launch keeps it
+    old = _aged(2, status="stopped", ended_by="stop")
+    players = session.prefs_dir(old) / "data" / "players"
+    players.mkdir(parents=True)
+    (players / "Camp.json").write_bytes(b"{}")
+    real = launcher.alive
+    monkeypatch.setattr(launcher, "alive", lambda s, _r=real: s.id == old.id or _r(s))
+    order = []
+    note, copy = launcher._live_source_note, launcher._copy_pilot
+    monkeypatch.setattr(launcher, "_live_source_note",
+                        lambda req: order.append("note") or note(req))
+    monkeypatch.setattr(launcher, "_copy_pilot",
+                        lambda *a, **k: order.append("copy") or copy(*a, **k))
+
+    def never_ready(self, timeout, alive):
+        raise HarnessError(EXIT_TIMEOUT, "not ready", "x")
+    monkeypatch.setattr(channel.Channel, "wait_ready", never_ready)
+    with pytest.raises(HarnessError) as e:
+        launcher.launch(LaunchRequest(binary="/bin/true", campaign="FreeSpace2",
+                                      pilot_mode="existing", pilot_name="Camp",
+                                      pilot_source=str(players)))
+    assert order == ["note", "copy"], order
+    assert any("still running" in w for w in e.value.details.get("launch_warnings", [])), \
+        e.value.details
+    # the OSError branch keeps it too, and so does a failure inside _start (QA FRW-1, FRW-2)
+    def os_fail(self, timeout, alive):
+        raise OSError("gone")
+    monkeypatch.setattr(channel.Channel, "wait_ready", os_fail)
+    monkeypatch.setattr(launcher, "_copy_pilot", copy)
+    for broken in (None, "copy"):
+        if broken:
+            def no_copy(*a, **k):
+                raise HarnessError(EXIT_LAUNCH, "Camp.json could not be read", "x")
+            monkeypatch.setattr(launcher, "_copy_pilot", no_copy)
+        with pytest.raises(HarnessError) as e:
+            launcher.launch(LaunchRequest(binary="/bin/true", campaign="FreeSpace2",
+                                          pilot_mode="existing", pilot_name="Camp",
+                                          pilot_source=str(players)))
+        assert any("still running" in w for w in e.value.details.get("launch_warnings", [])), \
+            (broken, e.value.details)
 
 
 def test_stop_asks_for_the_closing_look_first(tmp_runtime, scopes, monkeypatch):
@@ -906,6 +968,11 @@ def test_closing_look_survives_any_error_and_says_what_happened(tmp_runtime, mon
                          "looked; the on-disk event log was already full, so these records were "
                          "not saved"),                                                # QA FR2-4
                         ({"looked": True, "saved": True}, "looked"),
+                        ({"looked": True, "saved": True, "trace_saved": False},
+                         "looked, but the trace's last checkpoints could not be written"),  # #14
+                        ({"looked": True, "saved": False, "trace_saved": False},
+                         "looked, but the event log could not be written; the trace's last "
+                         "checkpoints could not be written either"),            # QA WP14-11
                         ({"looked": True, "saved": False}, "looked, but the event log could not "
                                                           "be written"),
                         ({"looked": False, "why": "x"}, "not needed: x")):

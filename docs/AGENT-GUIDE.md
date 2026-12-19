@@ -92,7 +92,9 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   name the killer ship and weapon class; damage comes summed per second; goal and event changes,
   messages, arrivals and departures, contacts and state changes are there too, each with gameplay
   frame `f` and mission time `t`. `kinds` filters. After the engine stops or crashes, `events`
-  reads the copy the bridge kept on disk (`from_files: true`, up to a mission second behind).
+  reads the copy the bridge kept on disk (`from_files: true`, up to about a real second behind:
+  under time compression that is more mission time, except before `lua`, `sexp` or
+  `post_event`, which write it first).
 - **Where you stand:** `sitrep`: hull, shields, energy, afterburner, ammo, target; hostiles in
   range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
   events. Cheaper than `state` for a fighter's-eye view.
@@ -472,8 +474,9 @@ what each handoff carried over (issue #68).
   starts. `stop` the old session, then launch again with `--campaign <same> --pilot
   existing:<name> --pilot-source <the old session's status pilot_source>`. That session starts at
   the mission the old one had reached; the reply warns when the folder holds no save for that
-  campaign (it would start from the first mission). The old run folder lasts until `cleanup` or a
-  day of other launches (a launch never removes the one it copies from); it lives on the runtime
+  campaign (it would start from the first mission), or when the old session is still running
+  (its save may be half-written). The old run folder lasts until `cleanup` or a day of other
+  launches (a launch never removes the one it copies from); it lives on the runtime
   root, which is in memory on Linux, so copy the two pilot files (`<name>.json`,
   `<name>.<campaign>.csg`) somewhere lasting to keep a save past a reboot. `replay` of such a
   session starts from the pilot it was launched with, not from where it ended.

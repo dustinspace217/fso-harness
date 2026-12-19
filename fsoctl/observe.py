@@ -24,6 +24,7 @@ build without On Ship Damage has an empty ledger and `damage` says so (available
 import argparse
 import json
 import re
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -42,7 +43,7 @@ ADVANCE_UNTIL_ONLY_SEC = 600.0   # wall-clock budget of an advance with no secon
 _INTERRUPTS_MAX = 16
 _INTERRUPT = re.compile(r"(player_hit|message|death|arrive|depart|goal|event|collision)"
                         r"|player_hull_below:\d{1,3}(\.\d+)?|death:[^\x00-\x1f\x7f]{1,64}")
-# Trace files the bridge writes (fsoharness.lua trace_frame): trace-NNNN.txt in its channel
+# Trace files the bridge writes (fsoharness.lua H.flush_trace): trace-NNNN.txt in its channel
 # folder, at most TRACE_FILES of them, one JSON checkpoint per line.
 TRACE_FILES = 240              # = the bridge's H.TRACE_MAX_CHUNKS
 _TRACE_FILE_CAP = 16 * 1024 * 1024
@@ -115,7 +116,9 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
     """Return the event records a stopped or crashed session's bridge wrote to disk, in the shape
     of events(): records numbered `since` and up, at most `limit`, with "from_files": True and
     "dropped": True when the copy skips records (a write that kept failing) or was cut off at
-    its cap (QA WP-3). The copy lags the live log by about a second. Files are read through
+    its cap (QA WP-3). The copy lags the live log by up to about a REAL second, which under time
+    compression is that many mission seconds (issue #14); the bridge writes it before every lua,
+    sexp and post_event command, the commands that can end the engine. Files are read through
     safefs (the engine wrote them); a line that is not a JSON record is skipped."""
     sess = session.load(sid)
     if not sess.switches.get("observe"):
@@ -204,7 +207,8 @@ def summary(sid: str) -> dict:
 
 
 def trace_status(sid: str) -> dict:
-    """Return how many trace checkpoints the bridge has written, and the latest one."""
+    """Return how many trace checkpoints the bridge has taken (checkpoints) and written
+    (on_disk, after writing any that waited), and the latest one."""
     _require_observe(sid)
     return game.call(sid, "trace_status", {}, timeout=_READ_TIMEOUT)
 
@@ -364,7 +368,9 @@ def advance(sid: str, req: Advance) -> dict:
 
 def read_trace(sid: str) -> list[dict]:
     """Return a session's trace checkpoints in order (running or stopped, while its run folder
-    lasts). Files are read through safefs: the engine writes them."""
+    lasts). On a running session the files lag by up to about a real second (issue #14):
+    trace_status writes the waiting ones and reports on_disk. Files are read through safefs: the
+    engine writes them."""
     base = session.prefs_dir(session.load(sid))
     out: list[dict] = []
     for i in range(TRACE_FILES):
@@ -466,11 +472,35 @@ def _fixed_dt(extra_args: list) -> str | None:
     return None
 
 
+_WRITE_WAIT = 3.0               # seconds diverge waits for a running bridge to write its trace
+
+
+def _write_waiting_trace(sid: str) -> None:
+    """Have a running session's bridge write the checkpoints waiting for its paced write (issue
+    #14: up to about a real second of them), so diverge does not read them as missing (QA
+    XFK-2). A stopped session wrote them as it stopped. Best effort: a session that does not
+    answer is read as it is, and its shorter tail shows in first_unpaired."""
+    try:
+        # alive() inside the try: its scope query can time out (QA WP14-4)
+        sess = session.load(sid)
+        if not launcher.alive(sess):
+            return
+        # a bridge that has not beaten lately (loading, hung) would only cost the wait; a short
+        # timeout, since this is best effort and a held replay command can queue it (QA FR14-3)
+        hb = channel.Channel(sess).heartbeat()
+        if not hb or hb.get("age_sec", channel.STALE_SEC + 1) > channel.STALE_SEC:
+            return
+        game.call(sid, "trace_status", {}, timeout=_WRITE_WAIT)
+    except (HarnessError, OSError, subprocess.SubprocessError):
+        return          # deliberate: the files are still read; see the docstring
+
+
 def diverge(sid_a: str, sid_b: str) -> dict:
     """Compare two sessions' traces; return first_divergence's answer plus each run's seed."""
     seeds = {}
     for name, sid in (("a", sid_a), ("b", sid_b)):
         seeds[name] = session.load(sid).switches.get("seed")
+        _write_waiting_trace(sid)
     out = {"a": sid_a, "b": sid_b, "seeds": seeds,
            **first_divergence(read_trace(sid_a), read_trace(sid_b)), "note": TRACE_NOTE}
     # Without a fixed timestep each run takes its checkpoint on the first frame of the second,
@@ -586,7 +616,8 @@ def _cli_summary(args: argparse.Namespace) -> dict:
     return summary(args.id)
 
 
-@register("trace_status", "how much state-hash trace the bridge has written", _cfg_id)
+@register("trace_status", "how much state-hash trace the bridge has taken and written",
+          _cfg_id)
 def _cli_trace_status(args: argparse.Namespace) -> dict:
     """CLI wrapper for trace_status()."""
     return trace_status(args.id)
