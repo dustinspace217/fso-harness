@@ -6,6 +6,7 @@ then check which renderer really came up and fail loudly on a Vulkan request tha
 Vulkan.
 """
 import argparse
+import contextlib
 import errno
 import json
 import os
@@ -1801,6 +1802,24 @@ def _runner_is_ours(sess: session.Session) -> bool:
     return sess.runner_start is None or procs.pid_start(pid) == sess.runner_start
 
 
+_CLOSING_LOOK_SEC = 2.0
+
+
+def _closing_look(sess: session.Session) -> None:
+    """Ask a running game's bridge for its closing look before the engine is ended (issue #32
+    item 11: stop's SIGTERM runs no engine code, so the last second's goal and event changes were
+    never compared). Bounded by _CLOSING_LOOK_SEC; any failure is ignored, since a stop must go
+    on whatever the bridge says (a hung engine, an older bridge without the command)."""
+    if sess.kind != "game" or sess.status not in ("starting", "running") or not alive(sess):
+        return
+    if not sess.switches.get("observe"):
+        return                      # a bridge from before the observation commands
+    # deliberate: the stop runs regardless, so a failed or slow look is not an error
+    with contextlib.suppress(HarnessError, OSError):
+        _ = channel.Channel(sess).send("closing_look", timeout=_CLOSING_LOOK_SEC,
+                                       alive=lambda: alive(sess))   # outcome not needed
+
+
 def _stop_runner_first(sess: session.Session) -> str:
     """Ask the session's runner to stop (procs.ask_stop: SIGTERM on Linux, a stop file on
     Windows) and wait (at most _RUNNER_EXIT_WAIT s) for it to exit.
@@ -1886,6 +1905,7 @@ def stop(sid: str) -> dict:
     # forced end must not read as "runs in another login". Only where group names are per
     # login can a group be out of sight at all.
     out_of_sight = platform.GROUPS_PER_LOGIN and scope.is_gone(sess.scope)
+    _closing_look(sess)
     runner_first = _stop_runner_first(sess)
     _stop_group(sess, marker_left=marker_error is None)
     # Not seen here, and its runner runs: a session of another login (_gone).

@@ -115,18 +115,26 @@ test("check_accepts_events_ships_wings_and_departed_ships", function(W)
 	eq(call(W, H, 4, "check", { kind = "destroyed", value = "alpha 1" }).ok, true, "case")
 end)
 
-test("final_sexp_text_is_held_to_the_eval_opt_in", function(W)
-	-- An event whose own name contains "eval": the built text runs no Lua, but the bridge checks
-	-- the final text, so it is refused without the opt-in and audited with it.
+test("an_event_named_with_eval_is_read_without_the_gate_or_an_audit_line", function(W)
+	-- issue #32 item 6: the bridge's own event read has a fixed operator and a name quoted() let
+	-- through, so it runs no Lua whatever the name says; it is neither refused without the opt-in
+	-- nor audited with it.
 	W.events[#W.events + 1] = stubs.handle({ Name = "Re-evaluate" })
 	local H = boot(W)
-	local r = call(W, H, 1, "check", { kind = "event_true", value = "Re-evaluate" })
-	eq(r.ok, false, "without opt-in")
-	eq(#W.sexps, 0, "sexps evaluated")
+	eq(call(W, H, 1, "check", { kind = "event_true", value = "Re-evaluate" }).ok, true,
+	   "without opt-in")
 	cache(W)["allow_eval"] = ""
 	H = boot(W)
 	eq(call(W, H, 2, "check", { kind = "event_true", value = "Re-evaluate" }).ok, true, "opted in")
-	has(W.printed[1], "FSOH-AUDIT sexp-script ( is-event-true-delay !Re-evaluate! 0 )")
+	eq(#W.printed, 0, "no audit line")
+end)
+
+test("a_caller_sexp_with_eval_is_still_held_to_the_opt_in", function(W)
+	-- The gate stays on caller text (the sexp command).
+	local H = boot(W)
+	local r = call(W, H, 1, "sexp", { expr = '( script-eval "x" )' })
+	eq(r.ok, false, "refused")
+	eq(#W.sexps, 0, "not evaluated")
 end)
 
 test("sexp_refuses_text_the_engine_buffer_cannot_hold", function(W)
@@ -1604,9 +1612,9 @@ test("arrivals_departures_subsystems_and_messages_are_logged", function(W)
 	local e = H.read_events(0, 100).events
 	local kinds = {}
 	for _, r in ipairs(e) do kinds[#kinds + 1] = r.k end
-	eq(table.concat(kinds, ","), "arrive,depart,subsystem,message,hud", "kinds in order")
-	eq(e[2].method, "SHIP_DEPARTED_WARP", "depart method"); eq(e[3].subsystem, "engine", "subsystem")
-	eq(#e[4].text, 303, "long message clipped"); eq(e[4].sender, "Command", "sender")
+	eq(table.concat(kinds, ","), "mission,arrive,depart,subsystem,message,hud", "the run's marker first, then kinds in order")
+	eq(e[3].method, "SHIP_DEPARTED_WARP", "depart method"); eq(e[4].subsystem, "engine", "subsystem")
+	eq(#e[5].text, 303, "long message clipped"); eq(e[5].sender, "Command", "sender")
 	fire(W, "On Mission About To End", {})                -- a hook with no variables
 	eq(H.termination, "mission_end", "the mission ended without the player dying")
 	eq(H.read_events(0, 100, { "mission_end" }).events[1].k, "mission_end", "logged")
@@ -1918,9 +1926,9 @@ test("events_whose_names_differ_only_in_case_log_one_change", function(W)
 end)
 
 test("an_event_that_cannot_be_read_is_reported_once_a_run", function(W)
-	-- "Retrieval" holds the letters e-v-a-l: without allow_eval its sexp is refused every look;
-	-- a parenthesis cannot go into a sexp at all
-	W.events = { stubs.handle({ Name = "Retrieval" }), stubs.handle({ Name = "Fine" }),
+	-- A parenthesis or a quote cannot go into a sexp at all ("Retrieval", which holds the letters
+	-- e-v-a-l, used to be refused too: issue #32 item 6)
+	W.events = { stubs.handle({ Name = "Bad (One)" }), stubs.handle({ Name = "Fine" }),
 	             stubs.handle({ Name = "Lights Off (Small)" }) }
 	local on = false
 	W.sexp_fn = function(text)
@@ -1930,8 +1938,8 @@ test("an_event_that_cannot_be_read_is_reported_once_a_run", function(W)
 	W.mission_time = 11; frames(H, 1)
 	local n = H.read_events(0, 100, { "events_unwatched" }).events
 	eq(#n, 1, "the first pass says so, in the event log")
-	eq(n[1].count, 2, "how many"); eq(n[1].name, "Retrieval", "the first of them")
-	truthy(string.find(n[1].reason, "runs Lua", 1, true), "and why: " .. tostring(n[1].reason))
+	eq(n[1].count, 2, "how many"); eq(n[1].name, "Bad (One)", "the first of them")
+	truthy(n[1].reason, "and why")
 	eq(H.errors, 0, "an oddly named event is not a bridge error")
 	on = true
 	W.mission_time = 12; frames(H, 1)
@@ -2010,7 +2018,8 @@ test("a_final_look_is_taken_only_for_a_run_that_ended_and_was_watched", function
 	-- no pass yet in this run: nothing to compare against
 	end_the_mission(W)
 	eq(changes(H), "END", "a run the bridge never compared gets no final look")
-	eq(#H.read_events(0, 100, { "mission" }).events, 0, "which would have been its first")
+	-- the run's marker is written where the run is noticed (issue #32 item 9), not by a pass
+	eq(#H.read_events(0, 100, { "mission" }).events, 1, "its marker, from the end hook")
 	W.in_mission, W.mission_time = true, 11
 	frames(H, 1)
 	on.E1 = true
@@ -2683,6 +2692,23 @@ test("a_hook_before_the_new_runs_first_frame_does_not_count_the_run_twice", func
 	-- issue #31 item 3: the run's first frame reads 0 when a hook noticed the run first, as it
 	-- does when the frame notices it (frame_holds_count_frames_within_the_current_run)
 	eq(H.run_frames(), 0, "first frame of a hook-noticed run")
+end)
+
+test("a_restarted_run_s_first_hook_record_comes_after_its_mission_record", function(W)
+	-- issue #32 item 9: the marker is written where the run is noticed, so a reader that splits
+	-- the log at "mission" records files the first-frame record under the new run.
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 20
+	frames(H, 2)
+	W.mission_time = 0.05                         -- restart; the first simulated frame...
+	fire(W, "On Message Received", { Name = "Hi", Message = "go", SenderString = "Command",
+	                                 Builtin = false })   -- ...fires a hook before On Frame
+	frames(H, 1)
+	local kinds = {}
+	for _, r in ipairs(H.read_events(0, 100, { "mission", "message" }).events) do
+		kinds[#kinds + 1] = r.k .. (r.epoch and ("@" .. r.epoch) or "")
+	end
+	eq(table.concat(kinds, ","), "mission@0,mission@1,message", "new run's marker before its record")
 end)
 
 test("a_lost_events_chunk_keeps_the_file_numbers_without_a_gap", function(W)
