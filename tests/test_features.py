@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import features, observe, release
+from fsoctl import features, launcher, observe, release
+from fsoctl.errors import HarnessError
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -71,6 +72,17 @@ def test_a_cached_answer_without_names_is_scanned_again(tmp_runtime, tmp_path):
             entry["names"] = bad
         features._store(cache, {key: entry})
         assert features.of(str(exe))["names"] == {"AllowedInCampaign": True}
+
+
+def test_a_scanned_build_without_the_name_is_refused_campaign_end_to_end(tmp_runtime, tmp_path):
+    """issue #74 QA WP-8: a real file through the real features.of into _check_campaign."""
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"\0On Ship Damage\0")
+    req = launcher.LaunchRequest(binary=str(exe), campaign="FreeSpace2", pilot_mode="create")
+    with pytest.raises(HarnessError) as e:
+        launcher._check_campaign(req)
+    assert "2023-08" in e.value.message
+
 
 def test_a_change_of_cache_format_rescans_cached_builds(tmp_runtime, tmp_path, monkeypatch):
     """A cached answer in an older shape (no "scanned") must not be reused: an AppImage cached as

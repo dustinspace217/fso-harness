@@ -805,5 +805,8 @@ a NUL-delimited string). Measured with `features._scan_file` on two Linux builds
   -o 187976`): scanned (5 of the hook names found), `AllowedInCampaign` absent, no flags. So the
   old build reads as "scanned without the name" and `--campaign` is refused, not let through.
 
+- fs2_open 26.2.0 x64 SSE2 for Windows, release and FASTDBG `.exe` (the official release zip,
+  scanned on Linux, never run): scanned, `AllowedInCampaign` present, 9 of the hook names, `-seed`.
+
 The packed AppImage itself is not readable (the engine sits in compressed squashfs), so a launch
-of the packed file is let through. A Windows `.exe` has not been measured.
+of the packed file is let through; so is a wrapper script.
