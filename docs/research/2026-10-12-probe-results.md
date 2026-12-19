@@ -690,6 +690,22 @@ source (`freespace2/freespace.cpp` GS_EVENT_START_GAME, `missionui/fictionviewer
   bit in `+Flags`. A red-alert mission started with `-start_mission` (no campaign) still shows the
   red alert screen, and GS_EVENT_ENTER_GAME from it starts the mission.
 - A fiction viewer's text file is read from the mod's `data/fiction` folder (`$File:` names it).
+- (2026-12-18, issue #63) Lua library names can be tested without the fatal lookup: an engine
+  library's functions and sublibraries sit in the raw table `getmetatable(lib).__ademembers`
+  (scripting/ade.cpp), so `rawget` on it answers present/absent. Probed on a 26.1 build:
+  `ui.MultiSync`, `ui.MultiSync.startCountdown`, `ba.postGameEvent`, `engine.addHook` present, a
+  made-up name absent. Virtual variables (`ba.MultiplayerMode`) are not in it.
+- (issue #63, from the engine's history) `ui.Briefing.commitToMission` arrived 2022-09-22
+  (5f183832e1) calling `commit_pressed()` and returning nothing ("WIP, do not use!"); by
+  release_23_0_0 it returned `commit_pressed(true)`'s number (0 = success);
+  `ui.MultiSync.startCountdown` 2024-04-02 (052b4b29e9, PR #6077); the multiplayer branch
+  (`multi_ts_commit_pressed()`) and the `COMMIT_*` results 2024-04-17 (002783ce7c, PR #6090).
+  The red alert screen's Continue calls `multi_ts_commit_pressed()` in multiplayer
+  (redalert.cpp); a commit there lands on the post-briefing sync (missionshipchoice.cpp). A
+  standalone never shows the red alert screen (it waits in GS_STATE_MULTI_STD_WAIT, multiui.cpp).
+  Launch is the host's, and `ba.getCurrentMPStatus()` says which this session is:
+  MULTIPLAYER_MASTER / HOST / CLIENT (base.cpp). A red-alert copy of M-01 hosted with every skip
+  reached gameplay once the red alert screen counted as the briefing for Launch.
 
 ## 29. The engine's first mouse move (2026-12-16, issue #62)
 

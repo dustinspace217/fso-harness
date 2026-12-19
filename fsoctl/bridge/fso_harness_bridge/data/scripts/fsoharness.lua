@@ -32,8 +32,10 @@ H.pending_hooks = {}           -- {hook=, tries=} hooks of the current state not
 H.HOOK_TRIES = 3               -- attempts (one per frame) before a failing state hook is dropped
 H.timers = {}                  -- {tick=fn() -> done, on_error=fn(err)} for multi-frame commands
 H.switches = {}                -- startup switches (switches.txt) written by the harness
--- Outcome of each startup stage switch: name -> "pending" | "done" | "failed: <why>", reported in
--- the heartbeat (QA finding SF-1). The metatable makes dkjson write {} rather than [] when empty.
+-- Outcome of each startup stage switch, reported in the heartbeat (QA finding SF-1): name ->
+-- "pending" | "done" | "failed: <why>" | "not shown" (gameplay began without the screen) |
+-- "unconfirmed: <why>" (a commit that returned no result; "done" at gameplay). The metatable
+-- makes dkjson write {} rather than [] when empty.
 H.switch_status = setmetatable({}, { __jsontype = "object" })
 H.allow_eval = false
 H.popup = nil                  -- text of the popup currently up, or nil
@@ -63,6 +65,28 @@ end
 function H.raise_script(msg, hint)
 	assert(false, "\2" .. tostring(msg) .. "\2" .. tostring(hint or ""))
 end
+
+-- True if the engine library `lib` has a function or sublibrary called `name`, asked without the
+-- library's own lookup: reading a name a library lacks is a fatal "Could not find index"
+-- (scripting/ade.cpp) that no pcall catches, so `lib.name and ...` ends the session on the very
+-- build such a guard is for (issue #63). ADE keeps a library's functions and sublibraries in the
+-- raw table getmetatable(lib).__ademembers, which rawget reads without that lookup (probed on a
+-- 26.1 build 2026-12-18: ui.MultiSync, ui.MultiSync.startCountdown, ba.postGameEvent,
+-- engine.addHook present; a made-up name absent; probe-results 28). Virtual variables
+-- (ba.MultiplayerMode) are not in that table: never ask this for one. A deprecated function is
+-- listed there too (ade.cpp puts a closure there that raises), so present is not the same as
+-- callable; none of the names the bridge asks is deprecated (QA FR P2). H.init asks it for a
+-- name every build has and says so loudly when the list cannot be read (QA WP-1).
+function H.lib_has(lib, name)
+	local mt = getmetatable(lib)
+	local members = type(mt) == "table" and rawget(mt, "__ademembers")
+	return type(members) == "table" and rawget(members, name) ~= nil
+end
+
+-- True when the engine is in a multiplayer game: its own answer (base.cpp, already in 3.8.0, read
+-- with no check for that reason), not the session's role (QA WP-2: a session with no role can
+-- be driven into multiplayer through the menus).
+function H.in_multiplayer() return ba.getCurrentMPStatus() ~= "SINGLEPLAYER" end
 
 -- Split an error value from pcall into (message, hint, kind). Errors from H.raise are "refused";
 -- H.raise_script and every plain Lua error (a bridge bug, or a runtime error in caller Lua) are
@@ -216,6 +240,10 @@ function H.init()
 	if sw then H.switches = json.decode(sw) or {} end
 	H.allow_eval = cf.fileExists("allow_eval", H.DIR)
 	init_switch_status()
+	if not H.lib_has(ba, "postGameEvent") then
+		H.note_error("the engine's library member lists cannot be read here, so every optional "
+			.. "name the bridge asks about reads as missing (H.lib_has; probe-results 28)")
+	end
 	H.install_hooks()
 	-- every script in the engine shares this Lua state, so a seeded launch seeds math.random too;
 	-- On Load Complete seeds it again for each mission (H.reseed_lua)
@@ -343,6 +371,8 @@ local function check_state_change()
 		if name == "GS_STATE_GAME_PLAY" then
 			for k, v in pairs(H.switch_status) do
 				if v == "pending" then H.switch_status[k] = "not shown" end
+				-- a commit that could not say whether it worked did (commit_and_report)
+				if string.sub(v, 1, 12) == "unconfirmed:" then H.switch_status[k] = "done" end
 			end
 		end
 	end
@@ -500,8 +530,15 @@ H.handlers.basic_state = function()
 end
 
 H.handlers.quit = function()
+	-- From the pause screen the quit closes no mission, so the run gets the look a stop would
+	-- give it first (issue #32 QA FR-7); errors in it are the look's, never the quit's.
+	local ok, look = pcall(H.handlers.closing_look)
+	if not ok then
+		H.note_error(look)
+		look = { looked = false, failed = H.decode_error(look) }
+	end
 	ba.postGameEvent(ba.GameEvents["GS_EVENT_QUIT_GAME"])
-	return {}
+	return { closing_look = look }
 end
 
 H.handlers.answer_popup = function(args)
@@ -571,11 +608,23 @@ end
 -- how QA finding SA-1 ran script-eval-num through a wait_for event name on a session without
 -- --allow-eval (confirmed on the engine). ( and ) are refused as well so a name can never open or
 -- close an expression, and control characters because a name never needs them.
+-- Names of 32 bytes or more are refused too: the engine cuts a quoted string token to 31 bytes
+-- (TOKEN_LENGTH 32, globals.h; get_sexp in sexp.cpp, with only a warning), so a longer event
+-- name would be compared cut short and read "pending" for good, or read another event whose
+-- name is that prefix (issue #32 QA FR-1). Ship and wing names are under 32 already
+-- (NAME_LENGTH). It also keeps every text the name reads build far below the engine's 8192-byte
+-- buffer, past which the engine ends (QA SA-1/SL-4); event names have no length limit in a
+-- mission, so such an event is listed as unwatched.
+H.NAME_MAX_BYTES = 32
 local function quoted(name)
 	name = tostring(name)
 	if name == "" or string.find(name, '[!"()%c]') then
 		H.raise("name cannot be used in a sexp: " .. string.format("%q", name),
 		        'names containing ! " ( ) or control characters are refused')
+	end
+	if #name >= H.NAME_MAX_BYTES then
+		H.raise("name cannot be used in a sexp: " .. #name .. " bytes long",
+		        "names of " .. H.NAME_MAX_BYTES .. " bytes or more are refused")
 	end
 	return "!" .. name .. "!"
 end
@@ -595,10 +644,12 @@ function H.audit(kind, text)
 	pcall(ba.println, "FSOH-AUDIT " .. kind .. " " .. line)
 end
 
--- The one place the bridge evaluates sexp text. Every expression it builds from caller input
--- (check, event_status, the sexp command) comes through here, so the eval opt-in is checked on the
--- final text, after any name has been spliced in, not on the pieces. mode: "eval" (boolean),
--- "number" or "run" (inside a when).
+-- Where the bridge evaluates sexp text a caller wrote (the sexp command and the goal/expression
+-- checks): the eval opt-in is checked on the final text, not on the pieces. The bridge's own
+-- name reads (H.event_status; destroyed and departed in check_in_mission) go straight to
+-- mn.evaluateSEXP: a fixed operator and a name quoted() let through (no ! " ( ), under 32
+-- bytes) run no Lua, so they need neither the gate nor this length check (issue #32 item 6,
+-- QA SA-2/CR-5). mode: "eval" (boolean), "number" or "run" (inside a when).
 function H.eval_sexp(expr, mode)
 	if type(expr) ~= "string" then H.raise("a sexp must be text", 'e.g. "( true )"') end
 	if #expr >= H.SEXP_MAX then
@@ -643,10 +694,15 @@ function H.require_ship(name)
 	return name
 end
 
+-- An event's status, asked with the bridge's own fixed operators. Not through H.eval_sexp: these
+-- texts run no Lua whatever the name says (the operator is fixed, and quoted() refuses the
+-- characters that could close the name's string), so the eval gate and its audit line have
+-- nothing to guard. Through the gate, an event whose name holds the letters "eval" was never
+-- looked at without allow_eval, and with it wrote two audit lines a look (issue #32 item 6).
 function H.event_status(name)
 	local q = quoted(H.require_event(name))
-	if H.eval_sexp("( is-event-true-delay " .. q .. " 0 )") then return "true" end
-	if H.eval_sexp("( is-event-false-delay " .. q .. " 0 )") then return "false" end
+	if mn.evaluateSEXP("( is-event-true-delay " .. q .. " 0 )") then return "true" end
+	if mn.evaluateSEXP("( is-event-false-delay " .. q .. " 0 )") then return "false" end
 	return "pending"
 end
 
@@ -1048,10 +1104,11 @@ local function check_in_mission(kind, v)
 		return st == (kind == "event_true" and "true" or "false"), st
 	end
 	if kind == "destroyed" then
-		return H.eval_sexp("( is-destroyed-delay 0 " .. quoted(H.require_ship(v)) .. " )"), v
+		-- fixed operator and a quoted name, as H.event_status: no gate (issue #32 QA CR-5)
+		return mn.evaluateSEXP("( is-destroyed-delay 0 " .. quoted(H.require_ship(v)) .. " )"), v
 	end
 	if kind == "departed" then
-		return H.eval_sexp("( has-departed-delay 0 " .. quoted(H.require_ship(v)) .. " )"), v
+		return mn.evaluateSEXP("( has-departed-delay 0 " .. quoted(H.require_ship(v)) .. " )"), v
 	end
 	if kind == "goal" then
 		local name, want = string.match(tostring(v), "^(.-)=(%a+)$")
@@ -1220,6 +1277,18 @@ function H.track_run(on_frame)
 		-- uses up the mark, so the other cannot count the same run again (QA FR2-1)
 		R.ended, R.mission = false, m
 		H.contact_cur, H.contact_prev, H.contact_frame = {}, {}, nil
+		-- The old run's open damage window and its end reason belong to it, not to this run:
+		-- flushed before this run's marker, and the reason reset here, where the run begins, not
+		-- at its first pass (a death on the first simulated frame sets it before any pass, and a
+		-- standalone has no passes) (issue #32 QA SL-5/SL-10/CR-4).
+		if H.flush_damage then H.flush_damage() end
+		H.termination = nil
+		-- The run's "mission" record is written here, where the run is noticed: a hook on its
+		-- first simulated frame (a death, damage) runs before the once-a-second pass, and its
+		-- record landed before the run's own marker, filed under the old run by a reader that
+		-- splits the log at "mission" records (issue #32 item 9).
+		H.log_event("mission", { mission = m, epoch = H.run_epoch,
+		                         seed = H.switches.seed or json.null })
 	end
 	R.t = t
 	if on_frame then R.ended = false end
@@ -1566,10 +1635,15 @@ end, "multi_join")
 -- live Assert (QA SL-3, XFA-2). The latch is cleared after it fires and whenever a mission's
 -- flow restarts (host/client setup, debrief), so a second mission's pre-briefing sync does not
 -- launch (QA SL-2, CR-4, TA-9).
+-- A red-alert mission shows the red alert screen in place of the briefing and then returns to the
+-- same sync screen (issue #63, test_multi_engine's red-alert host sat there for 300 s), so either
+-- screen marks the briefing as seen.
 H.multi_briefed = false
-H.on_state("GS_STATE_BRIEFING", function()
-	if H.switches.multi_launch == true then H.multi_briefed = true end
-end)
+for _, briefed_state in ipairs({ "GS_STATE_BRIEFING", "GS_STATE_RED_ALERT" }) do
+	H.on_state(briefed_state, function()
+		if H.switches.multi_launch == true then H.multi_briefed = true end
+	end)
+end
 for _, reset_state in ipairs({ "GS_STATE_MULTI_HOST_SETUP", "GS_STATE_MULTI_CLIENT_SETUP",
                                "GS_STATE_DEBRIEF" }) do
 	H.on_state(reset_state, function() H.multi_briefed = false end)
@@ -1578,8 +1652,20 @@ end
 H.on_state("GS_STATE_MULTI_MISSION_SYNC", function()
 	if H.switches.multi_launch ~= true or not H.multi_briefed then return end
 	H.multi_briefed = false
-	if not (ui.MultiSync and ui.MultiSync.startCountdown) then
-		H.event("multi launch: ui.MultiSync.startCountdown missing in this build")
+	-- Asked through H.lib_has (issue #63): an `and` guard reading ui.MultiSync would itself end the
+	-- session on a build without it (FSO PR #6077, 2024-04). Without it the bridge says so and
+	-- leaves Launch to the player.
+	if not (H.lib_has(ui, "MultiSync") and H.lib_has(ui.MultiSync, "startCountdown")) then
+		H.note_error("multi launch: this engine has no ui.MultiSync.startCountdown (FSO 2024-04); "
+			.. "press Launch on the sync screen yourself")
+		return
+	end
+	-- Only the game's host may press Launch (multiui.cpp asserts it): a mission-carrying session
+	-- that joined after another player became host must leave it to that player (QA XFA-4).
+	-- getCurrentMPStatus needs no check: it predates this build's startCountdown (3.8.0 vs 2024).
+	local status = ba.getCurrentMPStatus()
+	if status ~= "MULTIPLAYER_MASTER" and status ~= "MULTIPLAYER_HOST" then
+		H.event("multi launch: not the game's host (" .. tostring(status) .. "); Launch left to it")
 		return
 	end
 	ui.MultiSync.startCountdown()
@@ -1602,16 +1688,24 @@ end, "multi_join")
 -- The event is the one the screen's own Accept button posts (fiction_viewer_exit in
 -- missionui/fictionviewer.cpp): command briefing, else red alert, else briefing; the skips for
 -- those screens then take over. ui.FictionViewer has no accept function, hence the copy.
--- mn.hasCommandBriefing (FSO PR #4584, 2022-08) and mn.isRedAlertMission (2020-08) are read with
--- no guard: a name a library lacks is a fatal "Could not find index" (scripting/ade.cpp), so an
--- `and` guard would end the session itself (QA CR-1). The briefing skips support engines from
--- 2022-09 on (README Limits): skip_briefing has always needed ui.Briefing.commitToMission (FSO PR
--- #4656), and skip_command_briefing needs isRedAlertMission at a command briefing and
--- hasCommandBriefing at a fiction viewer. A binary scan for the two names was tried and dropped
--- as cost beyond that floor (QA WP-1/WP-3); on an older engine these skips end the session at
--- the screen that reads the missing name.
+-- The names the two skips read are asked first through H.lib_has (issue #63): a build without one
+-- has the switch report it and the screen left up, where reading it was fatal. The fiction viewer
+-- needs both, the command briefing only isRedAlertMission (QA FR-2).
+local MN_SINCE = { hasCommandBriefing = "FSO PR #4584, 2022-08", isRedAlertMission = "2020-08" }
+local function mn_names_or_fail(names)
+	for _, name in ipairs(names) do
+		if not H.lib_has(mn, name) then
+			H.set_switch("skip_command_briefing", "failed: this engine has no mn." .. name ..
+				" (" .. MN_SINCE[name] .. "); the screen is left up")
+			return false
+		end
+	end
+	return true
+end
+
 H.on_state("GS_STATE_FICTION_VIEWER", function()
 	if not H.switches.skip_command_briefing then return end
+	if not mn_names_or_fail({ "hasCommandBriefing", "isRedAlertMission" }) then return end
 	local next_event = "GS_EVENT_START_BRIEFING"
 	if mn.hasCommandBriefing() then next_event = "GS_EVENT_CMD_BRIEF"
 	elseif mn.isRedAlertMission() then next_event = "GS_EVENT_RED_ALERT" end
@@ -1631,6 +1725,7 @@ end, "skip_command_briefing")
 -- (QA CR-2; until 2026-12-16 it always posted the briefing, which the spec never said).
 H.on_state("GS_STATE_CMD_BRIEF", function()
 	if not H.switches.skip_command_briefing then return end
+	if not mn_names_or_fail({ "isRedAlertMission" }) then return end
 	local next_event = mn.isRedAlertMission() and "GS_EVENT_RED_ALERT" or "GS_EVENT_START_BRIEFING"
 	local ok = ba.postGameEvent(ba.GameEvents[next_event])
 	H.event("skip command briefing: " .. next_event .. " -> " .. tostring(ok))
@@ -1642,6 +1737,44 @@ end, "skip_command_briefing")
 -- worked; committing on the very first frame would act before the briefing screen has finished
 -- setting up the loadout.
 H.BRIEFING_COMMIT_FRAME = 5
+
+-- Commit the loadout as the screen's own Commit/Continue does (ui.Briefing.commitToMission) and
+-- record the result as skip_briefing's outcome; `what` names the screen in the bridge's event.
+-- Used by the briefing and the multiplayer red alert skips (QA SL-6: one copy of the result
+-- rules). A build without the function is reported, not fatal (issue #63, H.lib_has).
+-- What commitToMission returns changed three times (fetched from the engine's history, QA FR-1):
+-- from 5f183832e1 (2022-09-22) nothing; from a commit before 23.0 a number, 0 for success; from
+-- 002783ce7c (2024-04-17, PR #6090) a COMMIT_* value, with COMMIT_SUCCESS a global from then on.
+-- Each is read for what it is; nothing (nil) cannot say whether the commit went through, and is
+-- reported as such rather than as success (it used to pass only because COMMIT_SUCCESS was nil too).
+-- In multiplayer, only 002783ce7c onwards commits the multiplayer way (multi_ts_commit_pressed),
+-- and COMMIT_SUCCESS came with it, so its absence there means an engine the skip cannot serve.
+local function commit_and_report(what)
+	if not (H.lib_has(ui, "Briefing") and H.lib_has(ui.Briefing, "commitToMission")) then
+		H.set_switch("skip_briefing", "failed: this engine has no ui.Briefing.commitToMission "
+			.. "(FSO 2022-09); the screen is left up")
+		return
+	end
+	local success = rawget(_G, "COMMIT_SUCCESS")
+	if H.in_multiplayer() and success == nil then
+		H.set_switch("skip_briefing", "failed: this engine predates the multiplayer commit (FSO "
+			.. "2024-04-17); the screen is left up")
+		return
+	end
+	local r = ui.Briefing.commitToMission()
+	H.event(what .. ": commitToMission -> " .. tostring(r))
+	if r == nil then
+		-- not "done": a failed commit on these builds opens the engine's validation popup and
+		-- returns nothing too. Gameplay turns it into "done" (check_state_change).
+		H.set_switch("skip_briefing", "unconfirmed: this engine's commitToMission returns no "
+			.. "result; done once GS_STATE_GAME_PLAY is reached")
+	elseif (success ~= nil and r == success) or r == 0 then
+		H.set_switch("skip_briefing", "done")
+	else
+		H.set_switch("skip_briefing", "failed: commitToMission -> " .. tostring(r))
+	end
+end
+
 H.on_state("GS_STATE_BRIEFING", function()
 	if not H.switches.skip_briefing then return end
 	local seen = 0
@@ -1653,10 +1786,7 @@ H.on_state("GS_STATE_BRIEFING", function()
 			if H.in_dialog then return false end
 			seen = seen + 1
 			if seen < H.BRIEFING_COMMIT_FRAME then return false end
-			local r = ui.Briefing.commitToMission()
-			H.event("skip briefing: commitToMission -> " .. tostring(r))
-			if r == COMMIT_SUCCESS then H.set_switch("skip_briefing", "done")
-			else H.set_switch("skip_briefing", "failed: commitToMission -> " .. tostring(r)) end
+			commit_and_report("skip briefing")
 			return true
 		end,
 		on_error = function(err)
@@ -1665,11 +1795,23 @@ H.on_state("GS_STATE_BRIEFING", function()
 	}
 end, "skip_briefing")
 
--- Red-alert missions show the red alert screen instead of the briefings; its Continue button posts
--- GS_EVENT_ENTER_GAME (redalert.cpp red_alert_button_pressed) in single player (multiplayer:
--- issue #63). Exercised by tests/test_fiction_engine.py's red-alert cells (WP-7).
+-- Red-alert missions show the red alert screen instead of the briefings. Its Continue button
+-- (redalert.cpp red_alert_button_pressed) posts GS_EVENT_ENTER_GAME in single player and calls
+-- multi_ts_commit_pressed() in multiplayer; ui.Briefing.commitToMission() makes that same call in
+-- multiplayer (scripting/api/libs/ui.cpp), so a multiplayer session commits through it and reads
+-- its COMMIT_* value, as the briefing skip does (issue #63: until then every machine posted
+-- ENTER_GAME). A standalone never reaches this screen (it waits in GS_STATE_MULTI_STD_WAIT,
+-- multiui.cpp). Unlike the briefing it commits on its first frame: the screen's loadout is set up
+-- as the state is entered (common_select_init, red_alert_init in game_enter_state), not over its
+-- first frames. H.in_multiplayer is the engine's own GM_MULTIPLAYER answer (QA CR-8, WP-2).
+-- Exercised by tests/test_fiction_engine.py's
+-- red-alert cells (single player) and tests/test_multi_engine.py's red-alert cells (multiplayer).
 H.on_state("GS_STATE_RED_ALERT", function()
 	if not H.switches.skip_briefing then return end
+	if H.in_multiplayer() then
+		commit_and_report("skip red alert screen")
+		return
+	end
 	local ok = ba.postGameEvent(ba.GameEvents["GS_EVENT_ENTER_GAME"])
 	H.event("skip red alert screen -> " .. tostring(ok))
 	H.set_switch("skip_briefing", ok and "done" or "failed: postGameEvent returned false")
@@ -2239,9 +2381,9 @@ function H.install_hooks()
 			-- with no list, the bridge does not know what the build has: it says so
 			H.hooks_status[name] = listed and "not in this build"
 				or "not listed by the harness (a build it could not scan, e.g. an AppImage)"
-		-- the engine's `engine` library is userdata, not a table (probed on a 26.3 build), so only
-		-- the function is checked
-		elseif engine == nil or type(engine.addHook) ~= "function" then
+		-- the engine's `engine` library is userdata, not a table (probed on a 26.3 build); its
+		-- addHook is asked for through H.lib_has, as reading a missing name is fatal (issue #63)
+		elseif engine == nil or not H.lib_has(engine, "addHook") then
 			H.hooks_status[name] = "failed: engine.addHook missing"
 		else
 			local guarded = function()
@@ -2272,8 +2414,7 @@ H.poll_mark = { epoch = nil, goals = {}, events = {}, event_at = 0, baselined = 
                 final = false }
 
 -- The name and status of event i, read under one pcall. It raises for a name that cannot go
--- into a sexp: empty, holding " ! ( ) or a control character, or holding "eval" in a session
--- without allow_eval (H.runs_script reads the whole text). That event is passed over.
+-- into a sexp: empty, or holding " ! ( ) or a control character. That event is passed over.
 -- looking_at keeps the name for the report when the status read is what raised.
 local looking_at
 local function event_look(i)
@@ -2282,16 +2423,14 @@ local function event_look(i)
 	return looking_at, H.event_status(looking_at)
 end
 
--- `final`: the run's last look (H.final_look), which compares every event like the first and
--- marks its records final_look.
-local function poll_changes(final)
+-- `look`: nil for a pass, or the name of a whole look ("final_look": the run's last look,
+-- H.final_look; "closing_look": the look before a stop, handlers.closing_look), which compares
+-- every event like the first and marks its records with that name.
+local function poll_changes(look)
 	local P = H.poll_mark
 	if P.epoch ~= H.run_epoch then
 		P.epoch, P.goals, P.events, P.event_at, P.baselined = H.run_epoch, {}, {}, 0, false
 		P.final = false
-		H.log_event("mission", { mission = H.run_name(), epoch = H.run_epoch,
-		                         seed = H.switches.seed or json.null })
-		H.termination = nil
 	end
 	-- by index: two goals may share a name, and keyed by name they would flap every second.
 	-- A first look compares against "incomplete", the status every goal has when a mission is
@@ -2307,8 +2446,9 @@ local function poll_changes(final)
 		local seen = P.goals[i]
 		local was = seen or "incomplete"
 		if was ~= st and (seen ~= nil or st == "complete" or st == "failed") then
-			H.log_event("goal", { name = g.Name, status = st, was = was,
-			                      first_look = seen == nil or nil, final_look = final or nil })
+			local rec = { name = g.Name, status = st, was = was, first_look = seen == nil or nil }
+			if look then rec[look] = true end
+			H.log_event("goal", rec)
 		end
 		P.goals[i] = st
 	end
@@ -2340,7 +2480,7 @@ local function poll_changes(final)
 	-- and 0.8 s for 5,000 (1.6 s in a debug build).
 	local total = #mn.Events
 	local first = not P.baselined
-	local span = (first or final) and total or math.min(total, H.EVENT_POLL_MAX)
+	local span = (first or look) and total or math.min(total, H.EVENT_POLL_MAX)
 	local i, unread, who, why = P.event_at, 0, nil, nil
 	for _ = 1, span do
 		i = i % total + 1
@@ -2351,9 +2491,9 @@ local function poll_changes(final)
 			local was = seen or "pending"
 			if was ~= st then
 				-- first_look: true only on a record made by an event's first look in a run
-				H.log_event("event", { name = name, status = st, was = was,
-				                       first_look = seen == nil or nil,
-				                       final_look = final or nil })
+				local rec = { name = name, status = st, was = was, first_look = seen == nil or nil }
+				if look then rec[look] = true end
+				H.log_event("event", rec)
 			end
 			P.events[key] = st
 		elseif first then
@@ -2403,7 +2543,7 @@ function H.final_look()
 	if P.final or P.epoch ~= H.run_epoch then return end
 	if not H.run_mark.ended or mn.isInMission() then return end
 	P.final = true
-	local ok, err = pcall(poll_changes, true)
+	local ok, err = pcall(poll_changes, "final_look")
 	if not ok then H.note_error(err) end
 	H.flush_evfile()     -- now: another screen loads next, and a crash there must not lose these
 end
@@ -2552,6 +2692,41 @@ function H.observe_frame()
 	end
 	local ok, err = pcall(trace_frame)
 	if not ok then H.note_error(err) end
+end
+
+-- A look before `fsoctl stop` ends the engine (issue #32 item 11). stop's SIGTERM becomes SDL's
+-- quit event, and from gameplay that closes the mission, so H.final_look runs there (On State
+-- End) and is the better look: it comes after the last simulated frame. From the pause screen
+-- (or a screen over the paused mission) the quit closes nothing, and the changes since the last
+-- once-a-second pass were never compared: an advance pauses, then stop, and its last second was
+-- lost. So the look runs except where the engine's own will (gameplay, both hooks installed;
+-- the death screens get both, harmlessly, since the final look compares against this one; read
+-- from the source, not run). The state is read on the look's frame and the quit acts a moment
+-- later: a pause posted in between (an advance's own pause racing the stop) leaves that stop
+-- without either look. The look compares every goal and event, marks its records closing_look (the mission did not end, so
+-- not final_look) and writes the event log to disk. It does not end the run's looks (P.final):
+-- a stop that does not follow (its command timed out, the stop was interrupted) leaves the run
+-- watched as before, and a later final look compares against what this one saw, so nothing is
+-- logged twice (QA CR-1/CR-6).
+H.handlers.closing_look = function()
+	local P = H.poll_mark
+	if not mn.isInMission() or P.final or P.epoch ~= H.run_epoch then
+		return { looked = false, why = "no mission the bridge is watching" }
+	end
+	if H.state_name() == "GS_STATE_GAME_PLAY" and not H.in_dialog
+		and H.hooks_status["On State End"] == "installed"
+		and H.hooks_status["On Mission About To End"] == "installed" then
+		return { looked = false, why = "the engine's own final look runs on this stop" }
+	end
+	H.log_event("closing_look", { mission_time = mn.getMissionTime(), state = H.state_name() })
+	H.flush_damage()
+	local ok, err = pcall(poll_changes, "closing_look")
+	if not ok then H.note_error(err) end
+	H.flush_evfile()
+	-- saved: whether the log reached the disk (a busy file on Windows can refuse it, QA XFA-8;
+	-- a full on-disk copy holds none of these records either, QA FR-5)
+	return { looked = ok, saved = not H.evfile.dirty and not H.evfile.full,
+	         full = H.evfile.full or nil, failed = (not ok) and H.decode_error(err) or nil }
 end
 
 H.handlers.trace_status = function()

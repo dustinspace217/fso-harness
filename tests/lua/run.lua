@@ -67,6 +67,9 @@ local function heartbeat(W) return json.decode(cache(W)["ready.json"]) end
 -- Load a fresh bridge into a fresh world; switches (a table) go into switches.txt first.
 local function boot(W, switches)
 	if switches then cache(W)["switches.txt"] = json.encode(switches) end
+	if W.mp_status == nil and switches and switches.multi_role then
+		W.mp_status = "MULTIPLAYER_MASTER"        -- a session with a role is in a multiplayer game
+	end
 	local H = dofile(BRIDGE)
 	H.init()
 	return H
@@ -115,18 +118,26 @@ test("check_accepts_events_ships_wings_and_departed_ships", function(W)
 	eq(call(W, H, 4, "check", { kind = "destroyed", value = "alpha 1" }).ok, true, "case")
 end)
 
-test("final_sexp_text_is_held_to_the_eval_opt_in", function(W)
-	-- An event whose own name contains "eval": the built text runs no Lua, but the bridge checks
-	-- the final text, so it is refused without the opt-in and audited with it.
+test("an_event_named_with_eval_is_read_without_the_gate_or_an_audit_line", function(W)
+	-- issue #32 item 6: the bridge's own event read has a fixed operator and a name quoted() let
+	-- through, so it runs no Lua whatever the name says; it is neither refused without the opt-in
+	-- nor audited with it.
 	W.events[#W.events + 1] = stubs.handle({ Name = "Re-evaluate" })
 	local H = boot(W)
-	local r = call(W, H, 1, "check", { kind = "event_true", value = "Re-evaluate" })
-	eq(r.ok, false, "without opt-in")
-	eq(#W.sexps, 0, "sexps evaluated")
+	eq(call(W, H, 1, "check", { kind = "event_true", value = "Re-evaluate" }).ok, true,
+	   "without opt-in")
 	cache(W)["allow_eval"] = ""
 	H = boot(W)
 	eq(call(W, H, 2, "check", { kind = "event_true", value = "Re-evaluate" }).ok, true, "opted in")
-	has(W.printed[1], "FSOH-AUDIT sexp-script ( is-event-true-delay !Re-evaluate! 0 )")
+	eq(#W.printed, 0, "no audit line")
+end)
+
+test("a_caller_sexp_with_eval_is_still_held_to_the_opt_in", function(W)
+	-- The gate stays on caller text (the sexp command).
+	local H = boot(W)
+	local r = call(W, H, 1, "sexp", { expr = '( script-eval "x" )' })
+	eq(r.ok, false, "refused")
+	eq(#W.sexps, 0, "not evaluated")
 end)
 
 test("sexp_refuses_text_the_engine_buffer_cannot_hold", function(W)
@@ -1593,12 +1604,20 @@ test("a_failing_addhook_is_reported_not_raised", function(W)
 	-- on a real engine (the stub records it as fatal), so it has no case here
 	engine = newproxy(true)
 	getmetatable(engine).__index = { addHook = function(name) return name ~= "On Ship Depart" end }
+	getmetatable(engine).__ademembers = getmetatable(engine).__index   -- as ADE lists it
 	local H = boot(W, { hooks = { "On Ship Depart", "On Ship Damage" } })
 	has(H.hooks_status["On Ship Depart"], "returned false", "false")
 	eq(H.hooks_status["On Ship Damage"], "installed", "the others still go in")
 	engine = nil
 	H = boot(W, { hooks = { "On Ship Arrive" } })
 	eq(H.hooks_status["On Ship Arrive"], "failed: engine.addHook missing", "no engine library")
+	-- issue #63: an engine library without addHook is asked through its member list, not read
+	engine = newproxy(true)
+	getmetatable(engine).__ademembers = {}
+	getmetatable(engine).__index = function(_, k) W.fatal = "read missing name engine." .. k end
+	H = boot(W, { hooks = { "On Ship Arrive" } })
+	eq(H.hooks_status["On Ship Arrive"], "failed: engine.addHook missing", "no addHook")
+	engine = nil
 end)
 
 test("damage_is_summed_per_second_and_kept_in_the_ledger", function(W)
@@ -1734,9 +1753,9 @@ test("arrivals_departures_subsystems_and_messages_are_logged", function(W)
 	local e = H.read_events(0, 100).events
 	local kinds = {}
 	for _, r in ipairs(e) do kinds[#kinds + 1] = r.k end
-	eq(table.concat(kinds, ","), "arrive,depart,subsystem,message,hud", "kinds in order")
-	eq(e[2].method, "SHIP_DEPARTED_WARP", "depart method"); eq(e[3].subsystem, "engine", "subsystem")
-	eq(#e[4].text, 303, "long message clipped"); eq(e[4].sender, "Command", "sender")
+	eq(table.concat(kinds, ","), "mission,arrive,depart,subsystem,message,hud", "the run's marker first, then kinds in order")
+	eq(e[3].method, "SHIP_DEPARTED_WARP", "depart method"); eq(e[4].subsystem, "engine", "subsystem")
+	eq(#e[5].text, 303, "long message clipped"); eq(e[5].sender, "Command", "sender")
 	fire(W, "On Mission About To End", {})                -- a hook with no variables
 	eq(H.termination, "mission_end", "the mission ended without the player dying")
 	eq(H.read_events(0, 100, { "mission_end" }).events[1].k, "mission_end", "logged")
@@ -2048,9 +2067,9 @@ test("events_whose_names_differ_only_in_case_log_one_change", function(W)
 end)
 
 test("an_event_that_cannot_be_read_is_reported_once_a_run", function(W)
-	-- "Retrieval" holds the letters e-v-a-l: without allow_eval its sexp is refused every look;
-	-- a parenthesis cannot go into a sexp at all
-	W.events = { stubs.handle({ Name = "Retrieval" }), stubs.handle({ Name = "Fine" }),
+	-- A parenthesis or a quote cannot go into a sexp at all ("Retrieval", which holds the letters
+	-- e-v-a-l, used to be refused too: issue #32 item 6)
+	W.events = { stubs.handle({ Name = "Bad (One)" }), stubs.handle({ Name = "Fine" }),
 	             stubs.handle({ Name = "Lights Off (Small)" }) }
 	local on = false
 	W.sexp_fn = function(text)
@@ -2060,8 +2079,8 @@ test("an_event_that_cannot_be_read_is_reported_once_a_run", function(W)
 	W.mission_time = 11; frames(H, 1)
 	local n = H.read_events(0, 100, { "events_unwatched" }).events
 	eq(#n, 1, "the first pass says so, in the event log")
-	eq(n[1].count, 2, "how many"); eq(n[1].name, "Retrieval", "the first of them")
-	truthy(string.find(n[1].reason, "runs Lua", 1, true), "and why: " .. tostring(n[1].reason))
+	eq(n[1].count, 2, "how many"); eq(n[1].name, "Bad (One)", "the first of them")
+	truthy(n[1].reason, "and why")
 	eq(H.errors, 0, "an oddly named event is not a bridge error")
 	on = true
 	W.mission_time = 12; frames(H, 1)
@@ -2140,7 +2159,8 @@ test("a_final_look_is_taken_only_for_a_run_that_ended_and_was_watched", function
 	-- no pass yet in this run: nothing to compare against
 	end_the_mission(W)
 	eq(changes(H), "END", "a run the bridge never compared gets no final look")
-	eq(#H.read_events(0, 100, { "mission" }).events, 0, "which would have been its first")
+	-- the run's marker is written where the run is noticed (issue #32 item 9), not by a pass
+	eq(#H.read_events(0, 100, { "mission" }).events, 1, "its marker, from the end hook")
 	W.in_mission, W.mission_time = true, 11
 	frames(H, 1)
 	on.E1 = true
@@ -2815,6 +2835,23 @@ test("a_hook_before_the_new_runs_first_frame_does_not_count_the_run_twice", func
 	eq(H.run_frames(), 0, "first frame of a hook-noticed run")
 end)
 
+test("a_restarted_run_s_first_hook_record_comes_after_its_mission_record", function(W)
+	-- issue #32 item 9: the marker is written where the run is noticed, so a reader that splits
+	-- the log at "mission" records files the first-frame record under the new run.
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 20
+	frames(H, 2)
+	W.mission_time = 0.05                         -- restart; the first simulated frame...
+	fire(W, "On Message Received", { Name = "Hi", Message = "go", SenderString = "Command",
+	                                 Builtin = false })   -- ...fires a hook before On Frame
+	frames(H, 1)
+	local kinds = {}
+	for _, r in ipairs(H.read_events(0, 100, { "mission", "message" }).events) do
+		kinds[#kinds + 1] = r.k .. (r.epoch and ("@" .. r.epoch) or "")
+	end
+	eq(table.concat(kinds, ","), "mission@0,mission@1,message", "new run's marker before its record")
+end)
+
 test("the_heartbeat_of_a_restart_frame_names_the_new_run", function(W)
 	-- issue #31 QA XFA-2: written before the frame's count and run check, the heartbeat paired
 	-- the new mission clock with the old run's epoch and frame count.
@@ -2838,6 +2875,206 @@ test("a_run_with_no_counted_frame_reads_zero_frames_not_minus_one", function(W)
 	eq(H.run_frames(), 0, "no frame of the run counted yet")
 	frames(H, 1, true)
 	eq(H.run_frames(), 0, "a popup frame counts none")
+end)
+
+test("closing_look_runs_in_gameplay_when_the_engine_s_own_look_cannot", function(W)
+	-- QA FR-4(c): each part of the gate. A popup over gameplay, or a build without the hooks,
+	-- gets no final look from the engine, so the stop looks itself.
+	for _, case in ipairs({ { dialog = true, hooks = ALL_HOOKS }, { dialog = false, hooks = {} } }) do
+		local on = {}
+		long_mission(W, 3, on)
+		local H = boot(W, { poll_events = true, hooks = case.hooks })
+		W.state, W.mission_time = "GS_STATE_GAME_PLAY", 11
+		frames(H, 1)
+		on.E1 = true
+		H.in_dialog = case.dialog
+		eq(H.handlers.closing_look().looked, true, "looked")
+	end
+end)
+
+test("an_event_name_the_engine_would_cut_short_is_unwatched", function(W)
+	-- QA FR-1: get_sexp cuts a quoted token to 31 bytes; 31 is read, 32 is not.
+	W.events = { stubs.handle({ Name = string.rep("a", 31) }),
+	             stubs.handle({ Name = string.rep("b", 32) }) }
+	local texts = {}
+	W.sexp_fn = function(text) texts[#texts + 1] = text return false end
+	local H = boot(W, { poll_events = true })
+	W.mission_time = 11
+	frames(H, 1)
+	for _, t in ipairs(texts) do truthy(not string.find(t, "bbb", 1, true), "the long name unsent") end
+	truthy(#texts > 0, "the 31-byte name is read")
+	local u = H.read_events(0, 100, { "events_unwatched" }).events
+	eq(#u, 1, "one unwatched"); eq(u[1].name, string.rep("b", 32), "the 32-byte one")
+end)
+
+test("a_ship_named_with_eval_is_checked_without_the_gate", function(W)
+	-- QA FR-4(d): destroyed/departed are fixed operators with a quoted name too (CR-5)
+	W.registry[#W.registry + 1] = stubs.handle({ Name = "Evaluator 1" })
+	local H = boot(W)
+	local r = call(W, H, 1, "check", { kind = "destroyed", value = "Evaluator 1" })
+	eq(r.ok, true, "checked without allow_eval")
+	eq(W.sexps[#W.sexps], "( is-destroyed-delay 0 !Evaluator 1! )", "the fixed operator")
+end)
+
+test("a_death_on_a_new_run_s_first_frame_keeps_its_reason", function(W)
+	-- QA FR-4(a)/SL-5: the reset is where the run is noticed, not at its first pass
+	local H = boot(W, { hooks = ALL_HOOKS, poll_events = true })
+	W.mission_time = 20
+	frames(H, 2)
+	H.termination = "mission_end"
+	W.mission_time = 0.05                             -- restart; a death before any frame of it
+	fire(W, "On Ship Death Started", { Ship = W.player, Killer = shot(flyer("Mara 1", 7)) })
+	frames(H, 1)                                      -- the new run's first pass
+	eq(H.termination, "player_died", "this run's reason, not the old one's or none")
+end)
+
+test("a_restart_files_the_old_run_s_damage_before_its_marker", function(W)
+	-- QA FR-4(b)/SL-10
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 20
+	frames(H, 2)
+	local mara = flyer("Mara 1", 7)
+	fire(W, "On Ship Damage", { Target = W.player, Attacker = mara, Source = shot(mara),
+	                            SourceKind = "NON_BEAM_WEAPON", HullDamage = 5, ShieldDamage = 2,
+	                            LethalHit = false })
+	W.mission_time = 0.05
+	frames(H, 1)
+	local kinds = {}
+	for _, r in ipairs(H.read_events(0, 100, { "mission", "damage" }).events) do
+		kinds[#kinds + 1] = r.k
+	end
+	eq(table.concat(kinds, ","), "mission,damage,mission", "old damage before the new marker")
+end)
+
+test("quit_from_the_pause_screen_looks_first", function(W)
+	-- QA FR-7: the quit closes no mission from there either
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11
+	frames(H, 1)
+	on.E1 = true
+	W.state = "GS_STATE_GAME_PAUSED"
+	call(W, H, 5, "quit", {})
+	eq(#H.read_events(0, 100, { "closing_look" }).events, 1, "looked")
+	eq(#W.posted, 1, "and quit")
+end)
+
+local function paused_with_a_change(W, extra)
+	local on = {}
+	long_mission(W, 3, on)
+	local sw = { poll_events = true, hooks = ALL_HOOKS }
+	for k, v in pairs(extra or {}) do sw[k] = v end
+	local H = boot(W, sw)
+	W.mission_time = 11
+	frames(H, 1)
+	on.E1 = true
+	W.state = "GS_STATE_GAME_PAUSED"
+	return H
+end
+
+test("closing_look_says_when_the_on_disk_log_is_full", function(W)
+	-- issue #32 QA FR2-3(a)/FR2-4
+	local H = paused_with_a_change(W)
+	H.evfile.full = true
+	local r = call(W, H, 5, "closing_look", {}).result
+	eq(r.full, true, "full"); eq(r.saved, false, "not saved")
+end)
+
+test("closing_look_that_raises_says_failed", function(W)
+	-- QA FR2-3(b): the field stop's reply reads
+	local H = paused_with_a_change(W)
+	H.goal_text = function() local t = nil; return t.boom end      -- a runtime error, not error()
+	local r = call(W, H, 5, "closing_look", {}).result
+	eq(r.looked, false, "not looked"); has(r.failed, "a nil value")
+end)
+
+test("quit_still_quits_when_its_look_raises", function(W)
+	-- QA FR2-3(c)
+	local H = paused_with_a_change(W)
+	H.handlers.closing_look = function() local t = nil; return t.boom end
+	local r = call(W, H, 5, "quit", {})
+	eq(#W.posted, 1, "quit posted"); has(r.result.closing_look.failed, "a nil value")
+end)
+
+test("a_ship_departed_check_named_with_eval_skips_the_gate", function(W)
+	-- QA FR2-3(d)
+	W.registry[#W.registry + 1] = stubs.handle({ Name = "Evaluator 2" })
+	local H = boot(W)
+	eq(call(W, H, 1, "check", { kind = "departed", value = "Evaluator 2" }).ok, true, "checked")
+	eq(W.sexps[#W.sexps], "( has-departed-delay 0 !Evaluator 2! )", "the fixed operator")
+end)
+
+test("closing_look_runs_in_gameplay_with_only_one_of_the_hooks", function(W)
+	-- QA FR2-3(e): both hooks are needed for the engine's own look
+	for _, only in ipairs({ "On State End", "On Mission About To End" }) do
+		local on = {}
+		long_mission(W, 3, on)
+		local H = boot(W, { poll_events = true, hooks = { only } })
+		W.state, W.mission_time = "GS_STATE_GAME_PLAY", 11
+		frames(H, 1)
+		eq(H.handlers.closing_look().looked, true, "looked with only " .. only)
+	end
+end)
+
+test("an_event_name_too_long_for_the_engine_is_unwatched_not_fatal", function(W)
+	-- issue #32 QA SA-1/SL-4: past 8192 bytes the engine's sexp buffer ends the engine.
+	W.events = { stubs.handle({ Name = string.rep("a", 8200) }) }
+	local texts = {}
+	W.sexp_fn = function(text) texts[#texts + 1] = text return false end
+	local H = boot(W, { poll_events = true })
+	W.mission_time = 11
+	frames(H, 1)
+	for _, t in ipairs(texts) do truthy(#t < 8000, "no long sexp text sent") end
+	eq(#H.read_events(0, 100, { "events_unwatched" }).events, 1, "listed as unwatched")
+end)
+
+test("a_new_run_starts_with_no_end_reason", function(W)
+	-- QA SL-5/CR-4: reset where the run is noticed, so a death on its first frame keeps its reason.
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mission_time = 20
+	frames(H, 2)
+	H.termination = "mission_end"
+	W.mission_time = 0.05                              -- restart
+	H.track_run(false)
+	eq(H.termination, nil, "reset with the run")
+end)
+
+test("closing_look_compares_the_last_second_before_a_stop", function(W)
+	-- issue #32 item 11: stop's SIGTERM runs no engine code, so fsoctl asks for this first.
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11
+	frames(H, 1)                                     -- the run's first pass: the baseline
+	on.E1 = true                                     -- a change after the last pass
+	W.state = "GS_STATE_GAME_PAUSED"                 -- a stop from the pause screen
+	local r = call(W, H, 5, "closing_look", {})
+	eq(r.result.looked, true, "looked"); eq(r.result.saved, true, "and wrote the log")
+	local e = H.read_events(0, 100, { "event" }).events
+	eq(#e, 1, "the change is logged"); eq(e[1].closing_look, true, "marked as the stop's look")
+	eq(e[1].final_look, nil, "not as the mission's end")
+	eq(#H.read_events(0, 100, { "closing_look" }).events, 1, "the look leaves its own record")
+	has(cache(W)["events-0000.txt"], '"k":"closing_look"', "on disk (QA SL-11, FR-4f)")
+	-- not latched (QA CR-1/SL-2): a stop that does not follow leaves the run's final look to run
+	eq(H.poll_mark.final, false, "the run's last look is still to come")
+	on.E2 = true
+	eq(call(W, H, 6, "closing_look", {}).result.looked, true, "a second look runs")
+	eq(#H.read_events(0, 100, { "event" }).events, 2, "and logs only the new change")
+end)
+
+test("closing_look_leaves_an_unpaused_stop_to_the_engine", function(W)
+	-- QA CR-1: from gameplay the stop's quit closes the mission, and On State End's look is
+	-- the better one (after the last simulated frame).
+	local on = {}
+	long_mission(W, 3, on)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	W.mission_time = 11
+	frames(H, 1)
+	on.E1 = true
+	local r = call(W, H, 5, "closing_look", {})
+	eq(r.result.looked, false, "not looked"); has(r.result.why, "engine's own final look")
+	eq(#H.read_events(0, 100, { "event" }).events, 0, "nothing logged ahead of it")
 end)
 
 test("a_lost_events_chunk_keeps_the_file_numbers_without_a_gap", function(W)
@@ -3708,6 +3945,257 @@ test("a_failing_record_counts_one_error", function(W)
 	frames(H, 3)
 	eq(H.errors, 1, "one error")
 end)
+-- ---- issue #63: multiplayer startup leftovers --------------------------------------------------
+
+test("multiplayer_red_alert_skip_commits_like_the_screens_continue", function(W)
+	-- red_alert_button_pressed calls multi_ts_commit_pressed() in multiplayer; commitToMission
+	-- makes that call there (ui.cpp). Posting ENTER_GAME would skip the multiplayer commit.
+	local H = boot(W, { skip_briefing = true, multi_role = "host" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 3)
+	eq(W.committed, true, "committed")
+	eq(#W.posted, 0, "no ENTER_GAME posted")
+	eq(H.switch_status.skip_briefing, "done", "status")
+end)
+
+test("multiplayer_red_alert_commit_refused_is_reported", function(W)
+	ui.Briefing.commitToMission = function() return COMMIT_FAIL end
+	local H = boot(W, { skip_briefing = true, multi_role = "client" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	has(H.switch_status.skip_briefing, "failed: commitToMission -> COMMIT_FAIL")
+end)
+
+test("single_player_red_alert_skip_still_posts_enter_game", function(W)
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	eq(W.committed, nil, "no commit in single player")
+	eq(W.posted[1], "GS_EVENT_ENTER_GAME", "the screen's single-player event")
+end)
+
+test("host_launch_without_multisync_is_reported_not_fatal", function(W)
+	-- QA CR-1/SL-2/XFA-1: an engine before FSO PR #6077 has no ui.MultiSync; the old `and` guard
+	-- read it and ended the session.
+	rawset(ui, "MultiSync", nil)
+	local H = boot(W, { multi_launch = true, multi_role = "host" })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 1)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"
+	frames(H, 2)
+	eq(W.countdowns, nil, "no countdown")
+	eq(H.errors, 1, "reported")
+	has(H.last_error, "no ui.MultiSync.startCountdown", "names the missing function")
+end)
+
+test("old_guard_shape_is_fatal_in_the_stand_in", function(W)
+	-- QA SL-3: the stand-in now catches the very guard #63 removed.
+	rawset(ui, "MultiSync", nil)
+	local _ = ui.MultiSync and ui.MultiSync.startCountdown
+	truthy(W.fatal and string.find(W.fatal, "ui.MultiSync", 1, true), "guard read recorded")
+	W.fatal = nil
+end)
+
+test("a_mission_carrying_client_that_is_not_the_host_leaves_launch_alone", function(W)
+	-- QA XFA-4: Launch is the host's (multiui.cpp asserts it).
+	W.mp_status = "MULTIPLAYER_CLIENT"
+	local H = boot(W, { multi_launch = true, multi_role = "client" })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 1)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"
+	frames(H, 2)
+	eq(W.countdowns, nil, "no countdown")
+	eq(H.errors, 0, "not an error")
+end)
+
+test("client_that_hosts_a_standalone_game_launches", function(W)
+	W.mp_status = "MULTIPLAYER_HOST"
+	local H = boot(W, { multi_launch = true, multi_role = "client" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"
+	frames(H, 1)
+	eq(W.countdowns, 1, "countdown")
+end)
+
+test("a_session_without_a_role_in_a_multiplayer_game_commits_as_multiplayer", function(W)
+	-- QA WP-2: the engine's own answer, not the session's role.
+	W.mp_status = "MULTIPLAYER_MASTER"
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 3)
+	eq(W.committed, true, "committed"); eq(#W.posted, 0, "no ENTER_GAME posted")
+end)
+
+test("a_client_that_is_not_the_host_commits_as_multiplayer_at_red_alert", function(W)
+	-- QA FR4-1: the value a plain client reads
+	W.mp_status = "MULTIPLAYER_CLIENT"
+	local H = boot(W, { skip_briefing = true, multi_role = "client" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 3)
+	eq(W.committed, true, "committed"); eq(#W.posted, 0, "no ENTER_GAME posted")
+end)
+
+test("a_role_less_multiplayer_briefing_on_an_old_engine_is_refused", function(W)
+	-- QA FR4-2: the old-engine refusal asks the engine, not the role
+	COMMIT_SUCCESS = nil
+	local n = 0
+	ui.Briefing.commitToMission = function() n = n + 1 return 0 end
+	W.mp_status = "MULTIPLAYER_MASTER"
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 6)
+	has(H.switch_status.skip_briefing, "predates the multiplayer commit")
+	eq(n, 0, "never committed")
+end)
+
+test("launch_with_multisync_but_no_start_countdown_is_reported_not_fatal", function(W)
+	-- QA WP-3(a)
+	rawset(ui.MultiSync, "startCountdown", nil)
+	W.mp_status = "MULTIPLAYER_HOST"
+	local H = boot(W, { multi_launch = true, multi_role = "host" })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 1)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"
+	frames(H, 1)
+	has(H.last_error, "no ui.MultiSync.startCountdown")
+	eq(W.countdowns or 0, 0, "no countdown")
+end)
+
+test("skip_briefing_without_the_briefing_library_is_reported_not_fatal", function(W)
+	-- QA WP-3(b)
+	rawset(ui, "Briefing", nil)
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 5)
+	has(H.switch_status.skip_briefing, "no ui.Briefing.commitToMission")
+end)
+
+test("an_unreadable_member_list_is_said_at_init", function(W)
+	-- QA WP-1: every optional-name check would otherwise read "missing" without saying why.
+	local mt = getmetatable(ba)
+	rawset(mt, "__ademembers", nil)
+	local H = boot(W)
+	has(H.last_error, "member lists cannot be read")
+end)
+
+test("a_readable_member_list_says_nothing_at_init", function(W)
+	local H = boot(W)
+	eq(H.errors, 0, "no error")
+end)
+
+test("multiplayer_red_alert_commits_once", function(W)
+	-- QA SL-4: frames after the commit must not commit again.
+	local n = 0
+	ui.Briefing.commitToMission = function() n = n + 1 return COMMIT_SUCCESS end
+	local H = boot(W, { skip_briefing = true, multi_role = "host" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 5)
+	eq(n, 1, "one commit")
+end)
+
+test("multiplayer_commit_refusals_other_than_fail_are_reported", function(W)
+	-- QA SL-5: the engine has several multiplayer refusals.
+	ui.Briefing.commitToMission = function() return "COMMIT_MULTI_NO_PRIMARY" end
+	local H = boot(W, { skip_briefing = true, multi_role = "host" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	has(H.switch_status.skip_briefing, "failed: commitToMission -> COMMIT_MULTI_NO_PRIMARY")
+end)
+
+test("old_numeric_commit_success_counts", function(W)
+	-- QA XFA-2: builds from before 23.0 to 2024-04-17 returned 0 for success, and had no
+	-- COMMIT_SUCCESS global (QA FR2-1: the test models that era).
+	COMMIT_SUCCESS = nil
+	ui.Briefing.commitToMission = function() return 0 end
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 6)
+	eq(H.switch_status.skip_briefing, "done", "done")
+end)
+
+test("briefing_skip_without_commit_is_reported_not_fatal", function(W)
+	rawset(ui.Briefing, "commitToMission", nil)
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 6)
+	has(H.switch_status.skip_briefing, "no ui.Briefing.commitToMission")
+end)
+
+test("fiction_skip_without_mn_names_is_reported_not_fatal", function(W)
+	rawset(mn, "hasCommandBriefing", nil)
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_FICTION_VIEWER"
+	frames(H, 2)
+	has(H.switch_status.skip_command_briefing, "no mn.hasCommandBriefing")
+	eq(#W.posted, 0, "screen left up")
+end)
+
+test("lib_has_answers_absent_for_a_virtual_variable", function(W)
+	-- QA FR-5: ADE keeps virtual variables out of the member list; the stand-in must too.
+	local H = boot(W)
+	eq(H.lib_has(ui.PilotSelect, "WarningCount"), false, "virtual variable")
+	eq(H.lib_has(ui.PilotSelect, "createPilot"), true, "function")
+	eq(H.lib_has(ui, "PilotSelect"), true, "sublibrary")
+end)
+
+test("commit_with_no_result_is_reported_unconfirmed_not_done", function(W)
+	-- QA FR-1: builds from 2022-09-22 to a commit before 23.0 return nothing and have no
+	-- COMMIT_SUCCESS; nil == nil used to read as success.
+	COMMIT_SUCCESS = nil
+	ui.Briefing.commitToMission = function() return nil end
+	local H = boot(W, { skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	frames(H, 6)
+	has(H.switch_status.skip_briefing, "unconfirmed:", "says it cannot tell")
+	W.state = "GS_STATE_GAME_PLAY"
+	frames(H, 1)
+	eq(H.switch_status.skip_briefing, "done", "gameplay confirms it")
+end)
+
+test("command_briefing_skip_without_is_red_alert_mission_is_reported_not_fatal", function(W)
+	-- QA FR2-2: the one name that skip reads.
+	rawset(mn, "isRedAlertMission", nil)
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_CMD_BRIEF"
+	frames(H, 1)
+	has(H.switch_status.skip_command_briefing, "no mn.isRedAlertMission (2020-08)")
+	eq(#W.posted, 0, "screen left up")
+end)
+
+test("multiplayer_skip_refuses_an_engine_before_the_multiplayer_commit", function(W)
+	-- QA FR-7: COMMIT_SUCCESS arrived with the multiplayer commit (002783ce7c).
+	COMMIT_SUCCESS = nil
+	local n = 0
+	ui.Briefing.commitToMission = function() n = n + 1 return 0 end
+	local H = boot(W, { skip_briefing = true, multi_role = "host" })
+	W.state = "GS_STATE_RED_ALERT"
+	frames(H, 1)
+	has(H.switch_status.skip_briefing, "predates the multiplayer commit", "reported")
+	eq(n, 0, "no single-player commit in a multiplayer game")
+end)
+
+test("command_briefing_skip_needs_only_is_red_alert_mission", function(W)
+	-- QA FR-2: an engine with isRedAlertMission (2020-08) but not hasCommandBriefing (2022-08)
+	-- still skips a command briefing.
+	rawset(mn, "hasCommandBriefing", nil)
+	local H = boot(W, { skip_command_briefing = true })
+	W.state = "GS_STATE_CMD_BRIEF"
+	frames(H, 1)
+	eq(W.posted[1], "GS_EVENT_START_BRIEFING", "skipped")
+	eq(H.switch_status.skip_command_briefing, "done", "done")
+end)
+
+test("stand_in_libraries_are_strict_like_the_engine", function(W)
+	-- The guard against a repeat of issue #63's mistake: a missing ba/ui name is fatal here too.
+	local _ = ui.NoSuchLibrary
+	truthy(W.fatal and string.find(W.fatal, "ui.NoSuchLibrary", 1, true), "ui read recorded")
+	W.fatal = nil
+	_ = ba.noSuchFunction
+	truthy(W.fatal and string.find(W.fatal, "ba.noSuchFunction", 1, true), "ba read recorded")
+	W.fatal = nil
+end)
+
 
 -- ---- runner -----------------------------------------------------------------------------------
 
