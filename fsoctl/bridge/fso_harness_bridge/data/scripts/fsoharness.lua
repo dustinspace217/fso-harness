@@ -1738,18 +1738,27 @@ H.LAUNCH_READY_SEC = 60               -- real seconds on the sync screen before 
 -- A build without the player list (FSO before 2024-04-07) answers true: Launch is pressed at
 -- once, as before this check existed.
 function H.players_ready()
-	if not (H.lib_has(ui, "MultiGeneral") and H.lib_has(ui.MultiGeneral, "NetPlayers")) then
-		return true, "no player list"
+	local states = H.player_states()
+	if not states then return true, "no player list" end
+	local want = ba.XSTR("Ready To Enter Mission", 815, false)
+	for _, state in ipairs(states) do
+		if state ~= want then return false, "a player is " .. tostring(state) end
 	end
-	local want, seen = ba.XSTR("Ready To Enter Mission", 815, false), 0
+	return #states > 0, "no player listed"
+end
+
+-- The state text of every player the game lists, this one included and a standalone left out
+-- (net_player_h::isValid), or nil on a build without the list (FSO before 2024-04-07).
+function H.player_states()
+	if not (H.lib_has(ui, "MultiGeneral") and H.lib_has(ui.MultiGeneral, "NetPlayers")) then
+		return nil
+	end
+	local states = {}
 	for i = 1, 32 do                  -- MAX_PLAYERS is 12 (pstypes.h); past it the handle is invalid
 		local p = ui.MultiGeneral.NetPlayers[i]
-		if p:isValid() then
-			seen = seen + 1
-			if p.State ~= want then return false, "a player is " .. tostring(p.State) end
-		end
+		if p:isValid() then states[#states + 1] = p.State or "" end
 	end
-	return seen > 0, "no player listed"
+	return states
 end
 
 for _, briefed_state in ipairs({ "GS_STATE_BRIEFING", "GS_STATE_RED_ALERT" }) do
@@ -1864,6 +1873,7 @@ H.HOST_SETUP_WAIT_SEC = 60            -- for the list, the pick and the server's
 H.HOST_SETUP_SETTLE_SEC = 2           -- both lists' lengths unchanged this long: none pending
 H.HOST_SETUP_REPICK_SEC = 1           -- a pick the netgame does not name is sent again this often
 H.HOST_COMMIT_WAIT_SEC = 20           -- for the commit to leave host setup
+H.HOST_PLAYERS_WAIT_SEC = 300         -- for the players the launch waits for (each is a launch)
 H.HOST_RECOMMIT_SEC = 2               -- a commit that left host setup up is made again this often
 H.NET_MISSIONS_MAX = 4000             -- a bound on the mission list read (retail lists 84)
 -- Each library before the names inside it: reading a member of a missing library is itself fatal.
@@ -1901,13 +1911,24 @@ end
 -- True when a player the game lists is still joining, in the engine's own words (its XSTR 806,
 -- as the sync screens show it). The commit is refused until none is (multi_create_accept_hit).
 local function a_player_is_joining()
-	if not H.lib_has(ui.MultiGeneral, "NetPlayers") then return false end
 	local joining = ba.XSTR("Joining", 806, false)
-	for i = 1, 32 do                  -- MAX_PLAYERS is 12 (pstypes.h); past it the handle is invalid
-		local p = ui.MultiGeneral.NetPlayers[i]
-		if p:isValid() and p.State == joining then return true end
+	for _, state in ipairs(H.player_states() or {}) do
+		if state == joining then return true end
 	end
 	return false
+end
+
+-- Whether as many players are in as the launch asked to wait for (switches.multi_players;
+-- issues #90, #108). Once the mission is committed the game takes no one else.
+local function enough_players(P)
+	local want = tonumber(H.switches.multi_players)
+	if not want then return true end
+	local here = #(H.player_states() or {})
+	if here ~= P.players then
+		P.players = here
+		H.event("multi mission: " .. here .. " of " .. want .. " players are in")
+	end
+	return here >= want
 end
 
 -- The popups answered since `since` (the bridge's own log of them), for a failure message.
@@ -2007,13 +2028,20 @@ local function host_setup_tick(P)
 			.. "); waiting for the server to confirm it")
 		return false
 	end
-	P.confirmed_at = P.confirmed_at or now
+	P.confirmed_at, P.start = P.confirmed_at or now, now    -- a pick lost later has its own wait
+	if not enough_players(P) then
+		if now - P.confirmed_at < H.HOST_PLAYERS_WAIT_SEC then return false end
+		return host_setup_fail("only " .. P.players .. " of " .. H.switches.multi_players
+			.. " players joined in " .. H.HOST_PLAYERS_WAIT_SEC .. " s; nothing was committed")
+	end
+	P.full_at = P.full_at or now
 	local settled, joining = now - P.count_at >= H.HOST_SETUP_SETTLE_SEC, a_player_is_joining()
 	if not settled or joining then                  -- a packet may follow / it would be refused
-		if now - P.confirmed_at < H.HOST_SETUP_WAIT_SEC then return false end
+		if now - P.full_at < H.HOST_SETUP_WAIT_SEC then return false end
 		return host_setup_fail((joining and "a player was still joining" or "the mission lists "
 			.. "kept changing") .. " " .. H.HOST_SETUP_WAIT_SEC .. " s after the server confirmed "
-			.. nm.Filename .. "; nothing was committed")
+			.. nm.Filename .. (H.switches.multi_players and " and the players were in" or "")
+			.. "; nothing was committed")
 	end
 	P.file, P.committed_at, P.last_commit, P.commits = nm.Filename, now, now, 1
 	P.committed_frame = H.frames
@@ -2026,7 +2054,9 @@ end
 H.on_state("GS_STATE_MULTI_HOST_SETUP", function()
 	local want = H.switches.multi_mission
 	if type(want) ~= "string" or H.switch_status.multi_mission ~= "pending" then return end
-	if ba.getCurrentMPStatus() ~= "MULTIPLAYER_HOST" then
+	-- a client hosts a standalone's game (HOST); a player's own game is run by its host (MASTER)
+	local part = H.switches.multi_role == "host" and "MULTIPLAYER_MASTER" or "MULTIPLAYER_HOST"
+	if ba.getCurrentMPStatus() ~= part then
 		H.set_switch("multi_mission", "failed: this session is on host setup but is not the "
 			.. "game's host (" .. tostring(ba.getCurrentMPStatus()) .. ")")
 		return
@@ -2154,9 +2184,31 @@ local function commit_and_report(what)
 	end
 end
 
+-- With more than one player the engine refuses every commit until the ships are locked, which
+-- the game's host does with the Lock button (in team-versus-team, each team's captain does it
+-- for the team): multi_ts_commit_pressed answers COMMIT_MULTI_PLAYERS_NO_SHIPS before that, with
+-- a popup (issue #108). Setting the netgame's Locked is that button (multi_ts_lock_pressed); from
+-- a player who may not press it, it does nothing, so every session presses and waits until its
+-- own Locked reads true, which for the others is the host's packet. A red alert needs no lock.
+-- Returns true when a commit can be made, or when BRIEFING_LOCK_SEC has passed (the commit then
+-- says what is wrong). `Locked` came with the COMMIT_* values (FSO 2024-04-17), hence the check.
+H.BRIEFING_LOCK_SEC = 120             -- for the host to reach its briefing and lock
+local function ships_locked(P)
+	if not H.in_multiplayer() or rawget(_G, "COMMIT_SUCCESS") == nil then return true end
+	if #(H.player_states() or {}) < 2 then return true end
+	local net, now = ui.MultiGeneral.getNetGame(), H.now_real()
+	P.start = P.start or now
+	if net.Locked or now - P.start >= H.BRIEFING_LOCK_SEC then return true end
+	if not P.pressed or now - P.pressed >= 1 then
+		P.pressed = now
+		net.Locked = true
+	end
+	return net.Locked == true
+end
+
 H.on_state("GS_STATE_BRIEFING", function()
 	if not H.switches.skip_briefing then return end
-	local seen = 0
+	local seen, lock = 0, {}
 	H.timers[#H.timers + 1] = {
 		tick = function()
 			if H.state_name() ~= "GS_STATE_BRIEFING" then return true end
@@ -2165,6 +2217,7 @@ H.on_state("GS_STATE_BRIEFING", function()
 			if H.in_dialog then return false end
 			seen = seen + 1
 			if seen < H.BRIEFING_COMMIT_FRAME then return false end
+			if not ships_locked(lock) then return false end
 			commit_and_report("skip briefing")
 			return true
 		end,
