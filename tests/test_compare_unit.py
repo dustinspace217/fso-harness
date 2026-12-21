@@ -57,12 +57,37 @@ def test_same_named_goals_are_compared_by_occurrence():
     b["goals"][0]["status"] = "failed"
     assert compare.diff_states(a, b) == [{"kind": "only_in_b", "of": "goal", "name": "Destroy",
                                           "occurrence": 2}]
-    # same-named events too; a unique name keeps the old shape (no occurrence field)
-    a["events"] = [{"name": "E", "status": "pending"}] * 2
-    b["events"] = [{"name": "E", "status": "pending"}, {"name": "E", "status": "true"}]
-    b["goals"] = a["goals"]
-    assert compare.diff_states(a, b) == [{"kind": "event", "a": "pending", "b": "true",
-                                          "name": "E", "occurrence": 1}]
+    # a unique name keeps the old shape (full-dict checks: no "occurrence" key)
+    b["goals"] = a["goals"] + [{"name": "Escort", "status": "complete"}]
+    assert compare.diff_states(a, b) == [{"kind": "only_in_b", "of": "goal", "name": "Escort"}]
+    a["goals"] = [{"name": "Destroy", "status": "failed"}] * 3
+    b["goals"] = [{"name": "Destroy", "status": "failed"}]
+    assert compare.diff_states(a, b) == [
+        {"kind": "only_in_a", "of": "goal", "name": "Destroy", "occurrence": 1},
+        {"kind": "only_in_a", "of": "goal", "name": "Destroy", "occurrence": 2}]
+    a["goals"], b["goals"] = [{"name": "G", "status": "failed"}], [{"name": "G", "status": "ok"}]
+    assert compare.diff_states(a, b) == [{"kind": "goal", "a": "failed", "b": "ok", "name": "G"}]
+
+
+def test_a_shared_event_name_is_never_identical():
+    # issue #84 review C84-1: the bridge reads an event's status by name and the engine answers
+    # for the first match, case ignored, so a later same-named event's status is a copy; what
+    # the bridge can produce is [Wave: x, wave: x], whichever of the two fired
+    a, b = _state(), _state()
+    a["events"] = b["events"] = [{"name": "Wave", "status": "pending"},
+                                 {"name": "wave", "status": "pending"}]
+    assert compare.diff_states(a, b) == [{"kind": "event_name_shared", "name": "Wave",
+                                          "count": 2}]
+    # the first's status is still compared; the copy adds no second difference
+    b["events"] = [{"name": "Wave", "status": "true"}, {"name": "wave", "status": "true"}]
+    assert compare.diff_states(a, b) == [
+        {"kind": "event", "a": "pending", "b": "true", "name": "Wave", "occurrence": 0},
+        {"kind": "event_name_shared", "name": "Wave", "count": 2}]
+    # one more same-named event in one run: present in that run only, counted once
+    b["events"] = a["events"] + [{"name": "WAVE", "status": "pending"}]
+    assert compare.diff_states(a, b) == [
+        {"kind": "only_in_b", "of": "event", "name": "WAVE", "occurrence": 2},
+        {"kind": "event_name_shared", "name": "Wave", "count": 3}]
 
 
 def test_snapshots_of_different_missions_differ():
