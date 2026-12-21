@@ -118,8 +118,9 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   game). In a game a player hosts, that player's session has the ledger (`mp`
   MULTIPLAYER_MASTER in its `mission` record); in a game a standalone server runs, no session
   does: the player the engine calls the host there is a client too, and a standalone's session
-  records nothing. A damage `wait_for` is refused on a client in a mission for the same reason;
-  one sent before the mission is refused when the mission starts.
+  records nothing. Before a session's first mission the role is not known yet, and the ledger
+  answers by the hook alone. A damage `wait_for` is refused on a client in a mission for the
+  same reason; one sent before the mission is refused when the mission starts.
   To wait for a hit: `wait_for` kind `damage`, value `any` or comma-separated
   `target=SHIP`, `attacker=SHIP`, `lethal=1|0` (a name containing a comma cannot be given);
   met by the first matching hit after the call,
@@ -227,7 +228,7 @@ A check file is a JSON list of checks:
 [{"name": "cargo destroyed", "expect": {"kind": "goal", "name": "Destroy cargo", "status": "complete"}},
  {"name": "Alpha 1 survives", "forbid": {"kind": "death", "ship": "Alpha 1"}},
  {"name": "the wing jumps in soon after the message",
-  "after": {"kind": "message", "name": "Beta arrives"},
+  "after": {"kind": "message", "name": "Beta arrives", "builtin": false},
   "expect": {"kind": "arrive", "ship": "Beta 1"}, "within": 30,
   "unless_seen": {"kind": "death", "ship": "Alpha 1"}}]
 ```
@@ -262,20 +263,24 @@ A check file is a JSON list of checks:
   - `damage` and `player_lethal_hit` anywhere but single player and the machine that runs a
     multiplayer game (`mp` MULTIPLAYER_MASTER; a client's hook is never called);
   - a `message` in a multiplayer game, unless the matcher says `"builtin": false`: a machine
-    is sent only some builtin messages, while what the mission sends goes to everyone;
+    is sent only some builtin messages, while what the mission sends goes to every machine of
+    a cooperative game;
   - a goal or an event after a `mission_end` with no `final_look` record: what was decided in
     the mission's last second is logged only by that look (it needs On State End);
   - an event whose name cannot go into a sexp or that more than one event has, or, with no
     name given, any event when the run has an `events_unwatched` record.
 
   The same holds for a check whose `unless_seen` names such a kind, whatever was seen (the
-  waiver may have happened unseen), and for one whose `after` does unless both an `after` and a
-  hit were seen and the window has no `within`. A record that was seen still decides. A
+  waiver may have happened unseen), and for one whose `after` does, unless an `after` and a
+  hit were both seen, the window has no `within`, and no waiver was recorded before that
+  `after`. A record that was seen still decides. A
   `mission` record without these fields (a session launched before this rule) decides nothing
-  by the absence of a hook's kind or of an event: launch a new session. Not covered, and still
-  decided: a status that flips and flips back between two looks (issue #32), and `depart` and
-  `subsystem` on a multiplayer client, which were not measured. A `mission` or `lua_seeded`
-  matcher is refused: neither record is ever inside the run judged.
+  by the absence of a hook's kind, of an event, or of a goal after the mission's end: launch
+  a new session. Not covered, and still decided: a status that flips and flips back between
+  two looks (issue #32); `depart` and `subsystem` on a multiplayer client, which were not
+  measured; a mission message given a team in a team-versus-team game, which the other team's
+  machines drop. A `mission` or `lua_seeded` matcher is refused: a run is judged from the
+  record after its own `mission` record, and `lua_seeded` is written at the load, before it.
 - Only the current run counts (records from its last `mission` record on); a log with no such
   record judges nothing. A run is over at its `mission_end` record or when the engine stops.
 

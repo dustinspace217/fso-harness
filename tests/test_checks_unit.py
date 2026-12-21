@@ -836,3 +836,102 @@ def test_a_run_whose_first_record_has_no_time_counts_its_window_from_zero():
     check = {"name": "c", "expect": {"kind": "death", "ship": "B"}}
     assert _one({**check, "within": 5}, recs, stopped=True)["verdict"] == "passed"
     assert _one({**check, "within": 4.5}, recs, stopped=True)["verdict"] == "failed"
+
+
+# ---- what an agent reads, pinned whole (the mutation run after the first fix round) -------------
+def test_the_reasons_are_given_whole():
+    ended = [_mission(), _rec("mission_end", 60)]
+    look = ("the mission ended and the log holds no record of the bridge's last look at goals "
+            "and events, so one decided in its last second may be missing")
+    assert _both("goal", ended)[0]["why"] == look
+    # a record that does not name the hook, or whose hooks are not a table, adds nothing to it
+    bare = {h: s for h, s in HOOKS.items() if h != "On State End"}
+    assert _both("goal", [_mission(hooks=bare), ended[1]])[0]["why"] == look
+    odd = _rec("mission", 0, hooks="all", mp="SINGLEPLAYER", poll_events=True)
+    assert _both("goal", [odd, ended[1]])[0]["why"] == look
+    failed = _mission(hooks={**HOOKS, "On State End": "failed: x"})
+    assert _both("goal", [failed, ended[1]])[0]["why"] == look + " (On State End: failed: x)"
+    assert _both("event", _quiet(poll_events=False), status="true")[0]["why"] == (
+        "event states were not compared in this session (it was started without poll_events)")
+    assert _both("message", _quiet(mp="MULTIPLAYER_CLIENT"))[0]["why"] == (
+        "the session could not have recorded every message record: its part in the game is "
+        "MULTIPLAYER_CLIENT, and in a multiplayer game a machine is sent only some builtin "
+        'messages; match "builtin": false for a message the mission sends')
+    note = _rec("events_unwatched", 0, count=30, name="A", names=["A"], more=True, reason="r")
+    cut = [_quiet()[0], note, *_quiet()[1:]]
+    assert _both("event", cut, name="Wave 2", status="true")[0]["why"] == (
+        "this mission has more shared names than its notice lists, so whether 'Wave 2' is one "
+        "of them is not known")
+
+
+def test_a_refused_matcher_names_its_check_and_says_what_the_record_holds():
+    def refused(matcher):
+        with pytest.raises(HarnessError) as e:
+            checks.validate([{"name": "a", "expect": {"kind": "goal"}},
+                             {"name": "b", "expect": matcher}])
+        assert e.value.code == EXIT_USAGE
+        return e.value.message
+    assert refused({"kind": "mission"}).startswith(
+        'check 1: "expect": a "mission" record starts a run')
+    assert refused(5) == 'check 1: "expect" must be an object with a "kind"'
+    assert refused({"kind": "nope"}) == (
+        "check 1: \"expect\": no record kind 'nope' (events lists the kinds)")
+    assert refused({"kind": "death", "nope": 1}) == (
+        "check 1: \"expect\": a death record has no field 'nope' (it has killer, killer_kind, "
+        "ship, weapon)")
+    assert refused({"kind": "mission_end", "nope": 1}) == (
+        "check 1: \"expect\": a mission_end record has no field 'nope' (it has none)")
+    assert refused({"kind": "collision", "direction": 1}) == (
+        "check 1: \"expect\": collision field 'direction' is not matchable (not a value)")
+    assert refused({"kind": "goal", "status": "done"}) == (
+        "check 1: \"expect\": goal field 'status' holds complete or failed or incomplete or "
+        "unknown, not 'done'")
+
+
+# ---- fix round 2 (the fix-round seat's findings on round 1) ------------------------------------
+def test_a_waiver_seen_before_a_window_start_that_may_not_be_the_first_decides_nothing():
+    # FR-1: an `after` that was seen but whose kind can go unseen (here a shared event name),
+    # no `within`, a hit seen after it, and a waiver recorded BEFORE it. An earlier `after`
+    # nobody saw would open the window before that waiver, which would then waive the check.
+    note = _rec("events_unwatched", 0, count=1, name="Protect Iota", names=["Protect Iota"],
+                reason="shares its name")
+    run = [_mission(), note, _rec("depart", 30, ship="Iota 1", method="warp"),
+           _rec("event", 45, name="Protect Iota", status="true", was="pending"),
+           _rec("death", 50, ship="Alpha 2"), _rec("mission_end", 60), _rec("final_look", 60)]
+    check = {"name": "c", "after": {"kind": "event", "name": "Protect Iota", "status": "true"},
+             "unless_seen": {"kind": "depart", "ship": "Iota 1"}}
+    hit = {"kind": "death", "ship": "Alpha 2"}
+    for key in ("forbid", "expect"):
+        r = _one({**check, key: hit}, run, stopped=True)
+        assert r["verdict"] == "inconclusive" and "Protect Iota" in r["why"], key
+        assert r["at"] is None
+    # with no waiver seen before it, the seen `after` and the seen hit decide as in round 1
+    later = [r for r in run if r.get("k") != "depart"]
+    assert _one({**check, "forbid": hit}, later, stopped=True)["verdict"] == "failed"
+    assert _one({**check, "expect": hit}, later, stopped=True)["verdict"] == "passed"
+    # and where the `after` kind cannot go unseen, a waiver before the window is not in it
+    sure = [_mission(), run[2], _rec("arrive", 45, ship="A"), *run[4:]]
+    r = _one({"name": "c", "after": {"kind": "arrive", "ship": "A"}, "forbid": hit,
+              "unless_seen": check["unless_seen"]}, sure, stopped=True)
+    assert (r["verdict"], r["why"]) == ("failed", "seen")
+
+
+def test_a_log_older_than_the_last_looks_record_says_so():
+    # FR-6: a bridge older than this rule took its last look and wrote no record of it; the
+    # reason is that the log cannot say, not that the look was missed
+    old = [_rec("mission", 0), _rec("mission_end", 60)]
+    forbid, expect = _both("goal", old)
+    assert (forbid["verdict"], expect["verdict"]) == UNKNOWN
+    assert forbid["why"] == checks._NO_COVER
+
+
+def test_the_count_of_unwatched_events_is_of_every_notice():
+    names = _rec("events_unwatched", 0, count=2, name="Kill (all)", reason="cannot be used")
+    shared = _rec("events_unwatched", 0, count=3, name="Twin", names=["Twin"], reason="shares")
+    recs = [_quiet()[0], names, shared, *_quiet()[1:]]
+    why = _both("event", recs, status="true")[0]["why"]
+    assert why.startswith("5 event(s) of this mission could not be watched (the first: "
+                          "'Kill (all)': cannot be used)")
+    # a count that is not a number is not added up
+    odd = [recs[0], {**names, "count": "two"}, shared, *recs[3:]]
+    assert _both("event", odd, status="true")[0]["why"].startswith("3 event(s)")

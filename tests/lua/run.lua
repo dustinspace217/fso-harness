@@ -2372,6 +2372,7 @@ test("a_final_look_that_raises_is_counted_written_and_not_taken_again", function
 	end_the_mission(W)
 	eq(H.errors, errors + 1, "counted, not raised into the engine")
 	eq(H.evfile.dirty, false, "what it logged before raising is on disk")
+	eq(#H.read_events(0, 100, { "final_look" }).events, 0, "a look that broke off leaves no record of one")
 	W.goals = { open }
 	open.isGoalSatisfied = 0
 	fire(W, "On State End", {})
@@ -3668,12 +3669,19 @@ test("a_wait_that_becomes_unmeetable_is_refused_not_an_error", function(W)
 	truthy(r.hint ~= "see bridge_info last_error", "and its own hint")
 	eq(H.errors, 0, "the bridge has no error to count")
 	eq(next(H.waits), nil, "nothing left waiting")
-	-- a real fault in a wait's condition is still an error
-	H.handlers.check = function() stubs.real_error("boom") end
+	-- a real fault in a running wait's condition is still an error: counted once, answered
+	-- as one, nothing left waiting (the wait is taken first, then its check breaks)
 	send(W, 2, "wait", { kind = "state", value = "GS_STATE_DEBRIEF" })
 	frames(H, 2)
+	eq(reply(W, 2), nil, "taken")
+	local check = H.handlers.check
+	H.handlers.check = function() stubs.real_error("boom") end
+	frames(H, 1)
+	H.handlers.check = check
 	local e = reply(W, 2)
-	truthy(e == nil or e.kind ~= "refused", "a fault is not a refusal")
+	truthy(e and not e.ok, "answered"); eq(e.kind, "script_error", "as a Lua error")
+	has(e.error, "wait stopped by a Lua error", "in the old words"); has(e.error, "boom", "with the fault")
+	eq(H.errors, 1, "counted once"); eq(next(H.waits), nil, "nothing left waiting")
 end)
 
 -- fsoctl refuses `advance` for a session with a match role; a session without one can still be
@@ -3686,6 +3694,7 @@ test("advance_is_refused_in_a_multiplayer_game_whatever_the_session_record_says"
 		local a = call(W, H, i, "advance", { seconds = 5, interrupts = { "player_hit" } })
 		truthy(not a.ok, status .. ": refused"); eq(a.kind, "refused", "as a refusal")
 		has(a.error, "multiplayer", "with the reason")
+		has(a.error, "the engine says " .. status, "and whose answer it is (fsoctl's own refusal has no such clause)")
 		eq(H.advancing, nil, "nothing started")
 	end
 	W.mp_status = "SINGLEPLAYER"

@@ -856,8 +856,10 @@ From the source, not run:
   or for that machine's player, and the master sends on only four builtin kinds
   (`missionmessage.cpp` message_send_builtin; `multi_message_should_broadcast` in
   `multiutil.cpp`: ARRIVE_ENEMY, HELP, BACKUP, SUPPORT_KILLED) and what is aimed at one player,
-  to that player. A message the mission sends is queued and sent to everyone. So in a
-  multiplayer game no machine's log holds every builtin message.
+  to that player. A message the mission sends is queued and sent to everyone, unless it is
+  given a team in a team-versus-team game: `message_filter_multi` drops it on the machines of
+  another team, sender and receiver alike. So in a multiplayer game no machine's log holds
+  every builtin message, and in a team game not every mission message either.
 - **Departures on a client.** For a warp-out the packet only starts the client's own effect
   (`multimsgs.cpp` process_ship_depart_packet, `shipfx_warpout_start`), and On Ship Depart runs
   when that effect ends (`ship_cleanup`); the start returns early when the client's copy of the

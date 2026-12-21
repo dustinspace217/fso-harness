@@ -145,9 +145,9 @@ _HOOK_OF = {"arrive": "On Ship Arrive", "damage": "On Ship Damage",
 _OUTSIDE_RUN = {
     "mission": 'a "mission" record starts a run and the window starts at its own mission record, '
                "after it, so this can never match (the reply's `run` names the run judged)",
-    "lua_seeded": 'a "lua_seeded" record is written at the load, before the run\'s "mission" '
-                  "record, so it is never inside the run judged (the seed is in the reply of "
-                  "`summary` and in the run's mission record)"}
+    "lua_seeded": 'a "lua_seeded" record is written at the load, before the "mission" record '
+                  "of the run it seeds, so it is never inside that run (the seed is in the "
+                  "reply of `summary` and in the run's mission record)"}
 # Kinds a machine is told of only in some parts of a multiplayer game: kind -> the `mp` values
 # under which its records are complete.
 #   damage: the engine applies ship damage, and so runs On Ship Damage, only in single player
@@ -157,8 +157,10 @@ _OUTSIDE_RUN = {
 #     server is MULTIPLAYER_HOST: a client by this rule.
 #   message: a builtin message is queued on a machine only when it is for everyone or for its
 #     own player, and the master forwards four builtin kinds only (missionmessage.cpp;
-#     multi_message_should_broadcast, multiutil.cpp). What the mission sends goes to everyone,
-#     so a matcher that pins "builtin": false is exempt.
+#     multi_message_should_broadcast, multiutil.cpp). What the mission sends goes to every
+#     machine of a cooperative game, so a matcher that pins "builtin": false is exempt. Not
+#     known from the log, and so still decided: a mission message given a team in a
+#     team-versus-team game is dropped on the other team's machines (message_filter_multi).
 # Not here, and decided on any machine: arrive and death (measured on a client), subsystem (the
 # packet calls the same function, multimsgs.cpp; not measured) and depart (a client's own
 # warp-out, which the packet starts; not measured, and it can differ where the client's copy of
@@ -196,6 +198,8 @@ def _unlooked(run: list) -> str | None:
     if not any(r.get("k") == "mission_end" for r in run) or any(
             r.get("k") == "final_look" for r in run):
         return None
+    if "poll_events" not in run[0]:
+        return _NO_COVER           # a bridge older than the record: its look left none
     hooks = run[0].get("hooks")
     status = hooks.get("On State End", "installed") if isinstance(hooks, dict) else "installed"
     return ("the mission ended and the log holds no record of the bridge's last look at goals "
@@ -219,9 +223,12 @@ def _unwatched(m: dict, run: list) -> str | None:
     if name is None:
         if not notes:
             return None
-        return (f"{notes[0].get('count')} event(s) of this mission could not be watched (the "
-                f"first: {notes[0].get('name')!r}: {notes[0].get('reason')}), so no record is "
-                "not no event")
+        # a run can hold two notices (unreadable names, shared names): count both
+        total = sum(n["count"] for n in notes
+                    if isinstance(n.get("count"), int) and not isinstance(n["count"], bool))
+        return (f"{total} event(s) of this mission could not be watched (the first: "
+                f"{notes[0].get('name')!r}: {notes[0].get('reason')}), so no record is not no "
+                "event")
     if not game.bridge_reads_name(name):
         return (f"the bridge cannot read the status of an event with the name {name!r} (it "
                 "cannot go into a sexp), so it is never in the log")
@@ -397,8 +404,10 @@ def _judge(c: dict, recs: list, window: tuple, over: bool, trusted: bool) -> tup
     # issue #83: a waiver the session could not record may have happened unseen, whatever else
     # was seen. What `expect`/`forbid` names, and the window's start, matter only when no hit
     # was seen: a seen record decides, and an `after` nobody saw could only have opened the
-    # window sooner (_one has dealt with a window of fixed length). Before "the window is
-    # still open": waiting will not change this.
+    # window sooner (_one has dealt with a window of fixed length and with a waiver recorded
+    # before the seen start). Before "the window is still open": for a kind that cannot be
+    # recorded at all, waiting changes nothing, and for one that is only partly unseen this is
+    # still the truer reason.
     cannot = _cannot_record(c.get("unless_seen"), recs)
     if not cannot and hit is None:
         cannot = _cannot_record(want, recs) or _cannot_record(c.get("after"), recs)
@@ -433,11 +442,13 @@ def _one(c: dict, recs: list, last_t: float, over_run: bool, trusted: bool) -> d
     lo, start = 1, recs[0]["t"] if _timed(recs[0]) else 0.0
     if "after" in c:
         a = _first(recs, c["after"], 1, math.inf)
-        # issue #83: with nothing seen, the reason is that nothing could be, where that is so;
-        # with one seen, an earlier one nobody saw would move the end of a window of fixed
-        # length (without `within` it could only open the window sooner: _judge)
+        # issue #83: with nothing seen, the reason is that nothing could be, where that is so.
+        # With one seen, an earlier one nobody saw would open the window sooner: that moves the
+        # end of a window of fixed length, and it takes in a waiver that was recorded before
+        # the seen one. A hit after the seen one is in the window either way (_judge).
         cannot = _cannot_record(c["after"], recs)
-        if a is None or (cannot and "within" in c):
+        if a is None or (cannot and ("within" in c or _first(
+                recs[:a], c.get("unless_seen"), 1, math.inf) is not None)):
             return {"name": c["name"], "verdict": "inconclusive",
                     "why": cannot or '"after" never happened', "at": None}
         if not _timed(recs[a]) and "within" in c:

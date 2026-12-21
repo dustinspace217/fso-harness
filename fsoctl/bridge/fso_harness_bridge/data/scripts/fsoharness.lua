@@ -2486,6 +2486,27 @@ local function event_look(i)
 	return looking_at, H.event_status(looking_at)
 end
 
+-- A run's first pass, for one readable event: S.firsts keeps the name each key (the name with
+-- ASCII case folded) was first seen under. A later event of a key already there is behind an
+-- earlier one, and never read (the engine answers for the first of a name): it is counted, and
+-- the name listed once, up to H.SHARED_NAMES_MAX (S.cut says a name found no room).
+local function note_shared(S, key, name)
+	local was = S.firsts[key]
+	if was == nil then
+		S.firsts[key] = name
+		return
+	end
+	S.behind = S.behind + 1
+	if was ~= true then
+		if #S.names < H.SHARED_NAMES_MAX then
+			S.names[#S.names + 1] = was
+		else
+			S.cut = true
+		end
+	end
+	S.firsts[key] = true        -- dealt with: not listed again
+end
+
 -- `look`: nil for a pass, or the name of a whole look ("final_look": the run's last look,
 -- H.final_look; "closing_look": the look before a stop, handlers.closing_look), which compares
 -- every event like the first and marks its records with that name.
@@ -2545,29 +2566,13 @@ local function poll_changes(look)
 	local first = not P.baselined
 	local span = (first or look) and total or math.min(total, H.EVENT_POLL_MAX)
 	local i, unread, who, why = P.event_at, 0, nil, nil
-	-- first pass only: the name each key was first seen under, the later events behind one
-	-- (never read: the engine answers for the first of a name), and each such name once
-	local firsts, behind, shared, cut = {}, 0, {}, false
+	local S = first and { firsts = {}, behind = 0, names = {}, cut = false } or nil
 	for _ = 1, span do
 		i = i % total + 1
 		local ok, name, st = pcall(event_look, i)
 		if ok then
 			local key = string.lower(name)
-			if first then
-				if firsts[key] == nil then
-					firsts[key] = name
-				else
-					behind = behind + 1
-					if firsts[key] ~= true then
-						if #shared < H.SHARED_NAMES_MAX then
-							shared[#shared + 1] = firsts[key]
-						else
-							cut = true        -- a shared name the list has no room for
-						end
-					end
-					firsts[key] = true        -- dealt with: not again
-				end
-			end
+			if S then note_shared(S, key, name) end
 			local seen = P.events[key]
 			local was = seen or "pending"
 			if was ~= st then
@@ -2593,10 +2598,10 @@ local function poll_changes(look)
 	-- such names): `names` lists each shared name once, as its first event spells it, so a
 	-- reader can tell which names an absence says nothing about (`checks`, issue #83); `more`
 	-- (true or absent) says the mission has more shared names than the list holds.
-	if behind > 0 then
-		H.log_event("events_unwatched", { count = behind, name = shared[1] or json.null,
-			names = shared, more = cut or nil, reason = "shares its name with an earlier event "
-				.. "(the engine answers for the first of a name, whatever its case)" })
+	if S and S.behind > 0 then
+		H.log_event("events_unwatched", { count = S.behind, name = S.names[1] or json.null,
+			names = S.names, more = S.cut or nil, reason = "shares its name with an earlier "
+				.. "event (the engine answers for the first of a name, whatever its case)" })
 	end
 	P.event_at, P.baselined = i, true
 end
@@ -3260,7 +3265,8 @@ local function advance_check(args)
 	-- #83 QA: there a player_hit interrupt on a client could never fire). In a mission the
 	-- answer is settled.
 	if H.in_multiplayer() then
-		H.raise("advance pauses the game, which a multiplayer session cannot do alone",
+		H.raise("advance pauses the game, which a multiplayer session cannot do alone (the "
+		        .. "engine says " .. tostring(ba.getCurrentMPStatus()) .. ")",
 		        "use wait_for and pilot in a match")
 	end
 	local st = H.state_name()
