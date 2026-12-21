@@ -17,6 +17,14 @@ Always `stop` sessions you started.
 ## Compare a branch with master
 
 1. Write a scenario file: `[{"wait_for": {"kind": "mission_time", "value": 20}}, {"snapshot": "t20"}]`.
+   Step kinds are listed in `fsoctl/scenario.py`. A `pilot` step must run its full time, an
+   `advance` step must meet its `until_kind` (or run its time), and `autopilot` and pause/resume
+   `time` steps must take. A step meant to end otherwise names it: `"expect_stop": "collision"`
+   (an advance meant to end on one of its interrupts: `"interrupt"`). A step that ends
+   otherwise is a finding about that run: `step_outcomes`, and a line in the verdict; the steps
+   after it did not run. An `advance` that ends by time, condition or interrupt leaves the game
+   paused (unless it set `pause_after: false`): add `{"time": {"resume": true}}` before a
+   `pilot` or a `wait_for` `mission_time` step after it.
 2. `compare` with `a` = master build, `b` = branch build, `launch` = `{"mods": [...], "mission": "..."}`.
    For a branch you do not trust add `"network": "sandbox"` to `launch`; without it both run as you.
 3. Look at `state_diffs` (ship list, goals, events are the strong signals; positions drift a
