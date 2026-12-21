@@ -350,6 +350,8 @@ def _all_play(engine_env, m, first: str, players: int = 2, **opts) -> dict:
             assert hb["switches"]["skip_briefing"] == "done", hb
         assert out["hb"][0]["switches"]["multi_mission"] == "done", out["hb"][0]
         assert _pressed_when_ready(ids[0])
+        if slow:
+            assert game.lua(ids[-1], "return FSOH_STALLED")["value"] is True      # it did stall
         return out
     finally:
         for i in reversed(ids):
@@ -368,6 +370,7 @@ engine.addHook("On Frame", function()
 		if p:isValid() and p.State == ba.XSTR("Slot Ack", 808, false) then
 			local t0 = os.clock()
 			while os.clock() - t0 < 3 do end
+			FSOH_STALLED = true
 			return
 		end
 	end
@@ -378,7 +381,7 @@ return "stalls"
 
 def test_client_joins_player_host(engine_env, live_match):
     """Issue #90: until 2026-12-21 a strict xfail, since a host given a mission started it at
-    once (-almission) and a mission in progress takes no one."""
+    once (-almission) and nobody who comes later gets in."""
     out = _all_play(engine_env, live_match, "host", players=3)
     assert [r["mp"] for r in out["run"]] == ["MULTIPLAYER_MASTER", "MULTIPLAYER_CLIENT",
                                              "MULTIPLAYER_CLIENT"], out

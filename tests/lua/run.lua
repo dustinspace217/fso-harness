@@ -1629,6 +1629,23 @@ test("a_commit_is_not_repeated_with_fewer_players_than_asked_for", function(W)
 	eq(W.close_calls, 2, "made with all three"); eq(H.switch_status.multi_mission, "done", "done")
 end)
 
+test("a_player_who_leaves_as_the_commit_is_taken_does_not_make_it_a_failure", function(W)
+	-- a standalone answers the commit later: host setup is still up when the player drops, before
+	-- and after the recount that precedes a repeated commit
+	for _, wait in ipairs({ 1, 150 }) do
+		W.close_calls = nil
+		local H = hosting(W, { wait_for_players = 2 })
+		W.server_confirms, W.commit_refused = 0, true
+		W.net_players = { "Host Setup", "Joined" }
+		on_host_setup(W, H, 110)
+		eq(W.close_calls, 1, "committed")
+		W.net_players[2] = nil; frames(H, wait)
+		W.state = "GS_STATE_MULTI_MISSION_SYNC"; frames(H, 110)
+		eq(H.switch_status.multi_mission, "done", "the mission is starting, and it says so: " .. wait)
+		eq(W.close_calls, 1, "once")
+	end
+end)
+
 test("more_players_than_asked_for_are_enough", function(W)
 	local H = hosting(W, { wait_for_players = 2 })
 	W.server_confirms = 0
@@ -1717,17 +1734,21 @@ test("a_player_who_may_not_lock_waits_for_the_host_and_then_commits", function(W
 	eq(W.commit_calls, 1, "commits"); eq(H.switch_status.skip_briefing, "done", "done")
 end)
 
-test("a_lock_that_never_comes_fails_by_name_with_no_commit", function(W)
-	-- no commit: the engine's refusal opens a popup before it answers
-	for _, c in ipairs({ { "MULTIPLAYER_CLIENT", "Briefing", "did not press Lock" },
+test("a_lock_that_is_late_is_said_once_and_still_used", function(W)
+	-- never a commit without it: the engine's refusal opens a popup before it answers
+	for _, c in ipairs({ { "MULTIPLAYER_CLIENT", "Briefing", "has not pressed Lock" },
 	                     { "MULTIPLAYER_HOST", "Slot Ack", "a player is Slot Ack" } }) do
 		W.locked, W.commit_calls = nil, nil
 		local H = briefing(W, { "Briefing", c[2] }, c[1])
 		H.BRIEFING_LOCK_SEC = 0.5
+		frames(H, 200)
+		eq(W.commit_calls, nil, "no commit: " .. c[2]); eq(H.errors, 1, "said once")
+		has(H.last_error, "skip briefing: the ships are not locked after 0.5 s (" .. (c[3]:sub(1, 5)
+			== "a pla" and c[3] or "the game's host, or this team's captain, " .. c[3]), "and why")
+		if c[1] == "MULTIPLAYER_CLIENT" then W.locked = true else W.net_players[2] = "Briefing" end
 		frames(H, 60)
-		eq(W.commit_calls, nil, "no commit: " .. c[2])
-		has(H.switch_status.skip_briefing, "failed: the ships were not locked in 0.5 s (", "named")
-		has(H.switch_status.skip_briefing, c[3], "and why")
+		eq(W.commit_calls, 1, "committed when it comes")
+		eq(H.switch_status.skip_briefing, "done", "done")
 	end
 end)
 
@@ -1778,6 +1799,20 @@ test("an_observer_is_not_a_player_who_needs_the_lock_or_fills_the_wait", functio
 	eq(W.close_calls, 1, "a player does")
 end)
 
+test("an_observer_whose_state_is_never_updated_only_delays_the_lock", function(W)
+	-- an observer's machine sends no state (multi.cpp): the host sees its last, "Slot Ack"
+	W.observers = { [3] = true }
+	local H = briefing(W, { "Briefing", "Slot Ack", "Slot Ack" })
+	H.OBSERVER_GRACE_SEC = 1
+	frames(H, 100)
+	eq(W.lock_presses, nil, "a player is not there yet")
+	W.net_players[2] = "Briefing"
+	frames(H, 40)                                   -- 0.8 s
+	eq(W.lock_presses, nil, "the observer gets its grace")
+	frames(H, 20)
+	eq(W.lock_presses, 1, "then the ships are locked"); eq(H.switch_status.skip_briefing, "done", "ok")
+end)
+
 test("an_engine_from_before_the_multiplayer_commit_never_has_its_lock_read", function(W)
 	COMMIT_SUCCESS = nil                             -- Locked came in the same change
 	local H = briefing(W, { "Briefing", "Briefing" })
@@ -1793,6 +1828,7 @@ test("a_second_missions_briefing_waits_for_its_own_lock", function(W)
 	W.locked, W.net_players = nil, { "Briefing", "Slot Ack" }    -- cleared by the level's load
 	W.state = "GS_STATE_BRIEFING"; frames(H, 20)
 	eq(W.commit_calls, 1, "the second waits")
+	eq(H.switch_status.skip_briefing, "pending", "and does not show the first one's done")
 	W.net_players[2] = "Briefing"; frames(H, 60)
 	eq(W.commit_calls, 2, "then commits"); eq(W.lock_presses, 2, "with a lock of its own")
 end)

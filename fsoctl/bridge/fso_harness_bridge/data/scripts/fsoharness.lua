@@ -1748,19 +1748,19 @@ function H.players_ready()
 end
 
 -- The state text of every player the game lists, this one included and a standalone left out
--- (net_player_h::isValid), and how many of them are not observers (the engine's own count of
+-- (net_player_h::isValid), then the same without the observers (the engine's own count of
 -- players, multi_num_players, leaves those out); nil on a build without the list (FSO before
 -- 2024-04-07). State and Observer came with the handle itself (2024-04-02).
 function H.player_states()
 	if not (H.lib_has(ui, "MultiGeneral") and H.lib_has(ui.MultiGeneral, "NetPlayers")) then
 		return nil
 	end
-	local states, pilots = {}, 0
+	local states, pilots = {}, {}
 	for i = 1, 32 do                  -- MAX_PLAYERS is 12 (pstypes.h); past it the handle is invalid
 		local p = ui.MultiGeneral.NetPlayers[i]
 		if p:isValid() then
 			states[#states + 1] = p.State or ""
-			if not p.Observer then pilots = pilots + 1 end
+			if not p.Observer then pilots[#pilots + 1] = p.State or "" end
 		end
 	end
 	return states, pilots
@@ -1933,7 +1933,8 @@ end
 local function count_players(P)
 	local want = tonumber(H.switches.wait_for_players)
 	if not want then return true end
-	local _, here = H.player_states()
+	local _, pilots = H.player_states()
+	local here = #pilots
 	if here ~= P.players then
 		P.players = here
 		H.event("multi mission: " .. here .. " of " .. want .. " players are in")
@@ -1973,14 +1974,16 @@ local function host_setup_committed(P, now)
 				.. " commits" .. (#popups > 0 and (" (popups since: " .. table.concat(popups, "; ")
 				.. ")") or " (no popup: the engine's checks refused it silently)"))
 		end
+		if now - P.last_commit < H.HOST_RECOMMIT_SEC then return false end
 		local full = count_players(P)
-		if not full then                    -- one left after a refused commit: wait again, bounded
-			P.committed_at, P.full_at = nil, nil    -- as before by confirmed_at
+		if not full then
+			-- One left while host setup is still up: wait again, bounded as before by confirmed_at.
+			-- The commit was refused, or taken with the game not moved on yet (a standalone answers
+			-- later); then the next tick finds host setup gone (P.commits).
+			P.committed_at, P.full_at = nil, nil
 			H.switch_status.multi_mission = "picking"
-			H.event("multi mission: a player left before the commit was taken; waiting again")
-			return false
-		end
-		if now - P.last_commit >= H.HOST_RECOMMIT_SEC and not a_player_is_joining() then
+			H.event("multi mission: a player left after the commit; waiting again if it was refused")
+		elseif not a_player_is_joining() then
 			P.last_commit, P.commits = now, P.commits + 1
 			ui.MultiHostSetup.closeMultiHostSetup(true)
 			H.event("multi mission: committing " .. P.file .. " again (commit " .. P.commits .. ")")
@@ -2011,8 +2014,9 @@ end
 local function host_setup_tick(P)
 	if H.in_dialog then return false end
 	local now = H.now_real()
-	if P.committed_at then return host_setup_committed(P, now) end
-	if H.state_name() ~= "GS_STATE_MULTI_HOST_SETUP" then
+	local on_setup = H.state_name() == "GS_STATE_MULTI_HOST_SETUP"
+	if P.committed_at or (P.commits and not on_setup) then return host_setup_committed(P, now) end
+	if not on_setup then
 		return host_setup_fail("host setup closed before " .. P.want .. " was committed")
 	end
 	local nm, count, capped = net_mission_named(P.want)
@@ -2030,10 +2034,10 @@ local function host_setup_tick(P)
 			.. H.HOST_SETUP_WAIT_SEC .. " s") or (P.want .. " is not among the " .. count
 			.. " multiplayer missions this game lists"))
 	end
-	local seats, players = tonumber(nm.Players) or 0, tonumber(H.switches.wait_for_players) or 0
-	if seats > 0 and players > seats then           -- the engine would refuse the commit, once all
-		return host_setup_fail(nm.Filename .. " takes at most " .. seats .. " players, fewer than "
-			.. "the " .. players .. " to wait for")    -- of them had joined (multi_create_ok_to_commit)
+	local players = tonumber(H.switches.wait_for_players)
+	if players and players > nm.Players then        -- the engine would refuse the commit, once all
+		return host_setup_fail(nm.Filename .. " takes at most " .. nm.Players .. " players, fewer "
+			.. "than the " .. players .. " to wait for")    -- had joined (multi_create_ok_to_commit)
 	end
 	if named ~= string.lower(P.want) then
 		if late then
@@ -2237,33 +2241,45 @@ end
 -- Never pressed before every player is on a briefing screen: a machine that gets the packet
 -- earlier reads its loadout data through a null pointer and crashes (multi_ts_sync_interface;
 -- reproduced 2026-12-21, probe-results section 32). A person takes seconds to press; this would
--- not. Each machine tells the others its state every 2 to 3 s (STATE_SEND_TIME, multi.cpp).
--- Returns true when a commit can be made, or false, and why once BRIEFING_LOCK_SEC has passed.
+-- not. Each player's machine sends its state every 2 to 3 s (STATE_SEND_TIME, multi.cpp); an
+-- observer's never does, so the last one seen for it is from before the briefing: with one in the
+-- game Lock is pressed OBSERVER_GRACE_SEC after every player was there.
+-- Returns whether a commit can be made. After BRIEFING_LOCK_SEC it says once, loudly, what it is
+-- waiting for, and goes on for as long as the briefing is up, as the Launch press does: a commit
+-- made without the lock is refused with a popup, and a person may be the one who locks.
 -- `Locked` came with the COMMIT_* values (002783ce7c, 2024-04-17), hence the first check.
 H.BRIEFING_LOCK_SEC = 120             -- for everyone to reach the briefing and the host to lock
+H.OBSERVER_GRACE_SEC = 10
 local function lock_ships(P)
 	if not H.in_multiplayer() or rawget(_G, "COMMIT_SUCCESS") == nil then return true end
 	local states, pilots = H.player_states()
-	if not states or pilots < 2 then return true end
+	if not states or #pilots < 2 then return true end
 	local net, now = ui.MultiGeneral.getNetGame(), H.now_real()
 	if net.Locked then return true end
 	if not P.start then
 		P.start = now
-		H.event("skip briefing: waiting for the ships to be locked (" .. pilots .. " players)")
+		H.switch_status.skip_briefing = "pending"      -- not an earlier mission's "done"
+		H.event("skip briefing: waiting for the ships to be locked (" .. #pilots .. " players)")
 	end
-	local briefed, state = all_briefed(states)
-	if now - P.start >= H.BRIEFING_LOCK_SEC then
-		return false, "the ships were not locked in " .. H.BRIEFING_LOCK_SEC .. " s (" .. (briefed
-			and "the game's host, or this team's captain, did not press Lock" or ("a player is "
-			.. state)) .. "); the briefing is left up: once they are, lua "
-			.. "ui.Briefing.commitToMission()"
+	local briefed, state = all_briefed(pilots)
+	P.briefed_at = briefed and (P.briefed_at or now) or nil
+	local grace = #states > #pilots and H.OBSERVER_GRACE_SEC or 0
+	local again = not P.pressed or now - P.pressed >= 1
+	if briefed and again and now - P.briefed_at >= grace then
+		P.pressed = now
+		net.Locked = true
+		if net.Locked then                          -- else it is not this player's to press
+			H.event("skip briefing: locked the ships")
+			return true
+		end
 	end
-	if not briefed or (P.pressed and now - P.pressed < 1) then return false end
-	P.pressed = now
-	net.Locked = true
-	if not net.Locked then return false end         -- not this player's to press
-	H.event("skip briefing: locked the ships")
-	return true
+	if not P.told and now - P.start >= H.BRIEFING_LOCK_SEC then
+		P.told = true
+		H.note_error("skip briefing: the ships are not locked after " .. H.BRIEFING_LOCK_SEC
+			.. " s (" .. (briefed and "the game's host, or this team's captain, has not pressed Lock"
+			or ("a player is " .. state)) .. "); committed once they are")
+	end
+	return false
 end
 
 H.on_state("GS_STATE_BRIEFING", function()
@@ -2277,13 +2293,9 @@ H.on_state("GS_STATE_BRIEFING", function()
 			if H.in_dialog then return false end
 			seen = seen + 1
 			if seen < H.BRIEFING_COMMIT_FRAME then return false end
-			local locked, why = lock_ships(lock)
-			if locked then
-				commit_and_report("skip briefing")
-			elseif why then                         -- no commit: its refusal is a popup, which
-				H.set_switch("skip_briefing", "failed: " .. why)    -- would then sit there
-			end
-			return locked or why ~= nil
+			local locked = lock_ships(lock)
+			if locked then commit_and_report("skip briefing") end
+			return locked
 		end,
 		on_error = function(err)
 			H.set_switch("skip_briefing", "failed: " .. (H.decode_error(err)))

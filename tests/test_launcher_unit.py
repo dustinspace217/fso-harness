@@ -962,7 +962,7 @@ def test_a_host_may_follow_a_client_that_carries_no_mission(tmp_runtime, monkeyp
 
 # ---- issues #90 and #108: wait for players -------------------------------------------------------
 def test_a_waiting_host_picks_its_mission_itself(tmp_runtime, monkeypatch):
-    # -almission starts the mission at once and a mission in progress takes no one: a host that
+    # -almission starts the mission at once and nobody who comes later gets in: a host that
     # waits gets -startgame alone, and its bridge picks the mission on host setup
     _match_alive(monkeypatch)
     req = LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="host", mission="M-01",

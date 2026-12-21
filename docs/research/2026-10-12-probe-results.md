@@ -425,8 +425,8 @@ posted events from START_GAME. One caveat: a state entered and left inside a pop
   client`, TCP accepted) but stayed in `GS_STATE_MULTI_JOIN_GAME`: the mission was already in
   progress and a plain join cannot enter a running mission; the host deleted the player 19 s
   later. So host-plus-client with `-almission` is an ordering problem: the host must hold in
-  host setup until the clients are in, then launch. Not in this slice (xfail test
-  `test_client_joins_player_host`); the standalone-plus-clients topology does not have the
+  host setup until the clients are in, then launch (`--wait-for-players` does, since
+  2026-12-21: section 32, "Two players play"); the standalone-plus-clients topology does not have the
   problem because the first client IS the host and picks the mission there (section 21.2's
   correction: not through `-almission`).
 
@@ -875,9 +875,9 @@ matches):
   3 `arrive`, 3 `death`, 5 `hud`, 1 `event`, 1 `collision` and no `damage` record: the kill and
   arrival hooks run on a client, the damage hook does not. The standalone's log names the
   mission ("Entering mission M-01.fs2").
-- **How that client got into a mission** (the harness has no topology for it yet: a client given
-  a mission starts its own game, issue #89; a client cannot join a player host's mission in
-  progress, the expected failure in tests/test_multi_engine.py). From the `lua` verb on the host
+- **How that client got into a mission** (by hand, before the harness did it: until
+  2026-12-21 a client given a mission started its own game, issue #89, and a player host started
+  before anyone could join, issue #90). From the `lua` verb on the host
   setup screen: `ui.MultiGeneral.getNetGame():setMission(nm)` with `nm` the entry of
   `ui.MultiHostSetup.NetMissions` whose `Filename` is the mission (84 entries here), then
   `ui.MultiHostSetup.closeMultiHostSetup(true)` in a LATER command. In the same command the
