@@ -364,6 +364,14 @@ def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = 
     return out
 
 
+def _launch_object(text: str) -> dict:
+    """Parse --launch: a JSON object, or EXIT_USAGE (a list gave a traceback, W88-10)."""
+    launch = _json_arg(text, "launch")
+    if not isinstance(launch, dict):
+        raise HarnessError(EXIT_USAGE, "--launch must be a JSON object", 'e.g. {"mission": "x"}')
+    return launch
+
+
 def _json_arg(text: str, what: str):
     """Parse a JSON command-line argument or raise EXIT_USAGE."""
     try:
@@ -398,7 +406,7 @@ def _cfg_compare(p: argparse.ArgumentParser) -> None:
 @register("compare", "run one scenario on two builds and diff the snapshots", _cfg_compare)
 def _cli_compare(args: argparse.Namespace) -> dict:
     """CLI wrapper for compare()."""
-    launch, steps = _json_arg(args.launch, "launch"), _load_steps(args.steps)
+    launch, steps = _launch_object(args.launch), _load_steps(args.steps)
     if args.require_seed:
         require_seed(launch, [args.a, args.b])
     return compare(args.a, args.b, launch, steps,
@@ -419,7 +427,7 @@ def _cli_rc(args: argparse.Namespace) -> dict:
     """CLI wrapper for renderer_compare()."""
     if not args.binary:
         raise HarnessError(EXIT_USAGE, "no engine binary", "pass --binary or export FSO_BIN")
-    launch, steps = _json_arg(args.launch, "launch"), _load_steps(args.steps)
+    launch, steps = _launch_object(args.launch), _load_steps(args.steps)
     if args.require_seed:
         require_seed(launch, [args.binary])
     return renderer_compare(args.binary, launch, steps)

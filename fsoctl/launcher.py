@@ -1303,14 +1303,12 @@ _stamp = features.stamp_of
 
 def check_takes_seed(binary: str) -> None:
     """Raise EXIT_REFUSED unless the build at `binary` is known to take -seed (its scan found
-    the flag). For --require-seed on replay and compare (issue #88): a build without -seed, or
-    one that could not be scanned (a packed AppImage), runs unseeded whatever is asked, and a
-    comparison or replay of it differs for that reason alone. Checked before any engine starts.
+    the flag). For --require-seed on replay and compare (issue #88): a build without -seed runs
+    unseeded whatever is asked; one that could not be scanned (a packed AppImage) is passed
+    -seed when one is asked, but whether it takes it is unknown (W88-5). A comparison or
+    replay of either may differ for that reason alone. Checked before any engine starts.
     """
-    if not os.path.isfile(binary):
-        # the scan reads a missing file as "not scanned"; say what the launch would (C88-4)
-        raise HarnessError(EXIT_USAGE, f"no engine file at {binary}",
-                           "check the engine path given")
+    _check_binary(binary)   # the scan reads a missing file as "not scanned" (C88-4, W88-6)
     feats = features.of(binary)
     if not feats.get("scanned", True):
         raise HarnessError(EXIT_REFUSED, f"{binary}: could not be scanned (a script or a packed "

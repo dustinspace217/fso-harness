@@ -162,12 +162,13 @@ on the frame an event fires, and that frame is the last, so wait for it with `in
 **Repeating a run.** Every single-player game `launch` on a build that has `-seed` gets a seed
 (yours with `seed`, or a random one; `seed: 0` for none; qtFRED and multiplayer sessions get
 none) and reports it with `repeatability`: how far a rerun can match on this build and why
-not further. `replay`, `compare` and `renderer_compare` take `require_seed`: they refuse, before
-any launch, a build that cannot take the seed (or, for `replay`, a recording that ran unseeded).
-`replay` refuses a multiplayer recording, keeps a `--sound` recording's sound (pass `no_sound` to
-replay it silent, e.g. when its sound cannot start), and keeps its runtime limit (at least 1800 s,
-and long enough for its journal at the given `speed`) and desktop choice. Under `require_seed` a qtFRED, multiplayer or unseeded
-recording, or one made on a build that could not be scanned, is refused.
+not further. `replay`, `compare` and `renderer_compare` take `require_seed`: they refuse, before any launch,
+a build that cannot take the seed and, for `replay`, a recording that has none to repeat (a
+qtFRED, unseeded or multiplayer one, or one made on a build that could not be scanned). `replay`
+refuses a multiplayer recording in any case. It keeps a recording's `sound` (pass `no_sound` to
+replay it silent; the reply's `warnings` then say so), its desktop choice, and a runtime limit
+long enough for its journal (at least 1800 s). Through MCP a replay is cut off after an hour,
+and a finished replay's session keeps running until you `stop` it.
 `replay` reuses the seed and, by default (`align: "time"`), holds each recorded
 gameplay action until the mission time it ran at. While a held action waits, every later command
 to that session waits behind it (the bridge takes commands in order), so avoid driving a session

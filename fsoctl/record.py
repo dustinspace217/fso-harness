@@ -493,10 +493,13 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,  # no
     plan = offsets(entries, speed)
     req = launch_request_for(session.load(source_sid), binary, renderer, sound)
     if plan:
-        # the deadline covers what this replay will take: its journal's span at this speed,
-        # plus slack, and never less than the recording's own (G88-1, H88-1: scaling the
-        # deadline by 1/speed grew without bound)
-        req.runtime_sec = max(req.runtime_sec, math.ceil(plan[-1]) + _REPLAY_SLACK_SEC)
+        # the deadline covers what this replay will take, plus slack, and never less than the
+        # recording's own (G88-1). Under align time or frame, held entries wait for their
+        # recorded mission time whatever the speed, so speed above 1 does not shorten the span
+        # (W88-2). _SPEED_MIN keeps 1/speed bounded (H88-1).
+        span = entries[-1]["t"] - entries[0]["t"]
+        need = plan[-1] if align == "wall" else span / min(speed, 1.0)
+        req.runtime_sec = max(req.runtime_sec, math.ceil(need) + _REPLAY_SLACK_SEC)
     try:
         launched = launcher.launch(req)
     except HarnessError as e:
@@ -525,7 +528,12 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,  # no
         if err is e:
             raise
         raise err from e
+    if sound is False and session.load(source_sid).sound:
+        # the run being repeated had sound and this one has none: say so (W88-1)
+        launched["warnings"] = [*(launched.get("warnings") or []), "recorded with --sound, "
+                                "replayed silent (--no-sound): audio timing differs"]
     return {"id": new, "replayed": len(entries), "held": held_n, "align": align,
+            "sound": launched.get("sound"),
             "skipped": skipped, "uncertain": uncertain,
             "repeatability": launched.get("repeatability"),
             "warnings": launched.get("warnings") or [],
@@ -586,7 +594,8 @@ def _cli_journal(args: argparse.Namespace) -> dict:
 def _cfg_replay(p: argparse.ArgumentParser) -> None:
     """Add the `replay` verb's arguments."""
     p.add_argument("source_id")
-    p.add_argument("--speed", type=float, default=1.0, help="2 = twice as fast")
+    p.add_argument("--speed", type=float, default=1.0,
+                   help="2 = twice as fast; at least 0.01 (100 times slower)")
     p.add_argument("--binary", help="replay on another engine build")
     p.add_argument("--renderer", choices=("opengl", "vulkan"))
     p.add_argument("--align", choices=ALIGNS, default="time",

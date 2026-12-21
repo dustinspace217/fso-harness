@@ -312,6 +312,7 @@ def test_the_seed_check_reads_the_build_scan(monkeypatch, tmp_path):
                             lambda b: {"flags": flags, "hooks": [], "scanned": scanned})
     b = tmp_path / "fs2_open"
     b.write_bytes(b"x")
+    b.chmod(0o755)
     scan({"-seed": True})
     launcher.check_takes_seed(str(b))
     scan({})
@@ -361,7 +362,7 @@ def test_require_seed_names_the_real_reason(tmp_runtime, monkeypatch):
 def test_the_seed_check_names_a_missing_file(tmp_path):
     with pytest.raises(HarnessError) as e:
         launcher.check_takes_seed(str(tmp_path / "nope"))
-    assert e.value.code == EXIT_USAGE and "no engine file" in e.value.message
+    assert e.value.code == EXIT_USAGE and "not an executable file" in e.value.message
 
 
 def test_the_replay_verb_skips_the_seed_check_unless_asked_and_passes_no_sound(tmp_runtime,
@@ -397,7 +398,11 @@ def test_replay_launches_with_the_sound_and_runtime_it_was_asked_for(tmp_runtime
     assert "--no-sound" in e.value.hint and "launch without --sound" in e.value.hint
     with pytest.raises(HarnessError) as e:
         record.replay(s.id, speed=2)
-    assert seen[-1].runtime_sec == 1800                      # a fast replay keeps the floor
+    # W88-2: held entries wait for their mission time, so speed 2 does not halve the span
+    assert seen[-1].runtime_sec == 2000 + 600
+    with pytest.raises(HarnessError) as e:
+        record.replay(s.id, speed=2, align="wall")
+    assert seen[-1].runtime_sec == 1800                      # wall: 1000 s + slack < floor
     with pytest.raises(HarnessError) as e:
         record.replay(s.id, sound=False)
     assert seen[-1].sound is False and "--no-sound" not in e.value.hint
@@ -413,8 +418,25 @@ def test_a_speed_that_cannot_be_replayed_is_refused(speed):
     with pytest.raises(HarnessError) as e:
         record.offsets([{"t": 0.0}], speed)
     assert e.value.code == EXIT_USAGE
+    assert record.offsets([{"t": 0.0}, {"t": 1.0}], 0.01) == [0.0, 100.0]   # W88-7: the edge
 
 
 def test_the_replay_floor_is_the_launchs_default():
     # H88-4: one number in two places
     assert launcher.LaunchRequest.runtime_sec == record._REPLAY_RUNTIME_MIN
+
+
+def test_a_silent_replay_of_a_sound_recording_says_so_and_an_empty_journal_launches(
+        tmp_runtime, monkeypatch):
+    # W88-1: the reply carries the launch's sound and a warning; W88-7: no runnable entries
+    s = _s()
+    s.sound = True
+    session.save(s)
+    seen, new = [], _s()
+    session.save(new)
+    monkeypatch.setattr(launcher, "launch", lambda req: seen.append(req) or
+                        {"id": new.id, "warnings": None, "sound": None})
+    monkeypatch.setattr(record, "load", lambda sid: [])
+    r = record.replay(s.id, sound=False)
+    assert r["sound"] is None and seen[-1].runtime_sec == 1800
+    assert any("replayed silent" in w for w in r["warnings"])

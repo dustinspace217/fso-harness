@@ -454,3 +454,11 @@ def test_the_renderer_compare_verb_checks_the_seed_only_when_asked(monkeypatch):
     args.require_seed = False
     compare._cli_rc(args)
     assert calls == [["/x"], "ran", "ran"]
+
+
+def test_a_launch_that_is_not_an_object_is_a_usage_error():
+    # W88-10: a JSON list gave a traceback
+    with pytest.raises(HarnessError) as e:
+        compare._launch_object("[]")
+    assert e.value.code == compare.EXIT_USAGE
+    assert compare._launch_object('{"mission": "x"}') == {"mission": "x"}
