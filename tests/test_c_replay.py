@@ -243,3 +243,200 @@ def test_replay_cancelled_in_its_wait_stops_the_new_session(src, monkeypatch, ca
         record.replay(src["src"].id, speed=1000)
     assert e.value is cancel                       # re-raised unchanged, exit code intact
     assert src["stopped"] == [src["new"].id]
+
+
+# ---- issue #88: a replay is the run it claims to repeat, or says why not ---------------------
+
+@pytest.mark.parametrize("role", launcher.ROLES)
+@pytest.mark.parametrize("match", ["m1234567", None])
+def test_a_multiplayer_recording_is_refused_not_replayed_as_single_player(tmp_runtime, role,
+                                                                          match):
+    s = _s()
+    s.match, s.role = match, role
+    with pytest.raises(HarnessError) as e:
+        record.launch_request_for(s)
+    assert e.value.code == EXIT_REFUSED and f"multiplayer {role}" in e.value.message
+
+
+def test_a_sound_recording_replays_with_sound(tmp_runtime):
+    s = _s()
+    s.sound = True
+    assert record.launch_request_for(s).sound is True
+    assert record.launch_request_for(_s()).sound is False
+    assert record.launch_request_for(s, sound=False).sound is False      # C88-1: --no-sound
+
+
+def test_the_runtime_and_the_desktop_choice_are_carried(tmp_runtime):
+    # C88-7: a long recording replayed under the 1800 s default was ended mid-replay
+    s = _s()
+    s.runtime_sec, s.visible = 7200, True
+    req = record.launch_request_for(s)
+    assert (req.runtime_sec, req.visible) == (7200, True)
+    old = _s()
+    old.runtime_sec = None                                   # an older record has none
+    assert record.launch_request_for(old).runtime_sec == 1800
+    short = _s()
+    short.runtime_sec = 120                                  # G88-1: never below the default
+    assert record.launch_request_for(short).runtime_sec == 1800
+
+
+def _seeded(seed):
+    s = _s()
+    s.switches["seed"] = seed
+    session.save(s)
+    return s
+
+
+def test_require_seed_refuses_an_unseeded_recording_or_a_build_without_seed(tmp_runtime,
+                                                                           monkeypatch):
+    seen = []
+    monkeypatch.setattr(launcher, "check_takes_seed", seen.append)
+    with pytest.raises(HarnessError) as e:
+        record.require_seed(_seeded(None).id)
+    assert e.value.code == EXIT_REFUSED and "ran unseeded" in e.value.message and seen == []
+    s = _seeded(1234)
+    record.require_seed(s.id)
+    record.require_seed(s.id, "/other/build")
+    assert seen == ["/bin/true", "/other/build"]
+    old = _s()                                       # C88-6: an older record's -seed extra arg
+    old.extra_args = ["-seed", "77"]
+    session.save(old)
+    record.require_seed(old.id)
+    assert seen[-1] == "/bin/true"
+    assert not list((paths.runtime_root() / "shadows").glob("*"))   # no folder made by asking
+
+
+def test_the_seed_check_reads_the_build_scan(monkeypatch, tmp_path):
+    def scan(flags, scanned=True):
+        monkeypatch.setattr(launcher.features, "of",
+                            lambda b: {"flags": flags, "hooks": [], "scanned": scanned})
+    b = tmp_path / "fs2_open"
+    b.write_bytes(b"x")
+    b.chmod(0o755)
+    scan({"-seed": True})
+    launcher.check_takes_seed(str(b))
+    scan({})
+    with pytest.raises(HarnessError) as e:
+        launcher.check_takes_seed(str(b))
+    assert e.value.code == EXIT_REFUSED and "no -seed" in e.value.message
+    scan({"-seed": True}, scanned=False)
+    with pytest.raises(HarnessError) as e:
+        launcher.check_takes_seed(str(b))
+    assert "could not be scanned" in e.value.message
+
+
+def test_the_replay_verb_checks_the_seed_before_it_launches(tmp_runtime, monkeypatch):
+    order = []
+    monkeypatch.setattr(record, "require_seed", lambda sid, b: order.append(("seed", sid, b)))
+    monkeypatch.setattr(record, "replay", lambda *a, **k: order.append(("replay", k)) or {})
+    args = type("A", (), {"source_id": "s1", "speed": 1.0, "binary": None, "renderer": None,
+                          "align": "time", "require_seed": True, "no_sound": False})()
+    record._cli_replay(args)
+    assert order == [("seed", "s1", None), ("replay", {"sound": None})]    # G88-4
+
+
+def test_require_seed_names_the_real_reason(tmp_runtime, monkeypatch):
+    # C88-2: a multiplayer or qtFRED recording is not "unseeded, record again"
+    monkeypatch.setattr(launcher, "check_takes_seed", lambda b: None)
+    mp = _seeded(None)
+    mp.role = "host"
+    session.save(mp)
+    with pytest.raises(HarnessError) as e:
+        record.require_seed(mp.id)
+    assert "multiplayer host" in e.value.message
+    fred = _seeded(None)
+    fred.kind = "qtfred"
+    session.save(fred)
+    with pytest.raises(HarnessError) as e:
+        record.require_seed(fred.id)
+    assert "qtfred session" in e.value.message
+    # C88-5: a seed asked of a build that could not be scanned
+    blind = _seeded(5)
+    blind.switches["features"] = {"scanned": False}
+    session.save(blind)
+    with pytest.raises(HarnessError) as e:
+        record.require_seed(blind.id)
+    assert "could not be scanned" in e.value.message
+
+
+def test_the_seed_check_names_a_missing_file(tmp_path):
+    with pytest.raises(HarnessError) as e:
+        launcher.check_takes_seed(str(tmp_path / "nope"))
+    assert e.value.code == EXIT_USAGE and "not an executable file" in e.value.message
+
+
+def test_the_replay_verb_skips_the_seed_check_unless_asked_and_passes_no_sound(tmp_runtime,
+                                                                            monkeypatch):
+    # C88-6: an `if True:` mutant of the wrapper would refuse every unscanned build
+    calls = []
+    monkeypatch.setattr(record, "require_seed", lambda sid, b: calls.append("seed"))
+    monkeypatch.setattr(record, "replay", lambda *a, **k: calls.append(("replay", k)) or {})
+    args = type("A", (), {"source_id": "s1", "speed": 1.0, "binary": None, "renderer": None,
+                          "align": "time", "require_seed": False, "no_sound": True})()
+    record._cli_replay(args)
+    assert calls == [("replay", {"sound": False})]
+
+
+def test_replay_launches_with_the_sound_and_runtime_it_was_asked_for(tmp_runtime, monkeypatch):
+    # G88-5 and G88-1: what reaches the launch, and G88-2: a sound failure names --no-sound
+    s = _s()
+    s.sound, s.runtime_sec = True, 120
+    session.save(s)
+    seen = []
+
+    def launch(req):
+        seen.append(req)
+        raise HarnessError(EXIT_REFUSED, "no sink", "launch without --sound")
+    monkeypatch.setattr(launcher, "launch", launch)
+    # a journal whose last entry is 2000 recorded seconds in
+    monkeypatch.setattr(record, "_runnable", lambda rows: ([{"t": 0.0}, {"t": 2000.0}], [], []))
+    monkeypatch.setattr(record, "load", lambda sid: [])
+    with pytest.raises(HarnessError) as e:
+        record.replay(s.id, speed=0.7)
+    # ceil(2000 / 0.7) + 600 slack; never below the recording's (H88-6: not floor, not 1/speed)
+    assert seen[-1].sound is True and seen[-1].runtime_sec == 2858 + 600
+    assert "--no-sound" in e.value.hint and "launch without --sound" in e.value.hint
+    with pytest.raises(HarnessError) as e:
+        record.replay(s.id, speed=2)
+    # W88-2: held entries wait for their mission time, so speed 2 does not halve the span
+    assert seen[-1].runtime_sec == 2000 + 600
+    with pytest.raises(HarnessError) as e:
+        record.replay(s.id, speed=2, align="wall")
+    assert seen[-1].runtime_sec == 1800                      # wall: 1000 s + slack < floor
+    with pytest.raises(HarnessError) as e:
+        record.replay(s.id, sound=False)
+    assert seen[-1].sound is False and "--no-sound" not in e.value.hint
+    quiet = _s()                                             # not a sound recording: no hint
+    session.save(quiet)
+    with pytest.raises(HarnessError) as e:
+        record.replay(quiet.id)
+    assert "--no-sound" not in e.value.hint
+
+
+@pytest.mark.parametrize("speed", [0, -1, float("nan"), float("inf"), 0.001])
+def test_a_speed_that_cannot_be_replayed_is_refused(speed):
+    with pytest.raises(HarnessError) as e:
+        record.offsets([{"t": 0.0}], speed)
+    assert e.value.code == EXIT_USAGE
+    assert record.offsets([{"t": 0.0}, {"t": 1.0}], 0.01) == [0.0, 100.0]   # W88-7: the edge
+
+
+def test_the_replay_floor_is_the_launchs_default():
+    # H88-4: one number in two places
+    assert launcher.LaunchRequest.runtime_sec == record._REPLAY_RUNTIME_MIN
+
+
+def test_a_silent_replay_of_a_sound_recording_says_so_and_an_empty_journal_launches(
+        tmp_runtime, monkeypatch):
+    # W88-1: the reply carries the launch's sound and a warning; W88-7: no runnable entries
+    s = _s()
+    s.sound = True
+    session.save(s)
+    seen, new = [], _s()
+    session.save(new)
+    monkeypatch.setattr(launcher, "launch", lambda req: seen.append(req) or
+                        {"id": new.id, "warnings": None, "sound": None})
+    monkeypatch.setattr(record, "load", lambda sid: [])
+    r = record.replay(s.id, sound=False)
+    assert r["sound"] is None and seen[-1].runtime_sec == 1800
+    assert any("replayed silent" in w for w in r["warnings"])

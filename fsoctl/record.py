@@ -18,6 +18,7 @@ randomness from the clock, so two runs drift apart; `diverge` shows where.
 """
 import argparse
 import json
+import math
 import secrets
 import time
 from pathlib import Path
@@ -145,6 +146,12 @@ def load(sid: str) -> list[dict]:
     return out
 
 
+_SPEED_MIN = 0.01        # 100 times slower than recorded at most
+# What a replay's deadline allows beyond its journal's span: the launch's ready wait (240 s by
+# default) and the last entries' own run time.
+_REPLAY_SLACK_SEC = 600
+
+
 def offsets(entries: list[dict], speed: float = 1.0) -> list[float]:
     """Return when to dispatch each entry, in seconds after the first: (t_i - t_0) / speed.
 
@@ -153,8 +160,11 @@ def offsets(entries: list[dict], speed: float = 1.0) -> list[float]:
     and the replay drifted later with every step. Offsets are targets on one clock; replay sleeps
     only what remains until the next target, and not at all when it is already late.
     """
-    if speed <= 0:
-        raise HarnessError(EXIT_USAGE, f"bad speed {speed}", "use a positive number, 1 = real time")
+    # finite and not absurdly slow: nan passed the old check, and a replay's deadline grows
+    # with 1/speed (H88-1)
+    if not (math.isfinite(speed) and speed >= _SPEED_MIN):
+        raise HarnessError(EXIT_USAGE, f"bad speed {speed}",
+                           f"use a number from {_SPEED_MIN} up, 1 = real time")
     if not entries:
         return []
     t0 = entries[0]["t"]
@@ -188,17 +198,38 @@ def _replay_pilot_source(sess: session.Session, players: Path) -> str:
     return str(at_launch) if at_launch.is_dir() else str(players)
 
 
+def _refuse_unreplayable(sess: session.Session) -> None:
+    """Raise EXIT_REFUSED for a recording a replay cannot repeat: a multiplayer one (rebuilt it
+    would be a single-player session, its match and role dropped, saying nothing; issue #88; a
+    replay that joins a match needs every player replayed together, which does not exist yet)."""
+    if sess.role is not None:
+        raise HarnessError(EXIT_REFUSED, f"session {sess.id} was a multiplayer {sess.role}: "
+                           "replaying a match is not supported yet", "replay a single-player "
+                           "recording, or launch the match again by hand")
+
+
+def _recorded_seed(sess: session.Session) -> int | None:
+    """The seed a recording ran with: the launch's switch, or for an older record the -seed in
+    its extra args. One rule for launch_request_for and require_seed (C88-3)."""
+    return sess.switches.get("seed") or split_seed(list(sess.extra_args))[1]
+
+
+_REPLAY_RUNTIME_MIN = 1800      # the launch's own default deadline, seconds
+
+
 def launch_request_for(sess: session.Session, binary: str | None = None,
-                       renderer: str | None = None):
-    """Rebuild the LaunchRequest a session was started with (optionally another binary/renderer).
+                       renderer: str | None = None, sound: bool | None = None):
+    """Rebuild the LaunchRequest a session was started with (optionally another binary/renderer,
+    and sound off with sound=False).
 
     An existing pilot is copied again from the source session's copy of the pilot as it was at
     launch (launcher.PILOT_AT_LAUNCH), or for an older record from its private prefs folder.
     """
     from .launcher import LaunchRequest  # noqa: PLC0415 - launcher imports channel imports record
+    _refuse_unreplayable(sess)
     sw = sess.switches
     players = session.prefs_dir(sess) / "data" / "players"
-    extra, old_seed = split_seed(list(sess.extra_args))
+    extra, _ = split_seed(list(sess.extra_args))
     return LaunchRequest(
         binary=binary or sess.binary, mission=sess.mission, mods=list(sess.mods),
         renderer=renderer or sess.renderer, width=sess.width, height=sess.height,
@@ -219,7 +250,14 @@ def launch_request_for(sess: session.Session, binary: str | None = None,
         display=sess.display_server or ("xvfb" if platform.NAME == "linux" else "auto"),
         # The recorded seed, so the replay draws the same random numbers (an unseeded or older
         # record has none: 0 keeps the replay unseeded too, rather than inventing one).
-        seed=sw.get("seed") or old_seed or 0)
+        seed=_recorded_seed(sess) or 0,
+        # Sound as recorded: a --sound session replayed silent changed without saying so (#88);
+        # the caller turns it off by asking (replay --no-sound), never silently (C88-1)
+        sound=sess.sound if sound is None else sound,
+        # The runner's deadline, never below the 1800 s default (a long recording replayed under
+        # it was ended mid-replay, C88-7; a short one carried exactly cut a slower replay short,
+        # G88-1; replay() scales it for speed), and the Windows desktop choice, as recorded
+        runtime_sec=max(_REPLAY_RUNTIME_MIN, sess.runtime_sec or 0), visible=sess.visible)
 
 
 def _replay_cwd(sess: session.Session) -> str | None:
@@ -434,8 +472,9 @@ def check_align(align: str) -> str:
     return align
 
 
-def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,
-           renderer: str | None = None, align: str = "time") -> dict:
+def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,  # noqa: PLR0913
+           renderer: str | None = None, align: str = "time", *,
+           sound: bool | None = None) -> dict:
     """Launch a new session like `source_sid` and re-issue its journal; return the new id.
 
     align (ALIGNS): "time" or "frame" hold each entry that carries a gameplay stamp until the
@@ -444,13 +483,33 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,
     Returns {"id", "replayed", "held", "align", "skipped", "uncertain", "note"} (see _runnable),
     with "repeatability", "released_late" and the new launch's own "warnings".
     On any failure after the launch the new session is stopped and the error carries its id, and
-    the launch's warnings as "launch_warnings", in details.
+    the launch's warnings as "launch_warnings", in details. sound=False replays a --sound
+    recording silent (the escape when its sound cannot start; None keeps the recording's).
+    --require-seed: call require_seed() first (the CLI does).
     """
     from . import launcher  # noqa: PLC0415 - launcher imports channel imports record
     check_align(align)
     entries, skipped, uncertain = _runnable(load(source_sid))
     plan = offsets(entries, speed)
-    launched = launcher.launch(launch_request_for(session.load(source_sid), binary, renderer))
+    req = launch_request_for(session.load(source_sid), binary, renderer, sound)
+    if plan:
+        # the deadline covers what this replay will take, plus slack, and never less than the
+        # recording's own (G88-1). Under align time or frame, held entries wait for their
+        # recorded mission time whatever the speed, so speed above 1 does not shorten the span
+        # (W88-2). _SPEED_MIN keeps 1/speed bounded (H88-1).
+        span = entries[-1]["t"] - entries[0]["t"]
+        need = plan[-1] if align == "wall" else span / min(speed, 1.0)
+        req.runtime_sec = max(req.runtime_sec, math.ceil(need) + _REPLAY_SLACK_SEC)
+    try:
+        launched = launcher.launch(req)
+    except HarnessError as e:
+        if req.sound:
+            # the launch's sound errors say "launch without --sound", which replay has no
+            # flag for; name the one it has, worded so it is not read as the cause of every
+            # error (G88-2, H88-2)
+            e.hint = (f"{e.hint}; " if e.hint else "") + ("if the sound is what failed, replay "
+                                                         "with --no-sound (no_sound=true)")
+        raise
     new = launched["id"]
     held_n = 0
     try:
@@ -469,11 +528,39 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,
         if err is e:
             raise
         raise err from e
+    if sound is False and session.load(source_sid).sound:
+        # the run being repeated had sound and this one has none: say so (W88-1)
+        launched["warnings"] = [*(launched.get("warnings") or []), "recorded with --sound, "
+                                "replayed silent (--no-sound): audio timing differs"]
     return {"id": new, "replayed": len(entries), "held": held_n, "align": align,
+            "sound": launched.get("sound"),
             "skipped": skipped, "uncertain": uncertain,
             "repeatability": launched.get("repeatability"),
             "warnings": launched.get("warnings") or [],
             "released_late": _released_late(new) if held_n else [], "note": REPLAY_NOTE}
+
+
+def require_seed(source_sid: str, binary: str | None = None) -> None:
+    """--require-seed for replay (issue #88): refuse, before the launch, a recording that ran
+    unseeded or a build that cannot take its seed. The CLI (and so the MCP tool) runs it before
+    replay(); a Python caller calls it."""
+    from . import launcher  # noqa: PLC0415 - launcher imports channel imports record
+    # the seed as launch_request_for reads it; not by calling it, which may make a shadow folder
+    sess = session.load(source_sid)
+    _refuse_unreplayable(sess)                    # before "unseeded", which would mislead (C88-2)
+    if sess.kind != "game":
+        raise HarnessError(EXIT_REFUSED, f"session {source_sid} is a {sess.kind} session, which "
+                           "takes no seed (--require-seed)", "drop --require-seed")
+    if not _recorded_seed(sess):
+        raise HarnessError(EXIT_REFUSED, f"session {source_sid} ran unseeded, so its replay "
+                           "cannot repeat its random numbers (--require-seed)",
+                           "record again on a build that takes -seed")
+    if (sess.switches.get("features") or {}).get("scanned") is False:
+        # a seed was asked of a build that could not be scanned: whether it took it is unknown
+        raise HarnessError(EXIT_REFUSED, f"session {source_sid}'s build could not be scanned, so "
+                           "whether it took its seed is unknown (--require-seed)",
+                           "record again on an unpacked build")
+    launcher.check_takes_seed(binary or sess.binary)
 
 
 def _released_late(sid: str) -> list:
@@ -507,15 +594,23 @@ def _cli_journal(args: argparse.Namespace) -> dict:
 def _cfg_replay(p: argparse.ArgumentParser) -> None:
     """Add the `replay` verb's arguments."""
     p.add_argument("source_id")
-    p.add_argument("--speed", type=float, default=1.0, help="2 = twice as fast")
+    p.add_argument("--speed", type=float, default=1.0,
+                   help="2 = twice as fast; at least 0.01 (100 times slower)")
     p.add_argument("--binary", help="replay on another engine build")
     p.add_argument("--renderer", choices=("opengl", "vulkan"))
     p.add_argument("--align", choices=ALIGNS, default="time",
                    help="time (default): hold each gameplay action until its recorded mission "
                    "time; frame: until its gameplay frame; wall: recorded wall-clock offsets")
+    p.add_argument("--require-seed", action="store_true",
+                   help="refuse an unseeded recording or a build that cannot take the seed")
+    p.add_argument("--no-sound", action="store_true",
+                   help="replay a --sound recording silent (when its sound cannot start)")
 
 
 @register("replay", "launch a new session and re-issue a recorded session's actions", _cfg_replay)
 def _cli_replay(args: argparse.Namespace) -> dict:
     """CLI wrapper for replay()."""
-    return replay(args.source_id, args.speed, args.binary, args.renderer, args.align)
+    if args.require_seed:
+        require_seed(args.source_id, args.binary)
+    return replay(args.source_id, args.speed, args.binary, args.renderer, args.align,
+                  sound=False if args.no_sound else None)

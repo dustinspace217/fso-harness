@@ -440,3 +440,55 @@ def test_an_unread_part_is_named_as_not_compared_not_as_a_difference():
     snap["state_diffs"].append({"kind": "event", "name": "E", "a": "pending", "b": "true"})
     r = compare._verdict(a, b, {"t": snap}, compare._DEFAULT_TOL)
     assert r["not_identical_because"][0] == "t: 1 state difference(s)"
+
+
+def test_compare_require_seed_refuses_before_any_launch(monkeypatch):
+    # issue #88: a build without -seed runs unseeded whatever compare asks
+    checked = []
+    monkeypatch.setattr(compare.launcher, "check_takes_seed", checked.append)
+    compare.require_seed({}, ["/a", "/b"])
+    assert checked == ["/a", "/b"]
+    with pytest.raises(HarnessError) as e:
+        compare.require_seed({"seed": 0}, ["/a"])
+    assert "seed" in e.value.message
+    order = []
+    monkeypatch.setattr(compare, "require_seed", lambda launch, bins: order.append(bins))
+    monkeypatch.setattr(compare, "compare", lambda *a: order.append("ran") or {})
+    monkeypatch.setattr(compare, "_load_steps", lambda path: [{"snapshot": "t"}])
+    args = type("A", (), {"a": "/a", "b": "/b", "launch": "{}", "steps": "s.json",
+                          "pos_tol": 1.0, "hull_tol": 1.0, "image_tol": 0.01,
+                          "require_seed": True})()
+    compare._cli_compare(args)
+    assert order == [["/a", "/b"], "ran"]
+    args.require_seed = False                     # C88-6: not checked unless asked
+    order.clear()
+    compare._cli_compare(args)
+    assert order == ["ran"]
+
+
+def test_compare_require_seed_refuses_launches_that_take_no_seed():
+    for launch in ({"kind": "qtfred"}, {"role": "host"}):
+        with pytest.raises(HarnessError) as e:
+            compare.require_seed(launch, [])
+        assert "takes no seed" in e.value.message
+
+
+def test_the_renderer_compare_verb_checks_the_seed_only_when_asked(monkeypatch):
+    calls = []
+    monkeypatch.setattr(compare, "require_seed", lambda launch, bins: calls.append(bins))
+    monkeypatch.setattr(compare, "renderer_compare", lambda *a: calls.append("ran") or {})
+    monkeypatch.setattr(compare, "_load_steps", lambda path: [{"snapshot": "t"}])
+    args = type("A", (), {"binary": "/x", "launch": "{}", "steps": "s.json",
+                          "require_seed": True})()
+    compare._cli_rc(args)
+    args.require_seed = False
+    compare._cli_rc(args)
+    assert calls == [["/x"], "ran", "ran"]
+
+
+def test_a_launch_that_is_not_an_object_is_a_usage_error():
+    # W88-10: a JSON list gave a traceback
+    with pytest.raises(HarnessError) as e:
+        compare._launch_object("[]")
+    assert e.value.code == compare.EXIT_USAGE
+    assert compare._launch_object('{"mission": "x"}') == {"mission": "x"}
