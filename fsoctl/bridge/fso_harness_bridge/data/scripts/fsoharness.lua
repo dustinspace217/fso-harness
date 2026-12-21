@@ -342,16 +342,19 @@ end
 -- frames and so this function again; a nested pass would tick the same timers inside the outer
 -- one's call and its `keep` would then be overwritten by the outer one's, losing any timer a
 -- command added meanwhile (issue #89 QA FR-4). Timers added during the pass are appended to the
--- table being walked, so ipairs reaches and keeps them. H.in_dialog is put back after each tick
--- for the same reason: a nested dialog frame set it.
+-- table being walked, so ipairs reaches and keeps them. So no timer runs while a popup opened
+-- from inside a tick is up (none needs to: answer_popup and dismiss_popups act in handle_popup,
+-- outside this pass). H.in_dialog and H.popup are put back after each tick: a nested dialog
+-- frame set them. `ticking` is file-local so no other code (agent Lua included) can leave it set.
+local ticking = false
 local function tick_timers()
-	if H.ticking then return end
-	H.ticking = true
-	local outer_dialog = H.in_dialog
+	if ticking then return end
+	ticking = true
+	local outer_dialog, outer_popup = H.in_dialog, H.popup
 	local keep = {}
 	for _, t in ipairs(H.timers) do
 		local ok, done = pcall(t.tick)
-		H.in_dialog = outer_dialog
+		H.in_dialog, H.popup = outer_dialog, outer_popup
 		if not ok then
 			H.note_error(done)
 			if t.on_error then
@@ -363,7 +366,7 @@ local function tick_timers()
 		end
 	end
 	H.timers = keep
-	H.ticking = false
+	ticking = false
 end
 
 -- Run the current state's hooks that have not yet run cleanly, each in its own pcall so one
@@ -1926,7 +1929,9 @@ end
 
 -- After the commit: done once the game reaches the sync screen with our mission still named.
 -- While host setup stays up (a refusal: a player still joining when the commit was made, a
--- popup dismiss_popups answered), the commit is made again every HOST_RECOMMIT_SEC.
+-- popup dismiss_popups answered), the commit is made again every HOST_RECOMMIT_SEC. A commit the
+-- engine took but whose state change is slow is then sent twice; the standalone's second mission
+-- sync posts a state it is already in, which the engine ignores (gamesequence.cpp), QA WP-3.
 local function host_setup_committed(P, now)
 	local state = H.state_name()
 	if state == "GS_STATE_MULTI_HOST_SETUP" then
@@ -1944,7 +1949,7 @@ local function host_setup_committed(P, now)
 		end
 		return false
 	end
-	if state ~= "GS_STATE_MULTI_MISSION_SYNC" then
+	if not P.synced_at and state ~= "GS_STATE_MULTI_MISSION_SYNC" then
 		return host_setup_fail("after the commit of " .. P.file .. " the game went to " .. state)
 	end
 	local named = ui.MultiGeneral.getNetGame().MissionFilename
@@ -1953,8 +1958,14 @@ local function host_setup_committed(P, now)
 			.. " (a list packet that came after the commit, or an engine whose commit compared "
 			.. "names the wrong way round: FSO 2024-04-02 to 04-17)")
 	end
+	-- Done once the name has held for HOST_SETUP_SETTLE_SEC past the commit (QA WP-2): a list
+	-- packet the host still handles re-selects item 0 and sends it, and the standalone applies a
+	-- mission option in any state (multi_options.cpp), so the name is watched a little longer.
+	-- The screens after the sync (the briefing, its own sync) all keep the netgame's name.
+	P.synced_at = P.synced_at or now
+	if now - P.synced_at < H.HOST_SETUP_SETTLE_SEC then return false end
 	H.set_switch("multi_mission", "done")
-	H.event("multi mission: " .. P.file .. " committed and on the sync screen")
+	H.event("multi mission: " .. P.file .. " committed, and still named on " .. state)
 	return true
 end
 
@@ -1996,8 +2007,14 @@ local function host_setup_tick(P)
 			.. "); waiting for the server to confirm it")
 		return false
 	end
-	if now - P.count_at < H.HOST_SETUP_SETTLE_SEC then return false end   -- a packet may follow
-	if a_player_is_joining() then return false end                        -- it would be refused
+	P.confirmed_at = P.confirmed_at or now
+	local settled, joining = now - P.count_at >= H.HOST_SETUP_SETTLE_SEC, a_player_is_joining()
+	if not settled or joining then                  -- a packet may follow / it would be refused
+		if now - P.confirmed_at < H.HOST_SETUP_WAIT_SEC then return false end
+		return host_setup_fail((joining and "a player was still joining" or "the mission lists "
+			.. "kept changing") .. " " .. H.HOST_SETUP_WAIT_SEC .. " s after the server confirmed "
+			.. nm.Filename .. "; nothing was committed")
+	end
 	P.file, P.committed_at, P.last_commit, P.commits = nm.Filename, now, now, 1
 	P.committed_frame = H.frames
 	H.switch_status.multi_mission = "committing"

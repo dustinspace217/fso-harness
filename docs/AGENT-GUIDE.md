@@ -603,8 +603,9 @@ becomes the game's host (`mp` MULTIPLAYER_HOST in its `mission` record; the stan
 master), picks the mission on host setup and launches it: its `multi_mission` switch says
 `done` once the game is on the sync screen with that mission, or why not (the engine refusing
 the commit, a mission the game does not list, a server that never confirmed the pick). Launch
-the carrier as the first client: the standalone makes the first player in the host, and a
-second client given `--mission` is refused. Other clients must have joined before the commit:
+the carrier as the first client and wait until its `multi_mission` switch reads `picking`
+before launching the others: the standalone makes the first player IN the host (launch order is
+not join order), and a second client given `--mission` is refused. Other clients must have joined before the commit:
 the bridge waits for any client still joining, but one that arrives after the commit is turned
 away by the engine (a game no longer forming takes no one), and nothing holds host setup open
 for clients not yet launched (issue #90). With a second player the briefing's commit is refused

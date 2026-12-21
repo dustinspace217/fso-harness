@@ -1442,6 +1442,7 @@ test("the_carrier_picks_waits_for_the_server_and_commits_once_the_list_has_settl
 	eq(W.close_calls, nil, "a campaign packet restarts the wait too (it re-selects item 0)")
 	frames(H, 20)
 	eq(W.close_calls, 1, "committed once"); eq(W.committed_mission, "M-01.fs2", "our mission")
+	frames(H, 105)
 	eq(H.switch_status.multi_mission, "done", "done: on the sync screen with our mission named")
 	W.state = "GS_STATE_MAIN_MENU"; frames(H, 1)
 	W.state = "GS_STATE_MULTI_HOST_SETUP"; W.mission_set = nil; frames(H, 40)
@@ -1485,7 +1486,9 @@ test("no_commit_while_a_player_is_still_joining_and_a_refused_commit_is_made_aga
 	eq(W.close_calls, 2, "made again after HOST_RECOMMIT_SEC while host setup stays up")
 	W.commit_refused = nil
 	frames(H, 110)
-	eq(W.close_calls, 3, "and again"); eq(H.switch_status.multi_mission, "done", "then taken")
+	eq(W.close_calls, 3, "and again")
+	frames(H, 105)
+	eq(H.switch_status.multi_mission, "done", "then taken")
 end)
 
 test("a_mission_the_game_does_not_list_fails_by_name_after_the_wait", function(W)
@@ -1539,6 +1542,27 @@ test("a_commit_the_engine_refuses_is_not_done_and_is_never_repeated_inside_its_p
 		.. "setup is still up after 0.2 s and 1 commits (popups since: Please wait until all clients "
 		.. "have finished joining", "says so, with the popup it answered")
 	eq(W.close_calls, 1, "and never committed twice")
+end)
+
+test("a_player_stuck_joining_ends_the_wait_by_name", function(W)
+	local H = hosting(W)
+	H.HOST_SETUP_WAIT_SEC = 0.5
+	W.server_confirms = 0
+	W.net_players = { "Ready To Enter Mission", "Joining" }
+	on_host_setup(W, H, 40)
+	eq(H.switch_status.multi_mission, "failed: a player was still joining 0.5 s after the server "
+		.. "confirmed M-01.fs2; nothing was committed", "said"); eq(W.close_calls, nil, "no commit")
+end)
+
+test("done_waits_until_the_name_has_held_past_the_commit", function(W)
+	local H = hosting(W)
+	W.server_confirms = 0
+	on_host_setup(W, H, 102)
+	eq(W.close_calls, 1, "committed"); eq(H.switch_status.multi_mission, "committing", "not yet done")
+	W.netgame_mission = "Coop-1.fs2"                -- a late list packet's re-selection
+	frames(H, 2)
+	has(H.switch_status.multi_mission, "failed: committed M-01.fs2, but the game is starting "
+		.. "Coop-1.fs2 (a list packet that came after the commit", "caught, not done")
 end)
 
 test("a_refusal_with_no_popup_is_said_as_such", function(W)
