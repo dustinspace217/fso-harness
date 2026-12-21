@@ -168,6 +168,8 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
             launcher.stop(r["id"])
     except HarnessError as e:         # the stop's own failure included
         e.with_launch(r)
+        if outcome:                   # the finding outlives a failed stop (W85-4)
+            e.details["step_outcome"] = outcome
         raise
     return {"id": r["id"], "renderer": r["renderer"], "display_server": r.get("display_server"),
             "repeatability": r.get("repeatability"), "warnings": r.get("warnings") or [],
@@ -239,7 +241,8 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
                    f"{b.get('display_server')}); give both the same --display")
     oa, ob = a.get("step_outcome"), b.get("step_outcome")
     if oa and ob and oa["step"] == ob["step"] and _stop_of(oa) == _stop_of(ob):
-        # the same ending in both runs is not a difference, but what follows was not compared
+        # the same ending in both runs is one line, not two; it still keeps the verdict off
+        # "identical", since the steps after it were not compared (W85-5)
         why.append(f"both runs: {oa['message']} (step_outcomes)")
     else:
         why += [f"run {name}: {o['message']} (step_outcomes)"
@@ -325,8 +328,12 @@ def _run_both(runs: dict[str, tuple[str, str]], launch: dict, steps: list,
             done[failed] = {"warnings": e.details.pop("launch_warnings", None)}
         if warned := _launch_warnings(done):
             e.details["launch_warnings"] = warned
-        # a run that finished with a step outcome before the other one failed (G85-7)
-        if outcomes := {n: r["step_outcome"] for n, r in done.items() if r.get("step_outcome")}:
+        # a run that finished with a step outcome before the other one failed (G85-7), and the
+        # failed run's own outcome when only its stop failed (W85-4)
+        outcomes = {n: r["step_outcome"] for n, r in done.items() if r.get("step_outcome")}
+        if failed and e.details.get("step_outcome"):
+            outcomes[failed] = e.details.pop("step_outcome")
+        if outcomes:
             e.details["step_outcomes"] = outcomes
         raise
 

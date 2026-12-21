@@ -512,3 +512,24 @@ def test_a_finished_runs_outcome_survives_the_other_runs_error(monkeypatch):
         compare._run_both({"a": ("/a", "opengl"), "b": ("/b", "opengl")}, {}, [],
                           compare._DEFAULT_TOL)
     assert e.value.details["run"] == "b" and e.value.details["step_outcomes"] == {"a": _outcome(1)}
+
+
+def test_a_step_outcome_survives_a_stop_that_fails(monkeypatch):
+    # W85-4: the run ended with a step outcome, then launcher.stop raised
+    monkeypatch.setattr(compare.launcher, "launch",
+                        lambda req: {"id": "s1", "renderer": "opengl", "warnings": []})
+
+    def stop(sid):
+        raise HarnessError(EXIT_ENGINE, "stop failed")
+    monkeypatch.setattr(compare.launcher, "stop", stop)
+
+    def run(sid, steps):
+        raise HarnessError(9, _outcome(3)["message"],
+                           details={"step": 3, "reply": {"stopped_because": "collision"},
+                                    "outcome": True, "snapshots": {}})
+    monkeypatch.setattr(compare.scenario, "run", run)
+    with pytest.raises(HarnessError) as e:
+        compare._run_both({"a": ("/a", "opengl"), "b": ("/b", "opengl")}, {}, [],
+                          compare._DEFAULT_TOL)
+    assert e.value.message == "stop failed" and e.value.details["run"] == "a"
+    assert e.value.details["step_outcomes"]["a"]["step"] == 3

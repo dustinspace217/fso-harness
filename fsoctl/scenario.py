@@ -206,7 +206,11 @@ def _do(sid: str, i: int, kind: str, v) -> None:
         xinput.keys(sid, v)
     elif kind == "sleep":
         time.sleep(v)
-    if reply is not None:
+    if kind in ("pilot", "advance", "autopilot", "time"):
+        # by kind, not by "a reply came back": a null or non-object reply is not a pass (W85-1)
+        if not isinstance(reply, dict):
+            raise _outcome_failed(i, kind, f"gave an unreadable reply ({type(reply).__name__})",
+                                  {"reply": reply})
         _check_outcome(i, kind, v, reply)
 
 

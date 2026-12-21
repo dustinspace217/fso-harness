@@ -23,7 +23,8 @@ Always `stop` sessions you started.
    (an advance meant to end on one of its interrupts: `"interrupt"`). A step that ends
    otherwise is a finding about that run: `step_outcomes`, and a line in the verdict; the steps
    after it did not run. An `advance` that ends by time, condition or interrupt leaves the game
-   paused: add `{"time": {"resume": true}}` before a `pilot` step after it.
+   paused (unless it set `pause_after: false`): add `{"time": {"resume": true}}` before a
+   `pilot` or a `wait_for` `mission_time` step after it.
 2. `compare` with `a` = master build, `b` = branch build, `launch` = `{"mods": [...], "mission": "..."}`.
    For a branch you do not trust add `"network": "sandbox"` to `launch`; without it both run as you.
 3. Look at `state_diffs` (ship list, goals, events are the strong signals; positions drift a

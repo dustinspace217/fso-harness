@@ -43,6 +43,9 @@ from fsoctl.errors import EXIT_FAILED, EXIT_USAGE, HarnessError
     ([{"time": {"compression": "200"}}], "step 0"),
     ([{"time": {"compression": 5}}], "step 0"),
     ([{"time": {"pause": "false"}}], "step 0"),
+    # W85-2: every wait is bounded (JSON allows Infinity)
+    ([{"advance": {"seconds": 1, "timeout": float("inf")}}], "step 0"),
+    ([{"advance": {"seconds": 1, "timeout": 3601}}], "step 0"),
 ])
 def test_scenario_validation_names_the_bad_step(steps, where):
     with pytest.raises(HarnessError) as e:
@@ -121,8 +124,9 @@ def test_an_advance_step_must_meet_its_condition_or_run_its_time(monkeypatch):
     _run_with(monkeypatch, advance_reply={"stopped_because": "time"})
     assert scenario.run("s1", [{"advance": {"seconds": 5}}]) == {}
     _run_with(monkeypatch, advance_reply={"stopped_because": "popup"})
-    with pytest.raises(HarnessError):
+    with pytest.raises(HarnessError) as e:
         scenario.run("s1", [{"advance": {"seconds": 5}}])
+    assert e.value.code == EXIT_FAILED and e.value.details["outcome"] is True   # W85-10
 
 
 def _state(**ships):
@@ -241,3 +245,12 @@ def test_the_hint_is_json_and_only_for_a_word_a_step_may_expect(monkeypatch):
     with pytest.raises(HarnessError) as e:
         scenario.run("s1", [{"pilot": {"seconds": 1}}])
     assert "expect_stop" not in e.value.hint
+
+
+@pytest.mark.parametrize("reply", [None, ["x"], "ok"])
+def test_a_missing_or_unreadable_reply_is_not_a_pass(monkeypatch, reply):
+    # W85-1: "no reply came back" used to mean "nothing to check"
+    _run_with(monkeypatch, pilot_reply=reply)
+    with pytest.raises(HarnessError) as e:
+        scenario.run("s1", [{"pilot": {"seconds": 1}}])
+    assert e.value.code == EXIT_FAILED and "unreadable reply" in e.value.message

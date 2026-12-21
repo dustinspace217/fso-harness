@@ -329,6 +329,9 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
     return HarnessError(EXIT_TIMEOUT, f"{err.message}; {note}", hint, details=details)
 
 
+_ADVANCE_TIMEOUT_MAX = 3600     # the longest wall-clock wait an advance may ask for (W85-2)
+
+
 def check_advance(req: Advance) -> dict | None:
     """Return the bridge's `until` (None without until_kind), or raise for what can be told
     wrong without a session: no seconds and no until, seconds not a number in (0, max],
@@ -350,9 +353,10 @@ def check_advance(req: Advance) -> dict | None:
         raise HarnessError(EXIT_USAGE, "pause_after must be true or false",
                            f"got {req.pause_after!r}")
     timeout_ok = isinstance(req.timeout, int | float) and not isinstance(req.timeout, bool)
-    if req.timeout is not None and not (timeout_ok and req.timeout > 0):
-        raise HarnessError(EXIT_USAGE, "timeout must be a positive number of seconds",
-                           f"got {req.timeout!r}")
+    # finite and capped: every wait is bounded (Power of Ten rule 2; JSON allows Infinity, W85-2)
+    if req.timeout is not None and not (timeout_ok and 0 < req.timeout <= _ADVANCE_TIMEOUT_MAX):
+        raise HarnessError(EXIT_USAGE, f"timeout must be a number of seconds in "
+                           f"(0, {_ADVANCE_TIMEOUT_MAX}]", f"got {req.timeout!r}")
     return None if req.until_kind is None else _until(None, req.until_kind, req.until_value)
 
 
