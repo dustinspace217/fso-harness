@@ -36,7 +36,7 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   with a literal path in any form are read, one level deep; every other load named by its
   global name (a path built at run time, loadstring, load, require, a loader used as a value),
   a loader reached through `_G`/rawget/getfenv/package, sexp text that can run script-eval, and
-  whatever a read file loads, is listed as not checked, and `lua --require-checked` refuses
+  whatever a read file loads (unless read already), is listed as not checked, and `lua --require-checked` refuses
   such code (a long-bracket load ended a Windows session 2026-11-17). Still unseen: a loader
   held in a variable by an alias the text does not show. Never widen an exemption without a
   red test.

@@ -322,8 +322,8 @@ def test_a_sibling_already_read_is_not_listed_again_and_own_loads_come_first(tmp
                          f"{p}: require at line 2 (code or module loaded at run time)"]
     me = _write(tmp_path / "me.lua", "")
     me_text = f'dofile("{me}")'
-    Path(me).write_text(me_text, encoding="utf-8")                 # loads itself: listed
-    assert lua_check.check(me_text, _api_file(tmp_path))[1] == [f"{me}: {me}"]
+    Path(me).write_text(me_text, encoding="utf-8")         # loads itself: it was read (H86-5)
+    assert lua_check.check(me_text, _api_file(tmp_path))[1] == []
 
 
 def test_a_loaded_files_own_loads_are_listed_and_the_list_is_capped(tmp_path):
@@ -697,6 +697,11 @@ def test_every_literal_load_form_is_read(tmp_path, form):
     ("package.loaders[2]('m')", "package.loaders at line 1"),
     ('x = "a"..loadstring(s)()', "loadstring at line 1"),
     ('dofile("{p}"', "dofile at line 1"),                       # G86-9: unclosed call
+    ('_G.mn.runSEXP("( script-eval \'x\' )")', "_G.mn.runSEXP at line 1"),     # H86-2
+    ('mn["runSEXP"]("( script-eval \'x\' )")', "mn[ at line 1"),
+    ("package.loaded._G.dofile(p)", "package.loaded at line 1"),             # H86-3
+    ("local r = debug.getregistry()", "debug.getregistry at line 1"),
+    ('mn . runSEXP("( script-eval \'x\' )")', "mn.runSEXP at line 1"),     # MU-c: spaced
 ])
 def test_every_other_load_is_listed_as_not_checked(tmp_path, code, listed):
     # issue #86: a path built at run time, code from loadstring/load and modules from require
@@ -766,3 +771,33 @@ def test_a_quoted_path_is_read_only_when_its_text_is_what_the_engine_opens(tmp_p
 def test_a_method_named_like_a_loader_is_not_a_load(tmp_path):
     # C86-7 c (the method check may still refuse an unknown method; it is not a load)
     assert lua_check.check("t:load(); t:require(1)", _api_file(tmp_path))[1] == []
+
+
+def test_a_window_that_starts_inside_a_name_is_not_a_declaration(tmp_path):
+    # H86-1: the 200-character look-back began at the "f" of register_function(, so the load
+    # read as a parameter of "function (" and was neither read nor listed
+    bad = _write(tmp_path / "bad.lua", "ba.nope()")
+    filler = "x" * (200 - len("function(") - len(", "))
+    code = f'register_function({filler}, dofile("{bad}"))'
+    at = code.index("dofile")
+    assert code[at - 200:at].startswith("function(")           # the edge the fix is about
+    found, _ = lua_check.check(code, _api_file(tmp_path))
+    assert len(found) == 1 and str(bad) in found[0]
+
+
+@pytest.mark.parametrize("form", ['dofile(\n  "{p}"  -- main script\n)',
+                                  'dofile("{p}" --[[why]])'])
+def test_a_comment_before_the_closing_parenthesis_is_still_read(tmp_path, form):
+    # H86-4: the closing character is looked for where comments are blanked
+    bad = _write(tmp_path / "bad.lua", "ba.nope()")
+    found, unchecked = lua_check.check(form.format(p=bad), _api_file(tmp_path))
+    assert len(found) == 1 and unchecked == []
+
+
+def test_a_first_level_file_past_the_cap_is_listed_when_another_loads_it(tmp_path, monkeypatch):
+    # MU-a: only files actually read at the first level are left out of the nested list
+    monkeypatch.setattr(lua_check, "_FILES_MAX", 1)
+    f1 = _write(tmp_path / "f1.lua", "x = 1")
+    f0 = _write(tmp_path / "f0.lua", f'dofile("{f1}")')
+    _, unchecked = lua_check.check(f'dofile("{f0}"); dofile("{f1}")', _api_file(tmp_path))
+    assert unchecked == [f1, f"{f0}: {f1}"]

@@ -154,7 +154,7 @@ server.pilot(id=S, seconds=1)
 argv = calls[-1][0][calls[-1][0].index("--json"):]
 assert "--no-stop-on-collision" not in argv, argv
 assert vars(parser.parse_args(argv))["stop_on_collision"] is True, argv
-# lua with require_checked left at its default sends no --require-checked (#86 review G86-6)
+# lua with require_checked left at its default sends no --require-checked (#86 review, round 2)
 calls.clear()
 server.lua(id=S, code="return 1")
 argv = calls[-1][0][calls[-1][0].index("--json"):]
