@@ -520,9 +520,12 @@ socket), `host` (`-startgame`, a player who hosts), `client` (`-connect`, auto-j
 client of a standalone game becomes the host). Every engine process binds its own port: in a
 private match the sessions get 7808, 7809, ... inside its namespace; in a real match they take
 the next free port on the host, so two real matches never collide, and a client launched before
-its real match has a running server is refused (pass `--connect` to join elsewhere). A `--mission` on a host or client becomes the engine's
-`-almission`, which the host player consumes to start that mission with no human; the bridge
-posts the join-screen, start-game and sync-launch events a human would click. Each session is an
+its real match has a running server is refused (pass `--connect` to join elsewhere). A `--mission` on a host becomes the engine's
+`-almission`, which the host consumes to start that mission with no human. A client given
+`--mission` joins the standalone plainly and, once it is made the game's host, its bridge picks
+the mission on host setup and commits it (`-almission` would make a client start a game of its
+own, with the standalone left idle). The bridge posts the join-screen, start-game and
+sync-launch events a human would click. Each session is an
 ordinary harness session otherwise (own prefs, pilot, bridge, scope, caps, `stop`); `status`
 adds `match_network: alive|dead` (its `network` is the record's `real|private`), and a dead
 match makes its sessions `dead-network` in `status` and `list`: a private match whose holder

@@ -256,6 +256,7 @@ local function init_switch_status()
 	if H.switches.skip_command_briefing then H.switch_status.skip_command_briefing = "pending" end
 	if H.switches.skip_briefing then H.switch_status.skip_briefing = "pending" end
 	if H.switches.multi_role == "client" then H.switch_status.multi_join = "pending" end
+	if type(H.switches.multi_mission) == "string" then H.switch_status.multi_mission = "pending" end
 	if H.switches.campaign then H.switch_status.campaign = "pending" end
 end
 
@@ -1347,9 +1348,12 @@ function H.track_run(on_frame)
 		-- whatever is written to the bridge's table later (nothing is, today).
 		local hooks = setmetatable({}, { __jsontype = "object" })
 		for name, status in pairs(H.hooks_status) do hooks[name] = status end
+		-- A standalone compares no event states whatever its switch says: the comparing pass
+		-- runs on gameplay frames, and a standalone runs none (issue #89, probe-results 32).
+		local polled = H.switches.poll_events == true and H.switches.multi_role ~= "standalone"
 		H.log_event("mission", { mission = m, epoch = H.run_epoch,
 		                         seed = H.switches.seed or json.null, hooks = hooks, mp = mp,
-		                         poll_events = H.switches.poll_events == true })
+		                         poll_events = polled })
 	end
 	R.t = t
 	if on_frame then R.ended = false end
@@ -1700,6 +1704,27 @@ end, "multi_join")
 -- same sync screen (issue #63, test_multi_engine's red-alert host sat there for 300 s), so either
 -- screen marks the briefing as seen.
 H.multi_briefed = false
+H.LAUNCH_READY_FRAMES = 1800          -- about 30 s of sync-screen frames, then Launch anyway
+
+-- True when every player the game lists (this one included) is "Ready To Enter Mission", in the
+-- engine's own words (its strings.tbl text, as the sync screen shows it); else false and why.
+-- A build without the player list (FSO before 2024-04-07) answers true: Launch is pressed at
+-- once, as before this check existed.
+function H.players_ready()
+	if not (H.lib_has(ui, "MultiGeneral") and H.lib_has(ui.MultiGeneral, "NetPlayers")) then
+		return true, "no player list"
+	end
+	local want, seen = ba.XSTR("Ready To Enter Mission", 815, false), 0
+	for i = 1, 32 do                  -- the engine has 16 slots; past them the handle is invalid
+		local p = ui.MultiGeneral.NetPlayers[i]
+		if p:isValid() then
+			seen = seen + 1
+			if p.State ~= want then return false, "a player is " .. tostring(p.State) end
+		end
+	end
+	return seen > 0, "no player listed"
+end
+
 for _, briefed_state in ipairs({ "GS_STATE_BRIEFING", "GS_STATE_RED_ALERT" }) do
 	H.on_state(briefed_state, function()
 		if H.switches.multi_launch == true then H.multi_briefed = true end
@@ -1729,8 +1754,27 @@ H.on_state("GS_STATE_MULTI_MISSION_SYNC", function()
 		H.event("multi launch: not the game's host (" .. tostring(status) .. "); Launch left to it")
 		return
 	end
-	ui.MultiSync.startCountdown()
-	H.event("multi launch countdown started")
+	-- Press when a player could: the screen shows Launch only once every player is "Ready To
+	-- Enter Mission" (multiui.cpp, multi_netplayer_state_check(NETPLAYER_STATE_SETTINGS_ACK)).
+	-- WHY wait (issue #89): a host that is not the master sends the press to the standalone, which
+	-- drops it unless it is on its own sync screen (process_countdown_packet, multimsgs.cpp), and
+	-- the host's press is latched, so a press sent first was lost for good (after a red alert's
+	-- first-frame commit, four runs in five sat on the sync screen, 2026-12-21). Lua does not see
+	-- the standalone in the player list, but this host turns ready only on the standalone's
+	-- player-settings packet, which the standalone sends from that screen (multimsgs.cpp).
+	local waited = 0
+	H.timers[#H.timers + 1] = {
+		tick = function()
+			if H.state_name() ~= "GS_STATE_MULTI_MISSION_SYNC" then return true end
+			waited = waited + 1
+			local ready, why = H.players_ready()
+			if not ready and waited < H.LAUNCH_READY_FRAMES then return false end
+			ui.MultiSync.startCountdown()
+			H.event("multi launch countdown started" .. (ready and "" or
+				(" without seeing every player ready (" .. why .. ", " .. waited .. " frames)")))
+			return true
+		end,
+	}
 end)
 
 H.on_state("GS_STATE_MULTI_START_GAME", function()
@@ -1738,6 +1782,105 @@ H.on_state("GS_STATE_MULTI_START_GAME", function()
 	local ok = ba.postGameEvent(ba.GameEvents["GS_EVENT_MULTI_HOST_SETUP"])
 	H.event("multi start-game accept -> " .. tostring(ok))
 end, "multi_join")
+
+-- Issue #89. The client that carries the match's mission joins the standalone plainly: given
+-- -almission it would start a game of its own (cmdline.cpp sets Cmdline_start_netgame, which the
+-- join screen checks before -connect), and the standalone would sit idle with nobody in it. The
+-- standalone makes the first player the game's host (MULTIPLAYER_HOST here), who lands on host
+-- setup; this does what that player would: pick the mission, then commit. The commit
+-- (closeMultiHostSetup(true), ui.cpp) looks the mission up by the NAME THE NETGAME HOLDS, and a
+-- host that is not the master learns that name from the server's reply to its pick, a round
+-- trip: committing in the same frame committed nothing (measured 2026-12-21, probe-results
+-- section 32). The mission list itself comes the same way: such a host asks the server for it on
+-- host setup's first frame (send_mission_list_request, multiui.cpp), and it read empty there
+-- (engine test, 2026-12-21). So the hook waits for the list, picks once, waits until the netgame
+-- names the pick, then commits; each wait fails by name after HOST_SETUP_CONFIRM_FRAMES. Once per session,
+-- like the join (a second visit to host setup is a player's own doing). The names come from FSO
+-- PR #6077 (2024-04), like ui.MultiSync.startCountdown, and are asked through H.lib_has first.
+H.HOST_SETUP_CONFIRM_FRAMES = 1800    -- about 30 s at 60 menu frames a second
+H.NET_MISSIONS_MAX = 4000             -- a bound on the mission list read (retail lists 84)
+-- Each library before the names inside it: reading a member of a missing library is itself fatal.
+local HOST_SETUP_NAMES = {
+	{ function() return ui end, "MultiHostSetup", "ui" },
+	{ function() return ui end, "MultiGeneral", "ui" },
+	{ function() return ui.MultiHostSetup end, "NetMissions", "ui.MultiHostSetup" },
+	{ function() return ui.MultiHostSetup end, "closeMultiHostSetup", "ui.MultiHostSetup" },
+	{ function() return ui.MultiGeneral end, "getNetGame", "ui.MultiGeneral" },
+}
+
+local function net_mission_named(want)
+	local list, lower = ui.MultiHostSetup.NetMissions, string.lower(want)
+	for i = 1, H.NET_MISSIONS_MAX do
+		local nm = list[i]
+		if not nm:isValid() then return nil, i - 1 end
+		if string.lower(nm.Filename) == lower then return nm, i end
+	end
+	return nil, H.NET_MISSIONS_MAX
+end
+
+-- One tick of the pick: wait for the server's mission list, pick, then wait for the server to
+-- confirm the pick and commit. Returns true when it has finished (done or failed).
+local function host_setup_tick(P)
+	if H.state_name() ~= "GS_STATE_MULTI_HOST_SETUP" then
+		H.set_switch("multi_mission", "failed: host setup closed before "
+			.. (P.nm and ("the server confirmed " .. P.nm.Filename) or "the mission was picked"))
+		return true
+	end
+	P.waited = P.waited + 1
+	if not P.nm then
+		local nm, count = net_mission_named(P.want)
+		if nm then
+			P.nm, P.waited = nm, 0
+			ui.MultiGeneral.getNetGame():setMission(nm)
+			H.event("multi mission: picked " .. nm.Filename .. " of " .. count
+				.. "; waiting for the server to confirm it")
+		elseif count > 0 then
+			H.set_switch("multi_mission", "failed: " .. P.want .. " is not among the " .. count
+				.. " multiplayer missions this game lists")
+			return true
+		elseif P.waited >= H.HOST_SETUP_CONFIRM_FRAMES then
+			H.set_switch("multi_mission", "failed: the server sent no mission list in "
+				.. P.waited .. " frames; nothing was picked")
+			return true
+		end
+		return false
+	end
+	if string.lower(ui.MultiGeneral.getNetGame().MissionFilename) ~= string.lower(P.want) then
+		if P.waited < H.HOST_SETUP_CONFIRM_FRAMES then return false end
+		H.set_switch("multi_mission", "failed: the server did not confirm " .. P.nm.Filename
+			.. " in " .. P.waited .. " frames; nothing was committed")
+		return true
+	end
+	ui.MultiHostSetup.closeMultiHostSetup(true)
+	H.set_switch("multi_mission", "done")
+	H.event("multi mission: committed " .. P.nm.Filename)
+	return true
+end
+
+H.on_state("GS_STATE_MULTI_HOST_SETUP", function()
+	local want = H.switches.multi_mission
+	if type(want) ~= "string" or H.switch_status.multi_mission ~= "pending" then return end
+	if ba.getCurrentMPStatus() ~= "MULTIPLAYER_HOST" then
+		H.set_switch("multi_mission", "skipped: this session is not the game's host ("
+			.. tostring(ba.getCurrentMPStatus()) .. "); the host picks the mission")
+		return
+	end
+	for _, n in ipairs(HOST_SETUP_NAMES) do
+		if not H.lib_has(n[1](), n[2]) then
+			H.set_switch("multi_mission", "failed: this engine has no " .. n[3] .. "." .. n[2]
+				.. " (FSO 2024-04); pick the mission on host setup yourself")
+			return
+		end
+	end
+	H.switch_status.multi_mission = "picking"       -- once: a re-entry does not start a second
+	local P = { want = want, waited = 0 }
+	H.timers[#H.timers + 1] = {
+		tick = function() return host_setup_tick(P) end,
+		on_error = function(err)
+			H.set_switch("multi_mission", "failed: " .. (H.decode_error(err)))
+		end,
+	}
+end, "multi_mission")
 
 -- The fiction viewer (a story text screen some missions show before the command briefing) waits
 -- for Accept like the briefings (issue #60: an unattended launch with every skip sat there until

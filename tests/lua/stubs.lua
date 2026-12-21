@@ -214,6 +214,8 @@ function M.install()
 	COMMIT_SUCCESS, COMMIT_FAIL = "COMMIT_SUCCESS", "COMMIT_FAIL"
 
 	ba = {
+		-- the engine's text by id; the stub's strings.tbl is the English text itself
+		XSTR = function(text, id, tstrings) W.xstr_args = { text, id, tstrings } return text end,
 		getCurrentGameState = function() return M.handle({ Name = W.state }) end,
 		-- names resolve ignoring case, and Name is the engine's own spelling
 		-- (gameseq_get_event_idx uses stricmp; gameevent.Name is GS_event_text)
@@ -331,6 +333,39 @@ function M.install()
 		},
 		Briefing = { commitToMission = function() W.committed = true return COMMIT_SUCCESS end },
 		MultiSync = { startCountdown = function() W.countdowns = (W.countdowns or 0) + 1 end },
+		-- Host setup (issue #89): the mission list as net_mission handles, and the commit.
+		-- closeMultiHostSetup(true) commits only the mission the NETGAME names (ui.cpp), which on
+		-- a player hosting a standalone's game is set by the server's reply to setMission, a
+		-- round trip: W.server_confirms decides when the stub's netgame takes the pick.
+		MultiHostSetup = {
+			NetMissions = setmetatable({}, { __index = function(_, i)
+				local f = (W.net_missions or {})[i]
+				return { isValid = function() return f ~= nil end, Filename = f }
+			end }),
+			closeMultiHostSetup = function(commit)
+				W.host_setup_closed = commit
+				W.committed_mission = W.netgame_mission
+			end,
+		},
+		MultiGeneral = {
+			-- the sync screen's players (issue #89): W.net_players = { "Ready To Enter Mission", ...}
+			-- (nil: this one player, ready); a slot past the list is an invalid handle
+			NetPlayers = setmetatable({}, { __index = function(_, i)
+				local st = (W.net_players or { "Ready To Enter Mission" })[i]
+				return { isValid = function() return st ~= nil end, State = st }
+			end }),
+			getNetGame = function()
+			return setmetatable({
+				setMission = function(_, nm)
+					W.mission_set = nm.Filename
+					if W.server_confirms == 0 then W.netgame_mission = nm.Filename end
+					return true
+				end,
+			}, { __index = function(_, k)
+				if k == "MissionFilename" then return W.netgame_mission or "" end
+			end })
+		end,
+		},
 		ShipWepSelect = {},
 	}
 
@@ -415,7 +450,9 @@ function M.install()
 	end
 	for libname, lib in pairs({ ba = ba, ui = ui, cf = cf, mn = mn,
 	                            ["ui.PilotSelect"] = ui.PilotSelect, ["ui.Briefing"] = ui.Briefing,
-	                            ["ui.MultiSync"] = ui.MultiSync }) do
+	                            ["ui.MultiSync"] = ui.MultiSync,
+	                            ["ui.MultiHostSetup"] = ui.MultiHostSetup,
+	                            ["ui.MultiGeneral"] = ui.MultiGeneral }) do
 		library(lib, libname)
 	end
 	getmetatable(engine).__ademembers = getmetatable(engine).__index

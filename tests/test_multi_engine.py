@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import launcher, match, scratch, session, vp, xwin
+from fsoctl import launcher, match, observe, scratch, session, vp, xwin
 from fsoctl.errors import HarnessError
 from fsoctl.launcher import LaunchRequest
 from tests.engine_helpers import MODS, launch_in_mission, wait_hb
@@ -145,8 +145,10 @@ def test_two_clients_get_distinct_ports_and_cap_counts_them(engine_env, live_mat
             launcher.stop(i)
 
 
-def test_mission_starts_with_almission(engine_env, live_match):
-    """Success criterion (a): server + client reach GS_STATE_GAME_PLAY together."""
+def test_the_standalone_runs_the_mission_its_client_carries(engine_env, live_match):
+    """Success criterion (a): server + client reach GS_STATE_GAME_PLAY together, and the game
+    is the STANDALONE's (issue #89): until 2026-12-21 the client was given -almission, started a
+    game of its own, and this test passed with the standalone idle."""
     _, fso = engine_env
     m = live_match
     srv = _launch(fso, m, "standalone")
@@ -160,6 +162,13 @@ def test_mission_starts_with_almission(engine_env, live_match):
         hb = wait_hb(cli["id"], lambda h: (h.get("mission_time") or 0) >= 1, "mission time",
                      timeout=60)
         assert hb["mission"].lower().startswith(MP_MISSION.lower())
+        assert hb["switches"]["multi_mission"] == "done", hb["switches"]
+        # the client is the game's HOST, not its master: the standalone is the master
+        run = observe.events(cli["id"], 0, 500, ["mission"])["events"][-1]
+        assert run["mp"] == "MULTIPLAYER_HOST", run
+        srv_log = "".join(p.read_text(errors="replace") for p in session.prefs_dir(
+            session.load(srv["id"])).rglob("multi.log"))
+        assert f"Entering mission {MP_MISSION}".lower() in srv_log.lower(), srv_log[-2000:]
         # Not asserted: the standalone's web panel (its login is per session since plan A Task 3;
         # see test_standalone_listens_only_inside_the_match). Its /api/1/player,
         # /api/1/netgameInfo and /api/1/mission copies were empty or stale for a minute of
@@ -171,6 +180,14 @@ def test_mission_starts_with_almission(engine_env, live_match):
         if cli:
             launcher.stop(cli["id"])
         launcher.stop(srv["id"])
+    # the standalone's own log, read once it has stopped: it ran the game, so it holds the run
+    # (probe-results section 32: its hooks log; it runs no bridge frames, so no goals or events)
+    # (M-01 has no arrival in its first second, so the run's own records are what this asks for)
+    kinds = {e["k"] for e in observe.events(srv["id"], 0, 1000)["events"]}
+    assert {"mission", "mission_end"} <= kinds, kinds
+    srv_run = observe.events(srv["id"], 0, 1000, ["mission"])["events"][-1]
+    assert srv_run["mp"] == "MULTIPLAYER_MASTER" and srv_run["poll_events"] is False, srv_run
+    assert srv_run["mission"].lower().startswith(MP_MISSION.lower()), srv_run
 
 
 def test_holder_death_is_detected_and_containment_holds(engine_env, live_match):

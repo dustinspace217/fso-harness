@@ -860,3 +860,48 @@ def test_multiplayer_values_without_a_role_and_an_unknown_network_are_refused(tm
     with pytest.raises(HarnessError) as e:
         launcher._validate(LaunchRequest(binary=BINARY, network="lan"))
     assert e.value.code == EXIT_USAGE
+
+
+
+# ---- issue #89: a client that carries the mission joins the standalone; it does not start a game
+def test_a_client_carrying_the_mission_joins_without_almission(tmp_runtime, monkeypatch):
+    # -almission sets Cmdline_start_netgame (cmdline.cpp), which the join screen checks before
+    # -connect (multiui.cpp): the client started a game of its own and the standalone stayed
+    # idle. The bridge picks the mission on host setup instead (the multi_mission switch).
+    _match_alive(monkeypatch)
+    c = _sess(mission="M-01", role="client", match="m0a1b2c3d", port=7809,
+              connect="127.0.0.1:7808", extra_args=[])
+    argv = launcher.build_argv(c)
+    assert "-almission" not in argv and "-start_mission" not in argv
+    assert argv[argv.index("-connect") + 1] == "127.0.0.1:7808"
+    # the host keeps -almission: it IS the game's server and starts the mission itself
+    h = _sess(mission="M-01", role="host", match="m0a1b2c3d", port=7808, extra_args=[])
+    assert launcher.build_argv(h)[launcher.build_argv(h).index("-almission") + 1] == "M-01"
+
+
+@pytest.mark.parametrize("given, want", [("M-01", "M-01.fs2"), ("M-01.fs2", "M-01.fs2"),
+                                         ("m-01.FS2", "m-01.FS2"), (None, None)])
+def test_the_mission_carrier_is_told_which_mission_to_pick(given, want):
+    req = LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="client", pilot_mode="create",
+                        mission=given)
+    assert req.multi_mission == want
+    for role in ("host", "standalone"):
+        assert LaunchRequest(binary=BINARY, match="m0a1b2c3d", role=role,
+                             mission=given).multi_mission is None
+    assert LaunchRequest(binary=BINARY, mission="M-01").multi_mission is None   # single player
+
+
+@pytest.mark.linux
+def test_a_client_cannot_carry_the_mission_into_a_player_hosted_match(tmp_runtime, monkeypatch):
+    # in a player-hosted match the host's player is the game's server and picks the mission;
+    # a client never reaches host setup, so its mission would be dropped in silence
+    _match_alive(monkeypatch)
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)
+    _sess(role="host", match="m0a1b2c3d", port=7808, mission=None, extra_args=[])
+    with pytest.raises(HarnessError) as e:
+        launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="client",
+                                         pilot_mode="create", mission="M-01.fs2"))
+    assert e.value.code == EXIT_USAGE and "host" in e.value.message
+    assert "give --mission to the host" in e.value.hint
+    launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="client",
+                                     pilot_mode="create"))

@@ -61,7 +61,7 @@ _RUNNER_POLL = 0.1
 _SIDE_NAME = re.compile(r"^[0-9a-f]{8}$")   # token_hex(4), how fred/docs/frame_stats name them
 _SWITCH_NAMES = ("skip_movies", "pilot_mode", "pilot_name", "dismiss_popups",
                  "skip_command_briefing", "skip_briefing", "noninteractive",
-                 "pilot_multi", "multi_role", "multi_launch", "campaign")
+                 "pilot_multi", "multi_role", "multi_launch", "multi_mission", "campaign")
 ROLES = ("standalone", "host", "client")
 DEFAULT_GAME_PORT = 7808                      # DEFAULT_GAME_PORT in the engine's psnet2.h
 DEFAULT_WEB_PORT = 8080                       # webapiPort in the engine's multi_options.h
@@ -118,6 +118,18 @@ class LaunchRequest:
     def multi_role(self) -> str | None:
         """What the bridge needs to know: it posts the join-screen events only for clients."""
         return self.role
+
+    @property
+    def multi_mission(self) -> str | None:
+        """The mission file a CLIENT that carries the match's mission picks on host setup, once
+        the standalone has made it the game's host (issue #89); None for every other session.
+        WHY not -almission, as the host gets: that flag sets Cmdline_start_netgame
+        (cmdline.cpp), which the join screen checks before -connect (multiui.cpp), so the client
+        started a game of its own and the standalone stayed idle with no player and no mission.
+        The bridge's host-setup hook does what a player there would: pick, then commit."""
+        if self.role != "client" or not self.mission:
+            return None
+        return self.mission if self.mission.lower().endswith(".fs2") else self.mission + ".fs2"
 
     @property
     def multi_launch(self) -> bool:
@@ -207,9 +219,11 @@ def _multi_argv(sess: session.Session) -> list[str]:
             out.append("-closed")
     else:
         out += ["-connect", sess.connect]
-    if sess.mission:
+    if sess.mission and sess.role == "host":
         # -almission takes the mission NAME; the engine adds .fs2 (multiui.cpp:3674). The host
-        # player consumes it and starts the mission with no human (probe-results 21.2).
+        # player consumes it and starts the mission with no human (probe-results 21.2). Never
+        # for a client: the flag makes it start a game of its own in place of joining (issue
+        # #89); the client's bridge picks the mission on host setup (multi_mission).
         name = sess.mission[:-4] if sess.mission.lower().endswith(".fs2") else sess.mission
         out += ["-almission", name]
     return out
@@ -877,10 +891,15 @@ def _check_match_room(req: LaunchRequest) -> None:
         raise HarnessError(EXIT_USAGE, f"match {req.match} already has a server",
                            "create another match for a second server")
     if req.mission and any(s.mission for s in live):
-        # One mission per match (QA XFK-5): -almission is consumed by whichever session becomes
+        # One mission per match (QA XFK-5): the mission is picked by whichever session becomes
         # host, so two carriers would make which mission starts order-dependent.
         raise HarnessError(EXIT_USAGE, f"match {req.match} already has a session carrying a "
                            "mission", "give --mission to one session per match")
+    if req.role == "client" and req.mission and any(s.role == "host" for s in live):
+        # In a player-hosted match the host's player is the game's server and picks the
+        # mission; a client never reaches host setup, so its mission would be dropped unsaid.
+        raise HarnessError(EXIT_USAGE, f"match {req.match} is hosted by a player, who picks the "
+                           "mission", "give --mission to the host")
 
 
 # What may appear in the values that reach the engine's command line or multi.cfg. WHY so strict:

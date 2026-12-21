@@ -598,7 +598,10 @@ live server; `status` shows `match_network: alive|dead` (`network` is `real|priv
 `status` and `list` show status `dead-network` for a dead match (a private match whose holder
 died, or an empty real match ended a day after creation). One server and
 one mission-carrying session per match; give the mission to the first client of a standalone
-game (a host given a mission starts it at once, before anyone can join). Host and client need
+game (a host given a mission starts it at once, before anyone can join). That client joins,
+becomes the game's host (`mp` MULTIPLAYER_HOST in its `mission` record; the standalone is the
+master), picks the mission on host setup and launches it: its `multi_mission` switch says
+`done`, or why not. A client cannot carry the mission into a player-hosted match. Host and client need
 `pilot: "create:<name>"`. The `dismiss_popups` switch leaves the "Joining netgame" box alone
 (its only button is Cancel) and a cancelled join is final. Hostnames still resolve inside a
 private match (the host's resolver answers over a local socket) but nothing can be sent to the
