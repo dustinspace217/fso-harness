@@ -24,6 +24,7 @@ from .fred import find_mission
 
 SECTIONS = ("wings", "goals", "events", "ships")    # the order they are given room in the reply
 _REPLY_CHARS = 16_000       # all rows of one reply together, as JSON text
+_FILE_BYTES = 2 * 1024 ** 2  # three times the largest mission seen; a hostile one costs memory
 _CUE_CHARS = 200            # one condition, unless --name asks for it
 # Quoted text, or a comment. In a block comment a quote still opens a string and a `;` still ends
 # the line, `*/` included, as in the engine.
@@ -39,6 +40,7 @@ _TOKEN = re.compile(r'"[^"]*"|[()]|[^\s()"]+')
 _HEADINGS = (("ships", "Objects", "Name"), ("wings", "Wings", "Name"),
              ("events", "Events", "Formula"), ("goals", "Goals", "Type"),
              ("end", "Waypoints", None))
+_DOCKED = re.compile(r"^[ \t]*\+Docked With:([^\n]*)", re.M | re.I)
 _INVALID = re.compile(r"^[ \t]*\+Invalid\b", re.M | re.I)
 _PROPS = re.compile(r"^[ \t]*#Props\b", re.M | re.I)     # optional, between #Wings and #Events
 
@@ -85,21 +87,38 @@ def _list(entry: str, key: str) -> str:
 
 
 def _arrival(entry: str) -> dict:
-    """Return a ship's or wing's arrival cue, and the seconds it waits after it, if any."""
+    """Return a ship's or wing's arrival cue with what changes when it counts (see read)."""
     delay = _value(entry, "+Arrival Delay:")
-    return {"arrival": _list(entry, "$Arrival Cue:")} | (
-        {"arrival_delay": delay} if delay not in ("", "0") else {})
+    more = {"arrival_delay": f"{delay} s" if delay not in ("", "0") else "",
+            "arrival_from": _value(entry, "$Arrival Anchor:")
+            if _value(entry, "$Arrival Location:").lower() == "docking bay" else "",
+            "reinforcement": '"reinforcement"' in _list(entry, "+Flags:").lower()}
+    return {"arrival": _list(entry, "$Arrival Cue:")} | {k: v for k, v in more.items() if v}
+
+
+def _event(entry: str, before: str | None) -> dict:
+    """Return an event's row; `before` is the name of the event before it in the file."""
+    row = {"name": _value(entry, "+Name:"), "formula": _list(entry, "$Formula:")}
+    wait = _value(entry, "+Chained:")
+    if wait and before is not None:             # the first event has none to wait for
+        unit = "ms" if "use msecs" in _list(entry, "+Event Flags:").lower() else "s"
+        row["chained"] = f"{wait} {unit} after {before!r}"
+    return row
 
 
 def read(data: bytes) -> dict[str, list[dict]]:
     """Return {section: rows} for a mission file's bytes.
 
     What changes when a condition counts is in the row, only where the file has it:
-    arrival_delay; `chained` on an event (it is not looked at until the event before it came true,
-    and this many seconds passed: missiongoals.cpp mission_process_event); `invalid` on a goal
-    (the engine passes it over until something in the mission makes it valid). A ship in a wing
-    carries the wing's name and no arrival of its own: the engine goes by the wing's
-    (missionparse.cpp, Wings[wingnum].arrival_cue).
+    - arrival_delay, from when the cue came true; arrival_from, the ship whose bay it leaves (gone,
+      nothing arrives); reinforcement: the cue makes it ready to be called, no more.
+    - docked_with: ships that start docked arrive together, on the cue of the one that leads them;
+      FRED gives the others the cue (false) (missionparse.cpp, "dock leader").
+    - chained: the event is not looked at until the one before it in the file is true and has been
+      for that long (missiongoals.cpp mission_process_event).
+    - starts_invalid: a goal the engine passes over until the mission validates it.
+    A ship in a wing carries the wing's name and no arrival of its own: the engine goes by the
+    wing's (missionparse.cpp, Wings[wingnum].arrival_cue).
     """
     try:
         text = data.decode("utf-8")
@@ -115,14 +134,14 @@ def read(data: bytes) -> dict[str, list[dict]]:
     for e in found["ships"]:
         row = {"name": _value(e, "$Name:"), "class": _value(e, "$Class:"),
                "team": _value(e, "$Team:")}
-        wing = wing_of.get(row["name"])
-        ships.append(row | ({"wing": wing} if wing else _arrival(e)))
+        wing, docked = wing_of.get(row["name"]), _DOCKED.findall(e)
+        ships.append(row | ({"wing": wing} if wing else _arrival(e))
+                     | ({"docked_with": [d.strip() for d in docked]} if docked else {}))
     goals = [{"name": _value(e, "+Name:"), "type": _value(e, "$Type:")}
-             | ({"invalid": True} if _INVALID.search(e) else {})
+             | ({"starts_invalid": True} if _INVALID.search(e) else {})
              | {"formula": _list(e, "$Formula:")} for e in found["goals"]]
-    events = [{"name": _value(e, "+Name:"), "formula": _list(e, "$Formula:")}
-              | ({"chained": c} if (c := _value(e, "+Chained:")) else {})
-              for e in found["events"]]
+    names = [None, *(_value(e, "+Name:") for e in found["events"])]
+    events = [_event(e, before) for e, before in zip(found["events"], names, strict=False)]
     return {"ships": ships, "wings": wings, "goals": goals, "events": events}
 
 
@@ -160,6 +179,9 @@ def inspect(mission: str, mods: list[str], section: str | None = None,
     """
     mods, skipped = paths.find_mods(mods), []
     data, source = find_mission(mission, mods, paths.fs2path(), skipped)
+    if len(data) > _FILE_BYTES:
+        raise HarnessError(EXIT_REFUSED, f"{mission} is {len(data)} bytes; a mission is read up to "
+                           f"{_FILE_BYTES}", "is this a mission file (.fs2)?")
     rows = read(data)
     out = {"mission": mission, "source": source, "counts": {s: len(rows[s]) for s in rows}}
     picked = {s: [r for r in rows[s] if _named(r, name)] for s in SECTIONS if section in (None, s)}

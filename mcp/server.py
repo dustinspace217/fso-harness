@@ -722,8 +722,11 @@ def mission_inspect(mission: str, mods: str = "", section: str | None = None,
     """Read a mission file without launching: counts, then wings, goals, events and ships (class,
     team, wing or arrival cue). Goals and events come without conditions, unless you give section
     (ships|wings|goals|events; long conditions cut) or name (a glob like "Alpha*"; uncut if they
-    fit). chained: an event waits for the one before it, then this many seconds. left_out counts
-    rows there was no room for. Reads the text only: `validate` checks it."""
+    fit). A cue alone can mislead, so read what stands beside it: chained (the event waits for
+    that one first), arrival_delay, arrival_from (a ship's bay), docked_with (they arrive together,
+    on their leader's cue; (false) is normal for the others), reinforcement (true only makes it
+    ready to be called), starts_invalid (a goal switched off until the mission validates it).
+    left_out counts rows there was no room for. Reads the text only: `validate` checks it."""
     return _ctl("mission_inspect", *_opt("mods", mods or None), *_opt("section", section),
                 *_opt("name", name), *_pos(mission))
 

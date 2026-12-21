@@ -52,6 +52,9 @@ $Annotations End
 !*
 $Formula: ( true )
 *!
+;;FSO 3.7.1;; !*
+$Formula: ( true )
+;;FSO 3.7.1;; *!
 #Goals
 $Type: Primary
 +Name: Kill Orion
@@ -89,20 +92,21 @@ def test_every_section_is_read_by_the_engines_text_rules():
             {"name": "Alpha 1", "class": "GTF Myrmidon", "team": "Friendly", "wing": "Alpha"},
             {"name": "Orion", "class": "GTD Orion", "team": "Hostile",
              "arrival": '(and (has-time-elapsed 5) (is-destroyed-delay 0 "Alpha 1; ) ("))',
-             "arrival_delay": "753"}],
+             "arrival_delay": "753 s"}],
         "wings": [{"name": "Alpha", "waves": "2", "ships": ["Alpha 1"], "arrival": "(true)"}],
         "goals": [{"name": "Kill Orion", "type": "Primary",
                    "formula": '(is-destroyed-delay 0 "Orion")'},
-                  {"name": "Live", "type": "Bonus", "invalid": True, "formula": "(true)"}],
+                  {"name": "Live", "type": "Bonus", "starts_invalid": True, "formula": "(true)"}],
         "events": [{"name": "First", "formula": "(when (true) (do-nothing))"},
-                   {"name": "Second", "formula": "(when (false) (do-nothing))", "chained": "8"}]}
+                   {"name": "Second", "formula": "(when (false) (do-nothing))",
+                    "chained": "8 s after 'First'"}]}
 
 
 def test_a_wing_takes_a_ship_by_its_exact_name():
     # the engine refuses such a mission (missionparse.cpp parse_wing); the row must not hide it
     rows = mission_file.read(MISSION.replace('\t"Alpha 1"', '\t"alpha 1"').encode())
     assert rows["ships"][0] == {"name": "Alpha 1", "class": "GTF Myrmidon", "team": "Friendly",
-                                "arrival": "(false)", "arrival_delay": "9"}
+                                "arrival": "(false)", "arrival_delay": "9 s"}
 
 
 @pytest.mark.parametrize("change", [
@@ -130,6 +134,46 @@ def test_a_file_that_is_no_mission_is_refused(tmp_path, text, missing):
     assert ".fs2" in e.value.hint
 
 
+def test_a_chained_event_names_the_one_before_it_and_the_engines_unit(tmp_path):
+    text = MISSION.replace("+Chained: 8\n",
+                           '+Chained: 1800\n+Event Flags: ( "interval & delay use msecs" )\n')
+    (row,) = mission_file.inspect(_file(tmp_path, text), [], name="Second")["events"]
+    assert row["chained"] == "1800 ms after 'First'"
+    first = MISSION.replace("+Name: First\n", "+Name: First\n+Chained: 3\n")
+    assert "chained" not in mission_file.read(first.encode())["events"][0]
+
+
+@pytest.mark.parametrize("more, shown", [
+    ('+Flags: ( "cargo-known" "reinforcement" )\n', {"reinforcement": True}),
+    ('+Flags: ( "cargo-known" )\n', {}),
+    ("$Arrival Location: Docking Bay\n$Arrival Anchor: Amaterasu\n",
+     {"arrival_from": "Amaterasu"}),
+    ("$Arrival Location: Near Ship\n$Arrival Anchor: Amaterasu\n", {}),
+    ("+Docked With: Halab\n$Docker Point: a\n+Docked With: Orion ; x\n",
+     {"docked_with": ["Halab", "Orion"]})])
+def test_what_changes_when_a_cue_counts_is_in_the_row(more, shown):
+    ship = mission_file.read(_big(1).replace("$Name: Ship 0\n", "$Name: Ship 0\n" + more).encode())
+    assert ship["ships"][1] == {"name": "Ship 0", "class": "C", "team": "T",
+                                "arrival": "(true)"} | shown
+    if "docked_with" not in shown:
+        text = MISSION.replace("$Name: Alpha\n", "$Name: Alpha\n" + more)
+        wing = mission_file.read(text.encode())
+        assert wing["wings"][0] == {"name": "Alpha", "waves": "2", "ships": ["Alpha 1"],
+                                    "arrival": "(true)"} | shown
+
+
+def test_a_ship_in_a_wing_still_says_what_it_is_docked_with():
+    text = MISSION.replace("+Arrival Delay: 9\n", "+Docked With: Orion\n")
+    assert mission_file.read(text.encode())["ships"][0]["docked_with"] == ["Orion"]
+
+
+def test_a_file_far_larger_than_a_mission_is_refused(tmp_path):
+    with pytest.raises(HarnessError) as e:
+        mission_file.inspect(_file(tmp_path, MISSION + " " * 2 * 1024 ** 2), [])
+    assert e.value.code == EXIT_REFUSED
+    assert "bytes" in e.value.message
+
+
 def test_a_comment_over_several_lines_still_ends_the_line_it_began_on():
     text = MISSION.replace("$Team: Friendly\n", "$Team: Friendly /* one\ntwo */ $Hotkey: 1\n")
     assert mission_file.read(text.encode())["ships"][0]["team"] == "Friendly"
@@ -151,13 +195,13 @@ def test_the_overview_names_goals_and_events_and_a_section_gives_their_condition
     assert out["mission"] == path
     assert out["counts"] == {"ships": 2, "wings": 1, "goals": 2, "events": 2}
     assert out["goals"] == [{"name": "Kill Orion", "type": "Primary"},
-                            {"name": "Live", "type": "Bonus", "invalid": True}]
+                            {"name": "Live", "type": "Bonus", "starts_invalid": True}]
     assert out["events"] == [{"name": "First"}, {"name": "Second"}]
     assert out["source"] == path
     assert not {"left_out", "hint", "skipped_archives"} & set(out)
     out = mission_file.inspect(path, [], section="events")
     assert out["events"][1] == {"name": "Second", "formula": "(when (false) (do-nothing))",
-                                "chained": "8"}
+                                "chained": "8 s after 'First'"}
     assert not {"ships", "wings", "goals"} & set(out)
 
 
