@@ -77,17 +77,59 @@ def test_a_shared_event_name_is_never_identical():
     a["events"] = b["events"] = [{"name": "Wave", "status": "pending"},
                                  {"name": "wave", "status": "pending"}]
     assert compare.diff_states(a, b) == [{"kind": "event_name_shared", "name": "Wave",
-                                          "count": 2}]
+                                          "count": {"a": 2, "b": 2}}]
     # the first's status is still compared; the copy adds no second difference
     b["events"] = [{"name": "Wave", "status": "true"}, {"name": "wave", "status": "true"}]
     assert compare.diff_states(a, b) == [
         {"kind": "event", "a": "pending", "b": "true", "name": "Wave", "occurrence": 0},
-        {"kind": "event_name_shared", "name": "Wave", "count": 2}]
+        {"kind": "event_name_shared", "name": "Wave", "count": {"a": 2, "b": 2}}]
     # one more same-named event in one run: present in that run only, counted once
     b["events"] = a["events"] + [{"name": "WAVE", "status": "pending"}]
     assert compare.diff_states(a, b) == [
         {"kind": "only_in_b", "of": "event", "name": "WAVE", "occurrence": 2},
-        {"kind": "event_name_shared", "name": "Wave", "count": 3}]
+        {"kind": "event_name_shared", "name": "Wave", "count": {"a": 2, "b": 3}}]
+    # shared in run a only (F84-3: the shared set takes both runs' names)
+    b["events"] = [{"name": "Wave", "status": "pending"}]
+    assert compare.diff_states(a, b) == [
+        {"kind": "only_in_a", "of": "event", "name": "wave", "occurrence": 1},
+        {"kind": "event_name_shared", "name": "Wave", "count": {"a": 2, "b": 1}}]
+    # the engine folds ASCII case only: these two are different events to it (F84-6)
+    a["events"] = b["events"] = [{"name": "\u00c4rger", "status": "pending"},
+                                 {"name": "\u00e4rger", "status": "pending"}]
+    assert compare.diff_states(a, b) == []
+
+
+def test_later_same_named_goals_are_compared_and_never_case_folded():
+    # F84-2: goals are read by index, so the second "Destroy" has its own status
+    a, b = _state(), _state()
+    a["goals"] = [{"name": "Destroy", "status": "failed"}, {"name": "Destroy", "status": "ok"}]
+    b["goals"] = [{"name": "Destroy", "status": "failed"}, {"name": "Destroy", "status": "no"}]
+    assert compare.diff_states(a, b) == [{"kind": "goal", "a": "ok", "b": "no",
+                                          "name": "Destroy", "occurrence": 1}]
+    # F84-3: case variants of a goal name are two goals, not one shared name
+    a["goals"] = [{"name": "Destroy", "status": "failed"}, {"name": "destroy", "status": "x"}]
+    b["goals"] = [{"name": "Destroy", "status": "ok"}, {"name": "destroy", "status": "x"}]
+    assert compare.diff_states(a, b) == [{"kind": "goal", "a": "failed", "b": "ok",
+                                          "name": "Destroy"}]
+
+
+def test_an_unreadable_status_is_never_an_agreement():
+    # F84-1: the bridge says "unknown" for an event whose name cannot go into a sexp (a
+    # parenthesis in it); two unknowns used to compare equal and the verdict read identical
+    a, b = _state(), _state()
+    a["events"] = b["events"] = [{"name": "Kill Alpha (wave 2)", "status": "unknown"}]
+    assert compare.diff_states(a, b) == [{"kind": "status_unknown", "of": "event",
+                                          "name": "Kill Alpha (wave 2)"}]
+    b["goals"] = [{"name": "G", "status": "unknown"}]
+    assert {"kind": "status_unknown", "of": "goal", "name": "G"} in compare.diff_states(a, b)
+
+
+def test_an_event_renamed_only_in_case_is_reported():
+    # F84-5: the engine sees one event either way, but a build that parses names differently
+    # is a difference worth seeing
+    a, b = _state(), _state()
+    b["events"] = [{"name": "e", "status": "pending"}]
+    assert compare.diff_states(a, b) == [{"kind": "renamed", "of": "event", "a": "E", "b": "e"}]
 
 
 def test_snapshots_of_different_missions_differ():

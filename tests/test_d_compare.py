@@ -410,3 +410,22 @@ def test_compare_reports_both_runs_repeatability_and_warns_when_they_differ(fake
     other = features.repeatability(7, [], {**feats, "flags": no_headless})
     assert "repeatability_warning" not in compare._repeat_pair({"repeatability": seeded},
                                                                {"repeatability": other})
+
+
+def test_an_unread_part_is_named_as_not_compared_not_as_a_difference():
+    # issue #84 review F84-4: two runs of one build on a mission with "Wave" and "wave" are not
+    # identical, but "1 state difference(s)" read as if the builds differed
+    a = {**_run("sa000000", t=_state()), "display_server": "xvfb"}
+    b = {**_run("sb000000", t=_state()), "display_server": "xvfb"}
+    snap = {"state_diffs": [{"kind": "event_name_shared", "name": "Wave",
+                             "count": {"a": 2, "b": 2}}],
+            "ships_truncated": False, "goals_truncated": False, "events_truncated": False,
+            "image": {"mean_abs_diff": 0.0}}
+    r = compare._verdict(a, b, {"t": snap}, compare._DEFAULT_TOL)
+    assert r["identical_within_tolerance"] is False and r["states_identical"] is False
+    assert r["not_identical_because"] == [
+        't: not compared, the status of Wave cannot be read (a name shared by several events, '
+        'of which the engine reads the first; or an "unknown" status)']
+    snap["state_diffs"].append({"kind": "event", "name": "E", "a": "pending", "b": "true"})
+    r = compare._verdict(a, b, {"t": snap}, compare._DEFAULT_TOL)
+    assert r["not_identical_because"][0] == "t: 1 state difference(s)"

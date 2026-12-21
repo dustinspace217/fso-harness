@@ -15,6 +15,8 @@ import os
 import re
 import secrets
 import subprocess
+import string
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -40,12 +42,30 @@ def _by_name(items: list[dict]) -> dict[str, dict]:
     return {x["name"]: x for x in items}
 
 
-def _by_occurrence(items: list[dict], fold) -> dict[tuple[str, int], dict]:
+# The engine's event lookup ignores ASCII case only (stricmp is strcasecmp, which compares
+# bytes); str.lower would also fold letters like "Ä" the engine keeps apart (F84-6).
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+# Entry kinds that say a part of the state could not be compared, not that the runs differ:
+# the verdict names them on a line of their own (F84-4).
+_NOT_COMPARED = ("event_name_shared", "status_unknown")
+
+
+def _event_key(name: str) -> str:
+    """Fold an event name as the engine's lookup does (ASCII case only)."""
+    return name.translate(_ASCII_LOWER)
+
+
+def _goal_key(name: str) -> str:
+    """Goals are read by index, never looked up by name: no folding."""
+    return name
+
+
+def _by_occurrence(items: list[dict], fold: Callable[[str], str]) -> dict[tuple[str, int], dict]:
     """Index goals or events by (fold(name), how many earlier entries share it), in list order:
     the bridge lists a mission's goals and events in mission-file order, so the k-th entry of a
     shared name is the same entry in both runs. Indexed by name alone, all but the last of a
-    shared name were never compared (issue #84). `fold` is the identity for goals and str.lower
-    for events (the engine's event lookup ignores case). Occurrences count within the list
+    shared name were never compared (issue #84). `fold` is _goal_key or _event_key (the
+    engine's event lookup ignores case). Occurrences count within the list
     passed in, so both lists must start at the same offset (compare reads from 0)."""
     seen: dict[str, int] = {}
     out = {}
@@ -92,32 +112,51 @@ def _ship_diffs(name: str, a: dict, b: dict, pos_tol: float, hull_tol: float) ->
     return out
 
 
+def _status_diff(kind: str, k: tuple[str, int], ea: dict, eb: dict, shared: bool) -> list[dict]:
+    """Return the entries for one goal or event present in both runs: none when they agree; a
+    status_unknown entry when either status could not be read (the bridge says "unknown" for an
+    event whose name cannot go into a sexp, a parenthesis in it say, and for a goal value it
+    does not know: two unknowns are not an agreement, F84-1); else the status change. An event
+    whose spelling changed only in case is reported too (the engine treats it as the same)."""
+    out = []
+    if kind == "event" and ea["name"] != eb["name"]:
+        out.append({"kind": "renamed", "of": kind, "a": ea["name"], "b": eb["name"]})
+    if "unknown" in (ea["status"], eb["status"]):
+        out.append(_entry({"kind": "status_unknown", "of": kind}, ea["name"], k[1], shared))
+    elif ea["status"] != eb["status"]:
+        out.append(_entry({"kind": kind, "a": ea["status"], "b": eb["status"]},
+                          ea["name"], k[1], shared))
+    return out
+
+
+def _count_of(items: dict[tuple[str, int], dict], folded: str) -> int:
+    """How many entries of one run carry the folded name."""
+    return sum(1 for name, _ in items if name == folded)
+
+
 def _list_diffs(items_a: list[dict], items_b: list[dict], kind: str) -> list[dict]:
     """Return diff_states' entries for one list (kind "goal" or "event"); see its docstring."""
     diffs: list[dict] = []
-    fold = str.lower if kind == "event" else (lambda name: name)
+    fold = _event_key if kind == "event" else _goal_key
     ga = _by_occurrence(items_a, fold)
     gb = _by_occurrence(items_b, fold)
     both = {**gb, **ga}
     shared = {name for name, n in both if n > 0}
     for k in sorted(ga.keys() - gb.keys()):
-        diffs.append(_entry({"kind": "only_in_a", "of": kind}, _name_of(ga, k), k[1],
+        diffs.append(_entry({"kind": "only_in_a", "of": kind}, ga[k]["name"], k[1],
                             k[0] in shared))
     for k in sorted(gb.keys() - ga.keys()):
-        diffs.append(_entry({"kind": "only_in_b", "of": kind}, _name_of(gb, k), k[1],
+        diffs.append(_entry({"kind": "only_in_b", "of": kind}, gb[k]["name"], k[1],
                             k[0] in shared))
     for k in sorted(ga.keys() & gb.keys()):
-        # a later event of a shared name carries the first one's status (see above)
+        # a later event of a shared name carries the first one's status (diff_states' docstring)
         if kind == "event" and k[1] > 0:
             continue
-        if ga[k]["status"] != gb[k]["status"]:
-            diffs.append(_entry({"kind": kind, "a": ga[k]["status"], "b": gb[k]["status"]},
-                                _name_of(ga, k), k[1], k[0] in shared))
+        diffs += _status_diff(kind, k, ga[k], gb[k], k[0] in shared)
     if kind == "event":
         for name in sorted(shared):
-            count = max(n for folded, n in both if folded == name) + 1
             diffs.append({"kind": "event_name_shared", "name": both[(name, 0)]["name"],
-                          "count": count})
+                          "count": {"a": _count_of(ga, name), "b": _count_of(gb, name)}})
     return diffs
 
 
@@ -129,10 +168,13 @@ def diff_states(a: dict, b: dict, pos_tol: float = 1.0, hull_tol: float = 1.0) -
     status change; {"kind": "only_in_a" | "only_in_b", "of": "goal" | "event", "name"} for an
     entry present in one run only (a goal that exists in one build only is exactly the kind of
     change a comparison is for). Where a name is shared, goal and event entries also carry
-    "occurrence": 0-based, in list order (issue #84). And {"kind": "event_name_shared", "name",
-    "count"} once per event name that more than one event carries (case ignored): the bridge
-    reads an event's status by name and the engine answers for the first, so the later ones'
-    statuses are copies that cannot be compared, and such a comparison is never "identical".
+    "occurrence": 0-based, in list order (issue #84). Three entries say that part of the state
+    could NOT be compared, so such a comparison is never "identical": {"kind":
+    "event_name_shared", "name", "count": {"a", "b"}} once per event name that more than one
+    event carries (ASCII case ignored), because the bridge reads an event's status by name and
+    the engine answers for the first, so the later ones' statuses are copies; {"kind":
+    "status_unknown", "of", "name"} where either run's status is "unknown"; and {"kind":
+    "renamed", "of": "event", "a", "b"} for an event whose name changed only in case.
     """
     diffs: list[dict] = []
     if a.get("state") != b.get("state"):
@@ -286,8 +328,15 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
     if only_a or only_b:
         why.append(f"snapshot labels differ (only in a: {only_a}, only in b: {only_b})")
     for label, s in snaps.items():
-        if s["state_diffs"]:
-            why.append(f"{label}: {len(s['state_diffs'])} state difference(s)")
+        differ = [d for d in s["state_diffs"] if d["kind"] not in _NOT_COMPARED]
+        if differ:
+            why.append(f"{label}: {len(differ)} state difference(s)")
+        unread = [d["name"] for d in s["state_diffs"] if d["kind"] in _NOT_COMPARED]
+        if unread:
+            # not a difference between the runs: parts neither run could read (F84-4)
+            why.append(f"{label}: not compared, the status of {', '.join(sorted(set(unread)))} "
+                       f"cannot be read (a name shared by several events, of which the engine "
+                       f"reads the first; or an \"unknown\" status)")
         for name, one in _LISTS:
             if s[f"{name}_truncated"] is True:
                 # compare's own sessions have ended by now, so the advice is to launch again
