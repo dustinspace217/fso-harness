@@ -39,7 +39,8 @@ def _lib(name, short, *members):
 # the shapes of the real reference, cut down to a few names of each kind
 API = {"version": 2, "globalVars": [{"name": "Player", "type": "object"}], "elements": [
     _lib("Mission", "mn", _list("Ships", "ship"), _list("Weapons", "weapon"),
-         _list("Goals", "mission_goal"), _of("getObjectFromSignature", "function", "object"),
+         _list("Goals", "mission_goal"), _list("Routes", "waypointlist"),
+         _of("getObjectFromSignature", "function", "object"),
          _of("getWeapon", "function", "weapon")),
     _lib("HookVariables", "hv", _index("any", "string")),
     _lib("Audio", "ad", _list("Sounds", "sound"), _list("Sounds3D", "sound3D")),
@@ -55,14 +56,17 @@ API = {"version": 2, "globalVars": [{"name": "Player", "type": "object"}], "elem
            _of("LifeLeft"), parent="object"),
     _class("subsystem", _of("HitpointsLeft")),
     _class("vector", _index("number", "string", "number")),
-    _class("shipclass", _of("Name", given="string")),
+    _class("shipclass", _of("Name", given="string"), _of("Seats")),
     _class("weaponclass", _of("Name", given="string"), _of("Speed")),
-    _class("weaponbanktype", _index("weaponbank", "number"), _of("Linked", given="boolean")),
+    _class("weaponbanktype", _index("weaponbank", "number"), _of("Linked", given="boolean"),
+           _of("Rate")),
     _class("weaponbank", _of("WeaponClass", given="weaponclass"), _of("Armed", given="boolean"),
            _of("isValid", "function", "boolean")),
     _class("mission_goal", _of("Name", given="string")),
     # the engine documents this index with a class's own name; it takes a name too (model.cpp)
     _class("submodels", _index("submodel", "submodel")), _class("submodel", _of("NoCollide")),
+    _class("waypointlist", _index("waypoint", "number"), _of("Name", given="string")),
+    _class("waypoint", parent="object"),
     # a family without an index
     _class("sound", _of("Pitch"), _of("getFile", "function", "string")),
     _class("sound3D", _of("Velocity"), parent="sound"),
@@ -82,7 +86,7 @@ def _p(code, api=API):
      "if b:isValid() then x = tostring(b.Linked) end end", ".Linked", "weaponbank"),
     ("local w = mn.Weapons[1]\nba.print(w.Name)", ".Name", "weapon"),
     ('return mn.Ships["Alpha 1"].PrimaryBanks[1].Linked', ".Linked", "weaponbank"),
-    ("return Mission.Weapons[i + #t[1]].Name", ".Name", "weapon"),       # the full library name
+    ("return mn.Weapons[i + #t[1]].Name", ".Name", "weapon"),
     ("x = mn . Weapons [1] . Name", ".Name", "weapon"),
     ("s = 'a'..mn.Weapons[1].Name", ".Name", "weapon"),                  # after a concatenation
     ("local w = mn.Weapons[1]; s = 'a'.. w.Name", ".Name", "weapon"),
@@ -98,6 +102,9 @@ def _p(code, api=API):
     ("for i = 1, 3 do local w = mn.Weapons[i]; if w:isValid() then x = 1 elseif y then x = 2 "
      "else x = 3 end; z = w.Name end", ".Name", "weapon"),                # still in its block
     ("local w = mn.Weapons[1]; local f = function() return w.Name end", ".Name", "weapon"),
+    ("do local w = mn.Weapons[1] end do local w = mn.Weapons[2]; x = w.Name end", ".Name",
+     "weapon"),                                                           # the second block's own
+    ("local w = mn.Weapons[1]; do local w = mn.Weapons[2] end x = w.Name", ".Name", "weapon"),
 ])
 def test_a_member_of_another_kind_is_refused(code, what, kind):
     found = _p(code)
@@ -112,11 +119,11 @@ def test_the_refusal_names_who_has_the_member():
         "weaponbanktype)"]
     assert _p("x = mn.Weapons[1].Nope")[0].endswith("(classes that have it: none)")
     six = {**API, "elements": [*API["elements"],
-                               *(_class(f"z{i}", _of("Name")) for i in range(2))]}
+                               *(_class(f"z{i}", _of("Name")) for i in range(1))]}
     assert _p("x = mn.Weapons[1].Name", six)[0].endswith(
-        "(classes that have it: mission_goal, ship, shipclass, weaponclass, z0, z1)")
-    more = {**six, "elements": [*six["elements"], _class("z2", _of("Name"))]}
-    assert _p("x = mn.Weapons[1].Name", more)[0].endswith("weaponclass, z0, z1 and 1 more)")
+        "(classes that have it: mission_goal, ship, shipclass, waypointlist, weaponclass, z0)")
+    more = {**six, "elements": [*six["elements"], _class("z1", _of("Name"))]}
+    assert _p("x = mn.Weapons[1].Name", more)[0].endswith("weaponclass, z0 and 1 more)")
 
 
 @pytest.mark.parametrize("code", [
@@ -129,7 +136,7 @@ def test_the_refusal_names_who_has_the_member():
     "x = mn.Ships[1].Position.w",                               # so does a vector
     "x = mn.Ships[1].Target.Name; y = hv.Player.Name",          # an object may be a ship
     "x = mn.Ships[1].Target.LifeLeft",                          # or a weapon
-    "x = mn.Ships[1].Target.Class.Speed",                       # which disagree on Class
+    "x = mn.Ships[1].Target.Class.Speed; y = mn.Ships[1].Target.Class.Seats",   # by Class
     "x = mn.getObjectFromSignature(3).Name; y = mn.getWeapon(3).Name",      # a call's result
     "x = mn.Ships[1].Name:lower(); y = mn.Weapons[1].Class.Name:sub(1, 3)",  # a string's methods
     "x = hv.Weapon.Name; y = hv.Self.Linked; z = hv['Weapon'].Name",        # not typed
@@ -138,7 +145,10 @@ def test_the_refusal_names_who_has_the_member():
     # a string in brackets is the member, not the index (ade.cpp), and a name may hold one
     "x = mn.Ships[1]['Name']:lower(); y = mn.Ships['Alpha 1']['Position'].x",
     "x = mn.Ships[1][k].x; y = mn.Ships[1].PrimaryBanks['Linked'].x",
-    "local s = tb.Parsed[1].Subsystems; s.count = 0",           # a table, whatever the docs say
+    # a variable may hold a member's name where a member gives more than a number
+    "for _, f in ipairs({'Name'}) do x = mn.Routes[1][f]:lower() end",
+    "x = mn.Routes[1]['Na'..'me']:lower()",
+    "x = Mission.Goals[1].Status; y = ui.Goals[1].Status",      # words code uses for its own
     "local x = mn.Goals[1].Name..'.'",                          # what follows is no member
     "x = mn.Weapons[1", "x = mn.Weapons[1].",                   # cut-off code
     f"x = mn.Weapons[{'1 + ' * 200}1].Name",                    # an index too long to read
@@ -154,10 +164,12 @@ def test_the_refusal_names_who_has_the_member():
     "if a then local cur = mn.Weapons[1] else x = cur.Name end",
     "if a then local cur = mn.Weapons[1] elseif b then x = cur.Name end",
     "repeat local cur = mn.Weapons[1] until b; x = cur.Name",
+    "do local cur = mn.Weapons[1]; if a then b() end local z = 1 end return cur.Name",
     "x = cur.Name; local cur = mn.Weapons[1]",                  # before it is declared
     "row = { tgt = mn.Weapons[1] }; return tgt.Name",           # a table's key is no variable
     "local w = mn.Weapons[1]; return cfg . w . Name",           # a field of that name
     "local self = mn.Weapons[1]; function T:label() return self.Name end",
+    "local arg = mn.Weapons[1]; function f(...) return arg.n end",          # Lua 5.1 binds arg
 ])
 def test_what_is_right_or_not_settled_passes(code):
     assert _p(code) == []
@@ -168,6 +180,8 @@ def test_what_is_right_or_not_settled_passes(code):
     "for w = 1, 3 do end", "for i, w in q do end", "local w", "do local w end",
     "do local w; end", "local v, w = 1, 2", "do local v, w end", "w, v = q()", "t.x, w = q()",
     "w,\nv = mn.Ships[1], 2", "w, seen[key(1)] = mn.Ships[1], true", "w, f(1).y, t[u[1]] = q()",
+    "w, seen[ids[n].id] = mn.Ships[1], true", "w, t[a[i] + 1] = q()", "w, f(g(1)).y = q()",
+    "v, w, t[a[b[1]].c] = q()", f"w, t[{'1 + ' * 60}1] = q()",
     "function w() end", "local function w() end", "t = { w = mn.Ships[1] }",
     "local W, w = 1", "for W, w in q do end"])
 def test_a_local_with_any_other_value_is_not_followed(more):
@@ -214,7 +228,8 @@ def test_an_odd_reference_does_not_stop_the_other_checks(tmp_path, odd):
 @pytest.mark.parametrize("code", [
     "function f(" * 50000, "function f " * 80000, "mn.Ships[" * 40000, "a," * 300000,
     "a , b [ " * 60000, "for a," * 60000, "local a " * 60000, "w = mn.Weapons[1] " * 20000,
-    "mn.Ships[1]" + ".Target" * 60000, "local w = mn.Weapons[1] do " * 20000],
+    "mn.Ships[1]" + ".Target" * 60000, "local w = mn.Weapons[1] do " * 20000,
+    "do local w = mn.Weapons[1] end " * 30000, "a, f(g(1 " * 50000, "]" * 500000],
     ids=lambda c: c[:12].strip())
 def test_odd_code_takes_no_long_time(code):
     # near the size of the largest file read (1 MiB); each takes about a second or less
@@ -223,10 +238,13 @@ def test_odd_code_takes_no_long_time(code):
     assert time.monotonic() - start < 10
 
 
-def test_a_chain_of_names_is_followed_only_so_far():
-    # bounded: each round of _locals() goes at least one name further
-    steps = "\n".join(f"local a{i} = a{i - 1}" for i in range(1, 12))
-    assert _p(f"local a0 = mn.Weapons[1]\n{steps}\nx = a3.Name")
+@pytest.mark.parametrize("cls, member", sorted(lua_types._TABLES))
+def test_what_the_engine_gives_as_a_table_is_not_judged(cls, member):
+    api = {"elements": [_lib("Tables", "tb", _list("L", cls)), _class(cls, _of(member, given="k")),
+                        _class("k", _of("X"))]}
+    assert _p(f"x = tb.L[1].{member}.count", api) == []
+    api["elements"][1] = _class(cls, _of("Other", given="k"))
+    assert len(_p("x = tb.L[1].Other.count", api)) == 1
 
 
 def test_check_reports_each_member_once_and_reads_loaded_files(tmp_path):

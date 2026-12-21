@@ -331,12 +331,12 @@ A check file is a JSON list of checks:
      a chain from a library or `hv.Player` (`mn.Weapons[1].Name`), or a `local` that only ever
      holds such a chain, inside its block (`Linked` is a field of the bank LIST,
      `weaponbanktype`; read on one `weaponbank` it ended a session). A global, a parameter, a
-     loop variable, a call's result and whatever came through `Target` are not followed, so
-     check which `@class` a name belongs to in `api_docs` `scripting.lua` before using it there.
-     Keep reads you repeat in a checked file and `loadfile` it. Compare handles with
-     `getSignature()`, never `.Name`: a ship's `Target` or a weapon's `HomingObject` can be a
-     missile, and reading `.Name` on a weapon is fatal. Read ship-only fields after
-     `getBreedName() == "Ship"`. Call `control_info` functions with a dot
+     loop variable and a call's result are not followed, and a name read on a `Target` passes
+     when any kind of object has it, so check which `@class` a name belongs to in `api_docs`
+     `scripting.lua` before using it there. Keep reads you repeat in a checked file and
+     `loadfile` it. Compare handles with `getSignature()`, never `.Name`: a ship's `Target` or a
+     weapon's `HomingObject` can be a missile, and reading `.Name` on a weapon is fatal. Read
+     ship-only fields after `getBreedName() == "Ship"`. Call `control_info` functions with a dot
      (`ci.useButtonControl(-1, "SHIELD_EQUALIZE")`); a colon passes the handle as argument 1 and
      aborts the engine.
    - **Player keys from Lua:** `ci.useButtonControl(-1, name)` presses any one-shot bound control

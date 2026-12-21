@@ -6,14 +6,17 @@ reference says what every property and index gives, so a chain that starts at a 
 followed link by link: `mn.Ships["x"].PrimaryBanks[1].Linked` is a ship, a weaponbanktype, a
 weaponbank, and a weaponbank has no `Linked`.
 
-What is followed: a chain of `.Name` and `[index]` from a library (short or full name), or from
+What is followed: a chain of `.Name` and `[index]` from a library's short name (_ROOTS), or from
 a `local` inside its own block, when every assignment to that name in the text is such a chain
 of one type. Everything else ends the following, silently: a global (it outlives the text: an
 earlier call or a loaded file may have set it), a parameter, a loop variable, a call's result.
+A library's name is a global too; one that this call's texts give another value is left alone,
+one that an earlier call did is not known here. Code in a branch that never runs is read as if
+it did, as in lua_check's other checks.
 WHY so little: a refusal stops the agent's code, so working code must never be refused. Measured
 2026-12-21 against a build of that week: no refusal in the 827 different script files found loose
-under the FreeSpace folder (4,405 member reads followed to a class; 2,547 without the locals), and
-38 in the 3,647 snippets agents had sent, each for a member that build's class does not have.
+under the FreeSpace folder (3,640 member reads followed to a class; 2,116 without the locals), and
+37 in the 3,647 snippets agents had sent, each for a member that build's class does not have.
 
 Never refused, because the text cannot settle it:
   - a member that a class derived from the handle's class has: `.Target` is an "object" to the
@@ -21,7 +24,8 @@ Never refused, because the text cannot settle it:
     ends the engine (check getBreedName() first);
   - any name on a class whose index takes more than a number (a ship's subsystems, a vector's x):
     the engine hands a name the class lacks to that index (scripting/ade.cpp, step 4);
-  - what a string in brackets gives: `ship["Name"]` is the member, not the index (steps 2 and 3).
+  - what a string in brackets gives, or a variable that may hold one: `ship["Name"]` is the
+    member, not the index (steps 2 and 3).
 """
 import re
 from bisect import bisect_right
@@ -33,17 +37,18 @@ _LINK = re.compile(r"\s*(\.(?!\.)|:|\[(?![\[=]))")
 _GOES_ON = re.compile(r"\s*(?:(?:and|or)\b|[^\sA-Za-z_;])")      # more of an expression follows
 _ASSIGN = re.compile(r"(?<![\w.:])(local\s+)?([A-Za-z_]\w*)\s*=(?!=)")
 _NAMES = r"[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)"
-_TARGET = r"[A-Za-z_(](?:[\w.:\s]|\[[^\]]{0,100}\]+|\([^()]{0,100}\)){0,200}"
+_TARGET = r"[A-Za-z_(](?:[\w.:\s\[\]]|\((?:[^()]|\([^()]{0,100}\)){0,100}\)){0,300}"
 # Where a name gets a value this module does not follow: a parameter, a function's own name, a
 # loop variable, a `local` with no value or with several names, and any list assignment.
 _OTHER_BINDINGS = (
     re.compile(r"\bfunction\b[^()]{0,200}\(([^()]*)\)"), re.compile(r"\bfunction\s+([A-Za-z_]\w*)"),
     re.compile(rf"\bfor\s+({_NAMES}*)\s*(?:=|in\b)"), re.compile(rf"\blocal\s+({_NAMES}+)"),
-    re.compile(r"\blocal\s+(?!function\b)([A-Za-z_]\w*)\s*(?![\s=,\w])"),
-    re.compile(r"\blocal\s+(?!function\b)([A-Za-z_]\w*)\s+(?=[A-Za-z_])"),
+    re.compile(r"\blocal\s+(?!function\b)([A-Za-z_]\w*)\b(?!\s*[=,])"),
     re.compile(rf"((?<![\w.:])[A-Za-z_]\w*\s*(?:,\s*{_TARGET}){{1,20}})=(?!=)"))
 _BLOCK = re.compile(r"\b(?:function|then|do|repeat|else|elseif|end|until)\b")
-_ROUNDS = 6                   # names defined through other names: links followed at most
+# The libraries followed, by short name. The full names (Mission) and the others' short names (ui,
+# opt) are words code uses for its own globals (lua_check._CHECKED_LIBS has the same reason).
+_ROOTS = ("ad", "ba", "ca", "cf", "gr", "hu", "hv", "mn", "tb")
 _INDEX_MAX = 500              # characters of an [index] read; a longer one ends the following
 _OWNERS = 6                   # classes named in a refusal as having the member
 MISSING = object()            # the class has no such member, nor has any class derived from it
@@ -68,7 +73,8 @@ class Api:
             key = el["name"] if el["type"] == "class" else "lib " + el["name"]
             self._add(key, el)
             if el["type"] == "library":
-                self.roots |= {n: key for n in (el["name"], el.get("shortName")) if n}
+                if el.get("shortName") in _ROOTS:
+                    self.roots[el["shortName"]] = key
             elif el.get("superClass"):
                 self.parent[key] = el["superClass"]
         hook = self.members.setdefault("lib HookVariables", {})
@@ -82,7 +88,8 @@ class Api:
         for c in el.get("children", []):
             name, kind = c.get("name"), c.get("type")
             given = c.get("getterType", c.get("returnType"))
-            given = given if isinstance(given, str) and (key, name) not in _TABLES else None
+            # "?" is no class, so nothing after it is judged: a map, or a table (_TABLES)
+            given = given if isinstance(given, str) and (key, name) not in _TABLES else "?"
             if name == "__indexer":
                 self.index[key] = given
                 # some indexes that take a name are documented with the class's own name there
@@ -99,11 +106,15 @@ class Api:
 
     def at(self, cls: str, key: str) -> str | None:
         """Return the type `[key]` gives on a handle of `cls`, None when not known. `key` is the
-        text in the brackets with strings blanked, so a string is all blanks: on a class it may
-        be a member's name, as may any key that is not a plain number where names are taken."""
+        text in the brackets with strings blanked, so a string is all blanks. On a class anything
+        but a plain number may be a member's name; it is read as an index all the same where that
+        could not matter: no name is taken by the index, and every member is a number or a
+        boolean, which nothing can follow (`me.PrimaryBanks[i]`)."""
         key = key.strip()
-        if not cls.startswith("lib ") and (not key or (cls in self.open and not key.isdigit())):
-            return None
+        if not cls.startswith("lib ") and not key.isdigit():
+            given = {t for c in self._line(cls) for t in self.members.get(c, {}).values()}
+            if not key or cls in self.open or given - {None, "number", "boolean"}:
+                return None
         return self.index.get(cls)
 
     def _line(self, cls: str) -> list[str]:
@@ -189,10 +200,25 @@ def bound(bare: str) -> set[str]:
 
 
 def _other(bare: str) -> set[str]:
-    """Return the names given a value this module does not follow (_OTHER_BINDINGS), and `self`,
-    which every `function a:b()` binds without saying so."""
-    return {"self"} | {n for rx in _OTHER_BINDINGS for m in rx.finditer(bare)
-                       for n in re.findall(r"[A-Za-z_]\w*", m[1])}
+    """Return the names given a value this module does not follow (_OTHER_BINDINGS), and the two
+    a function binds without saying so: `self` (`function a:b()`) and Lua 5.1's `arg` (`...`)."""
+    flat = _without_indexes(bare)
+    return {"self", "arg"} | {n for rx in _OTHER_BINDINGS for m in rx.finditer(flat)
+                              for n in re.findall(r"[A-Za-z_]\w*", m[1])}
+
+
+def _without_indexes(bare: str) -> str:
+    """Return the text with what is inside [..] left out, whatever it nests, so that a target such
+    as `seen[ids[n].id]` is short and plain; the text as it is when the brackets do not pair."""
+    out, depth = [], 0
+    for part in re.split(r"([\[\]])", bare):
+        depth -= part == "]"
+        if depth < 0:
+            return bare
+        if depth == 0:
+            out.append(part)
+        depth += part == "["
+    return "".join(out) if depth == 0 else bare
 
 
 class _Names:
@@ -207,23 +233,23 @@ class _Names:
         self._locals(_other(bare))
 
     def _locals(self, other: set[str]) -> None:
-        """Find the locals whose every assignment in the text is a chain of one type."""
+        """Find the locals whose every assignment in the text is a chain of one type, in the
+        order of their first one, so a local made from an earlier local is found too."""
         sites: dict[str, list[tuple[int, bool]]] = {}
         for m in _ASSIGN.finditer(self.bare):
             sites.setdefault(m[2], []).append((m.end(), bool(m[1])))
         ends = _block_ends(self.bare, [at for ats in sites.values() for at, own in ats if own])
-        for _ in range(_ROUNDS):
-            before = len(self.types)
-            for name, ats in sites.items():
-                if name in self.types or name in other or not any(own for _, own in ats):
-                    continue
-                values = [self._value(at) for at, _ in ats]
-                if len({cls for cls, _ in values}) == 1 and values[0][0]:
-                    self.types[name] = values[0][0]
-                    self.spans[name] = [(end, ends[at]) for (at, own), (_, end)
-                                        in zip(ats, values, strict=True) if own]
-            if len(self.types) == before:
-                break
+        for name, ats in sites.items():
+            if name in other or not any(own for _, own in ats):
+                continue
+            values = [self._value(at) for at, _ in ats]
+            if len({cls for cls, _ in values}) == 1 and values[0][0]:
+                self.types[name] = values[0][0]
+                spans: list[tuple[int, int]] = []             # one after the other, none within
+                for (at, own), (_, end) in zip(ats, values, strict=True):
+                    if own and (not spans or end >= spans[-1][1]):
+                        spans.append((end, ends[at]))
+                self.spans[name] = spans
 
     def at(self, m: re.Match) -> str | None:
         """Return the type of the name matched by _ROOT, None when it is not followed there."""
@@ -234,8 +260,9 @@ class _Names:
             return None                                       # a field: `cfg . w`
         if m[1] in self.roots:
             return self.roots[m[1]]
-        inside = any(a <= m.start() < b for a, b in self.spans.get(m[1], ()))
-        return self.types[m[1]] if inside else None
+        spans = self.spans.get(m[1], [])
+        i = bisect_right(spans, (m.start(), len(self.bare))) - 1      # the last that starts before
+        return self.types[m[1]] if i >= 0 and m.start() < spans[i][1] else None
 
     def _value(self, at: int) -> tuple[str | None, int]:
         """Return (the type of the expression at `at` when it is one chain and nothing more, the
