@@ -430,3 +430,27 @@ def test_compare_require_seed_refuses_before_any_launch(monkeypatch):
                           "require_seed": True})()
     compare._cli_compare(args)
     assert order == [["/a", "/b"], "ran"]
+    args.require_seed = False                     # C88-6: not checked unless asked
+    order.clear()
+    compare._cli_compare(args)
+    assert order == ["ran"]
+
+
+def test_compare_require_seed_refuses_launches_that_take_no_seed():
+    for launch in ({"kind": "qtfred"}, {"role": "host"}):
+        with pytest.raises(HarnessError) as e:
+            compare.require_seed(launch, [])
+        assert "takes no seed" in e.value.message
+
+
+def test_the_renderer_compare_verb_checks_the_seed_only_when_asked(monkeypatch):
+    calls = []
+    monkeypatch.setattr(compare, "require_seed", lambda launch, bins: calls.append(bins))
+    monkeypatch.setattr(compare, "renderer_compare", lambda *a: calls.append("ran") or {})
+    monkeypatch.setattr(compare, "_load_steps", lambda path: [{"snapshot": "t"}])
+    args = type("A", (), {"binary": "/x", "launch": "{}", "steps": "s.json",
+                          "require_seed": True})()
+    compare._cli_rc(args)
+    args.require_seed = False
+    compare._cli_rc(args)
+    assert calls == [["/x"], "ran", "ran"]

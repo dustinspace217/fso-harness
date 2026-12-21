@@ -98,7 +98,7 @@ CASES = {
     "click": dict(id=S, x=-1, y=5, double=True), "drag": dict(id=S, x1=1, y1=2, x2=-3, y2=4),
     "scroll": dict(id=S, x=10, y=10, clicks=-3), "move": dict(id=S, x=-1, y=5),
     "wait_for": dict(id=S, kind="log", value="-ERR", timeout=5),
-    "replay": dict(source_id=S, speed=2, align="frame", require_seed=True),
+    "replay": dict(source_id=S, speed=2, align="frame", require_seed=True, no_sound=True),
     "advance": dict(id=S, seconds=5, until_kind="destroyed", until_value="-Alpha 1",
                     interrupts=["death:-Leo", "player_hit"], pause_after=False, timeout=90),
     "sitrep": dict(id=S, radius=3000, limit=3),

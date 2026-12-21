@@ -1307,14 +1307,17 @@ def check_takes_seed(binary: str) -> None:
     one that could not be scanned (a packed AppImage), runs unseeded whatever is asked, and a
     comparison or replay of it differs for that reason alone. Checked before any engine starts.
     """
+    if not os.path.isfile(binary):
+        # the scan reads a missing file as "not scanned"; say what the launch would (C88-4)
+        raise HarnessError(EXIT_USAGE, f"no engine file at {binary}", "check the path")
     feats = features.of(binary)
     if not feats.get("scanned", True):
-        raise HarnessError(EXIT_REFUSED, f"{binary}: could not be scanned, so it is not known "
-                           "to take -seed (--require-seed)", "unpack the AppImage, or drop "
-                           "--require-seed")
+        raise HarnessError(EXIT_REFUSED, f"{binary}: could not be scanned (a script or a packed "
+                           "AppImage), so it is not known to take -seed (--require-seed)",
+                           "point at the engine itself, or drop --require-seed")
     if not feats["flags"].get("-seed"):
         raise HarnessError(EXIT_REFUSED, f"{binary}: this build has no -seed, so it would run "
-                           "unseeded (--require-seed)", "use a build from 2025 or later, or drop "
+                           "unseeded (--require-seed)", "use a build that has -seed, or drop "
                            "--require-seed")
 
 

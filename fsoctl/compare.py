@@ -309,6 +309,10 @@ def require_seed(launch: dict, binaries: list[str]) -> None:
     if launch.get("seed") == 0:
         raise HarnessError(EXIT_REFUSED, 'launch has "seed": 0 (no seed) and --require-seed',
                            "drop one of the two")
+    # sessions the launch never seeds (C88-8): qtFRED, and a multiplayer role
+    if launch.get("kind", "game") != "game" or launch.get("role") is not None:
+        raise HarnessError(EXIT_REFUSED, "a qtFRED or multiplayer launch takes no seed "
+                           "(--require-seed)", "drop --require-seed")
     for binary in binaries:
         launcher.check_takes_seed(binary)
 
@@ -318,7 +322,7 @@ def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
     """Run the scenario on build A, then build B; return per-snapshot state and image diffs.
 
     tol: {"pos": metres, "hull": percentage points, "image": mean abs error 0..1};
-    defaults 1.0 / 1.0 / 0.01.
+    defaults 1.0 / 1.0 / 0.01. --require-seed: call require_seed() first (the CLI does).
     """
     tol = {**_DEFAULT_TOL, **(tol or {})}
     scenario.validate(steps)

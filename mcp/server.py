@@ -557,17 +557,20 @@ def wait_for(id: str, kind: str, value: str, timeout: float = 60.0) -> str:
 
 @mcp.tool()
 def replay(source_id: str, speed: float = 1.0, binary: str | None = None,
-           renderer: str | None = None, align: str = "time", require_seed: bool = False) -> str:
+           renderer: str | None = None, align: str = "time", require_seed: bool = False,
+           no_sound: bool = False) -> str:
     """Launch a new session like source_id (same seed) and re-issue the actions that succeeded
     there (same commands, not guaranteed same results). Failed actions are listed under
     `skipped`; `warnings` are the new launch's. align: time (each gameplay action waits for its
     recorded mission time), frame (its gameplay frame), wall (recorded wall-clock offsets only).
     Then diverge(source_id, new) shows where the runs parted. Runs in the sandbox only when the
     recorded session did. require_seed: refuse an unseeded recording or a build without -seed;
-    a multiplayer recording is refused."""
+    a multiplayer recording is refused. A --sound recording replays with sound; no_sound=true
+    replays it silent."""
     return _ctl("replay", f"--speed={speed}", *_opt("binary", binary),
                 *_opt("renderer", renderer), f"--align={align}",
-                *_opt("require-seed", require_seed), *_pos(source_id), timeout=3600)
+                *_opt("require-seed", require_seed), *_opt("no-sound", no_sound),
+                *_pos(source_id), timeout=3600)
 
 
 # ---- observing a running game -----------------------------------------------------------------
