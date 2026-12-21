@@ -183,6 +183,7 @@ def test_windows_pid_start_is_the_creation_time_as_one_number(kernel):
     assert win_procs.pid_start(11) is None             # gone
 
 
+@pytest.mark.real_scope    # tests win_procs' own call against stubbed Win32 (issue #87)
 def test_windows_in_group_asks_whether_the_process_is_in_the_named_job(kernel):
     k = kernel(processes=[10], jobs=["fso-harness-sab12"])
     assert win_procs.in_group(10, "fso-harness-sab12") is True
@@ -202,6 +203,7 @@ class StillRunning:
         return None
 
 
+@pytest.mark.real_scope    # tests win_procs' own call against stubbed Win32 (issue #87)
 def test_windows_ask_stop_leaves_the_stop_marker_the_runner_watches(tmp_runtime, monkeypatch):
     # One file, one name (QA Plan B CR-6, ST-14, TA-9): the marker `fsoctl stop` has always
     # left in the run folder is the request, and the Windows runner watches for that file.
@@ -218,6 +220,7 @@ def test_windows_ask_stop_leaves_the_stop_marker_the_runner_watches(tmp_runtime,
     assert win_runner.wait_for_end(StillRunning(), marker, 60, 0.0) == ("stop", 0)
 
 
+@pytest.mark.real_scope    # tests win_procs' own call against stubbed Win32 (issue #87)
 def test_windows_ask_stop_does_not_write_a_marker_that_is_already_there(tmp_runtime,
                                                                         monkeypatch):
     # round-2 CRF-5: stop() has made the marker. A second write that failed (a busy file)
@@ -232,6 +235,7 @@ def test_windows_ask_stop_does_not_write_a_marker_that_is_already_there(tmp_runt
     assert win_procs.ask_stop(sess) is None
 
 
+@pytest.mark.real_scope    # tests win_procs' own call against stubbed Win32 (issue #87)
 def test_windows_ask_stop_that_cannot_leave_the_marker_says_so_and_does_not_raise(
         tmp_runtime, monkeypatch):
     # the Linux twin returns "skipped:..." when it cannot signal; a raise here kept stop()
@@ -406,6 +410,7 @@ def test_a_connection_row_listed_first_does_not_hide_the_listener(monkeypatch):
     assert win_procs.socket_owner_pids("tcp", 8080) == {77}
 
 
+@pytest.mark.real_scope    # tests win_procs' own call against stubbed Win32 (issue #87)
 def test_no_handle_the_lookups_open_is_one_a_child_process_inherits(kernel):
     k = kernel(processes=[10], jobs=["unit"])
     win_procs.pid_alive(10)
