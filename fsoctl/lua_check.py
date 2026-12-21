@@ -10,11 +10,13 @@ the handle is: this module sees that only where the text settles it (check 4), s
 instructions keep the rule to ask getBreedName() first.
 
 What it checks, against this build's own scripting.json (the api_docs cache):
-  1. `<lib>.<name>` for the libraries in _CHECKED_LIBS (short or full name, e.g. ba / Base) where
-     <name> is neither a member of that library nor declared by the code itself (`lib.name = ...`
-     or `function lib.name`): FSO library tables accept new keys (scripting/ade.cpp, index STEP 1
-     reads user keys first, STEP 6 stores new ones), so that is valid Lua. Skipped for a library
-     name the code rebinds (`local ba`, `ba =`, a parameter, a loop variable).
+  1. `<lib>.<name>` or `<lib>["<name>"]` for the libraries in _CHECKED_LIBS (short or full name,
+     e.g. ba / Base) where <name> is not a member of that library, read, written or defined:
+     libraries are userdata and take no new names (scripting/ade.cpp, ade_lib), so `mn.foo = 1`,
+     `function mn.foo()` and `mn["foo"] = 1` each end the engine (probed 2026-12-21; until then
+     this check let them through and its message advised the last). Skipped for a library name
+     the code, or another file of the call, rebinds (`local ba`, `ba =`, a parameter, a loop
+     variable).
   2. Colon calls (with parentheses or the string/table call forms) on the control_info functions
      whose C++ bindings parse no self argument.
   3. Handle members that exist nowhere: `x.Field` with a capitalised name (FSO properties are
@@ -71,6 +73,8 @@ _CALL_OPENERS = "(\"'[{"            # what may follow a function name in a Lua c
 # `name.member`, not preceded by a word character, ":" or a single "." (that would be a field of
 # something else), but allowed right after the ".." concatenation operator (QA CR-1).
 _LIB_USE = re.compile(r"(?:(?<=\.\.)|(?<![\w.:]))([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)")
+_LIB_KEY = re.compile(r"(?:(?<=\.\.)|(?<![\w.:]))([A-Za-z_]\w*)\s*"
+                      r"\[\s*([\"'])([A-Za-z_]\w*)\2\s*\]")
 _DECLARE = re.compile(r"(?<![\w.:])([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*=(?!=)"
                       r"|\bfunction\s+([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)")
 # A loader's name as a name of its own (not a field such as ba.load or a method x:load), found in
@@ -287,32 +291,25 @@ def _not_said(kinds: list[str], nowhere: list[str]) -> list[str]:
     return [p for p in kinds if re.match(r"[.:]\w+", p)[0] not in said]
 
 
-def declared(texts: list[str]) -> set[tuple[str, str]]:
-    """Return the (table, key) pairs the code assigns or defines, over all texts (already bare)."""
-    out = set()
-    for bare in texts:
-        for m in _DECLARE.finditer(bare):
-            out.add((m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4)))
-    return out
-
-
 def problems_in(code: str, bare: str, libs: dict[str, set[str]],
-                decl: set[tuple[str, str]]) -> list[str]:
+                taken: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """Return one message per refusable mistake in this code (empty list = clean).
 
     Receives the original code, the same code blanked by strip_comments_and_strings (offsets
-    match), the library members, and the declarations gathered from every text of this call.
+    match), the library members, and the names the call's other texts give a value.
     """
-    found, rebound = [], {}
-    for m in _LIB_USE.finditer(bare):
-        lib, name = m.group(1), m.group(2)
-        if lib not in libs or name in libs[lib] or (lib, name) in decl:
+    found, rebound = [], dict.fromkeys(taken, True)
+    uses = [(m[1], m[2]) for m in _LIB_USE.finditer(bare)]
+    # the key is read from the original code; blanked there, it is in a comment or a string
+    uses += [(m[1], m[3]) for m in _LIB_KEY.finditer(code) if bare[m.start(1)] != " "]
+    for lib, name in uses:
+        if lib not in libs or name in libs[lib]:
             continue
         if lib not in rebound:                       # one search per library, not per use
             rebound[lib] = _rebound(lib, bare)
         if not rebound[lib]:
-            found.append(f"{lib}.{name}: this build's '{lib}' library has no '{name}' "
-                         f"(if you add it yourself, write {lib}[\"{name}\"])")
+            found.append(f"{lib}.{name}: this build's '{lib}' library has no '{name}', and "
+                         "libraries take no new names (keep your own in a table of yours)")
     for m in _COLON_NO_SELF.finditer(bare):
         # What follows the name is read from the ORIGINAL code: in the blanked copy a string
         # argument (ci:f"X") is spaces. The scan stops at the first non-blank, so it is bounded.
@@ -529,7 +526,6 @@ def check(code: str, scripting_json: Path) -> tuple[list[str], list[str]]:
     unchecked += nested
     if len(unchecked) > _UNCHECKED_MAX:
         unchecked = [*unchecked[:_UNCHECKED_MAX], f"... and {len(unchecked) - _UNCHECKED_MAX} more"]
-    decl = declared([b for _, b, _ in texts])
     keys = declared_keys([b for _, b, _ in texts])
     roots = table_roots([b for _, b, _ in texts])
     types, bound = lua_types.Api(api), [lua_types.bound(b) for _, b, _ in texts]
@@ -538,7 +534,7 @@ def check(code: str, scripting_json: Path) -> tuple[list[str], list[str]]:
         nowhere = member_problems(b, names, keys, roots)
         taken = set().union(*bound[:i], *bound[i + 1:])
         kinds = _not_said(lua_types.problems(types, b, taken), nowhere)
-        found += [prefix + p for p in problems_in(text, b, libs, decl) + nowhere + kinds]
+        found += [prefix + p for p in problems_in(text, b, libs, taken) + nowhere + kinds]
     if len(found) > _REPORT_MAX:
         found = [*found[:_REPORT_MAX], f"... and {len(found) - _REPORT_MAX} more"]
     return found, unchecked

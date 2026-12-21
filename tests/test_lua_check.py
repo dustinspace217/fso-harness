@@ -33,15 +33,14 @@ API = {"version": 2, "elements": [
 
 
 def _p(code):
-    """problems_in for one text, with that text's own declarations.
+    """problems_in for one text.
 
     WHY library_members runs here and not once at import: mutmut picks the tests for a mutant
     by coverage, and code run while the module is imported is credited to no test, so every
     library_members mutant survived the first mutation pass untested.
     """
     bare = lua_check.strip_comments_and_strings(code)
-    return lua_check.problems_in(code, bare, lua_check.library_members(API),
-                                 lua_check.declared([bare]))
+    return lua_check.problems_in(code, bare, lua_check.library_members(API))
 
 
 def test_library_members_only_checked_libraries_by_short_and_full_name():
@@ -55,6 +54,22 @@ def test_library_members_tolerates_missing_keys():
     assert lua_check.library_members({"elements": [{"type": "library", "name": "Base",
                                                     "shortName": "ba"}]}) == {"ba": set(),
                                                                               "Base": set()}
+
+
+@pytest.mark.parametrize("code", [
+    "ba.nope = 1", "function ba.nope() end", "ba['nope'] = 1", 'ba [ "nope" ] = 1',
+    "x = ba['nope']", "x = 'a'..ba['nope']", "ba.nope = {}; x = ba.nope", "Base.nope = 1"])
+def test_a_library_takes_no_new_name(code):
+    # each ends the engine (2026-12-21); the check allowed the first three, and advised the third
+    lib = "Base" if code.startswith("Base") else "ba"
+    assert [p.split(":")[0] for p in _p(code)] == [f"{lib}.nope"]
+
+
+def test_a_library_another_file_of_the_call_replaces_is_not_checked(tmp_path):
+    lib = _write(tmp_path / "lib.lua", "ba = { nope = 1 }")
+    assert lua_check.check(f'dofile("{lib}"); x = ba.nope', _api_file(tmp_path)) == ([], [])
+    _write(tmp_path / "lib.lua", "ba.nope = 1")
+    assert len(lua_check.check(f'dofile("{lib}"); x = ba.nope', _api_file(tmp_path))[0]) == 2
 
 
 # ---- refusals ---------------------------------------------------------------------------------
@@ -85,7 +100,7 @@ def test_library_members_tolerates_missing_keys():
 ])
 def test_unknown_library_member_is_refused(code, word):
     found = _p(code)
-    assert len(found) == 1 and word in found[0] and '["' in found[0]   # hint offers lib["x"]
+    assert len(found) == 1 and word in found[0] and "take no new names" in found[0]
 
 
 @pytest.mark.parametrize("call", ["accessButtonInfo", "useButtonControl", "getButtonControlName",
@@ -125,8 +140,10 @@ def test_same_mistake_twice_is_reported_once():
     "ba = {}; ba.anything = 1",                      # rebound globally
     "local function f(ba) return ba.anything end",   # parameter
     "for k, ba in pairs(t) do x = ba.anything end",  # loop variable
-    "function mn.helper() end mn.helper()",          # CR-2: declared on the library table
-    "mn.cache = {}; x = mn.cache",                   # CR-2: assigned, then read
+    "x = ba['print']; ba.GameEvents = 1; ba[\"GameEvents\"] = 1",       # members, by any form
+    "x = ba[k]; y = ba[1]; z = t.ba['nope']; w = t['nope']",            # not settled, not ba
+    "-- ba['nope'] in a comment\nx = \"ba['nope']\"",
+    "local ba = {}; ba['anything'] = 1",
     "x = f().ba.nope; y = t[1].ba.nope; z = q.ba.nope",   # TA-7: fields of other things
     "x = hv.Player; y = opt.whatever; z = ts.x",     # not checked libraries
     "A1.fly = fly; A1.log = {}",                     # agent tables are never checked
@@ -188,10 +205,11 @@ def test_dofile_is_followed(tmp_path):
     assert len(found) == 1 and str(bad) in found[0]                       # TA-5
 
 
-def test_declaration_in_a_loaded_file_counts(tmp_path):
+def test_a_new_name_given_to_a_library_in_a_loaded_file_is_refused_there(tmp_path):
     lib = _write(tmp_path / "lib.lua", "function mn.helper() end")
-    found, _ = lua_check.check(f'dofile("{lib}") mn.helper()', _api_file(tmp_path))
-    assert found == []                                                    # CR-2 across files
+    found, _ = lua_check.check(f'dofile("{lib}"); mn.helper()', _api_file(tmp_path))
+    assert [f.split(":")[0] for f in found if not f.startswith(lib)] == ["mn.helper"]
+    assert [f.startswith(f"{lib}: mn.helper") for f in found].count(True) == 1
 
 
 def test_commented_out_load_is_not_followed(tmp_path):
@@ -519,8 +537,8 @@ def test_cached_reference_rejects_a_damaged_cache_and_never_generates(tmp_path, 
 
 def test_messages_for_the_code_itself_have_no_file_prefix(tmp_path):
     found, _ = lua_check.check("ba.nope()", _api_file(tmp_path))
-    assert found == ['ba.nope: this build\'s \'ba\' library has no \'nope\' '
-                     '(if you add it yourself, write ba["nope"])']          # MU check_7
+    assert found == ["ba.nope: this build's 'ba' library has no 'nope'"
+                     ", and libraries take no new names (keep your own in a table of yours)"]
 
 
 def test_report_at_exactly_the_cap_has_no_count_line(tmp_path):

@@ -41,7 +41,8 @@ _TARGET = r"[A-Za-z_(](?:[\w.:\s\[\]]|\((?:[^()]|\([^()]{0,100}\)){0,100}\)){0,3
 # Where a name gets a value this module does not follow: a parameter, a function's own name, a
 # loop variable, a `local` with no value or with several names, and any list assignment.
 _OTHER_BINDINGS = (
-    re.compile(r"\bfunction\b[^()]{0,200}\(([^()]*)\)"), re.compile(r"\bfunction\s+([A-Za-z_]\w*)"),
+    re.compile(r"\bfunction\b[^()]{0,200}\(([^()]*)\)"),
+    re.compile(r"\bfunction\s+([A-Za-z_]\w*)\s*\("),          # not `function mn.f()`: mn stays mn
     re.compile(rf"\bfor\s+({_NAMES}*)\s*(?:=|in\b)"), re.compile(rf"\blocal\s+({_NAMES}+)"),
     re.compile(r"\blocal\s+(?!function\b)([A-Za-z_]\w*)\b(?!\s*[=,])"),
     re.compile(rf"((?<![\w.:])[A-Za-z_]\w*\s*(?:,\s*{_TARGET}){{1,20}})=(?!=)"))
