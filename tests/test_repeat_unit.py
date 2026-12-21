@@ -553,12 +553,17 @@ def test_a_player_session_never_hears_of_the_goal_hook(tmp_runtime):
     assert launcher._repeatability(s)["hooks_off"] == [GOALS]
 
 
-def test_a_reference_without_the_goal_hook_is_not_a_mismatch_for_a_player(tmp_runtime,
-                                                                          monkeypatch):
+def test_a_reference_that_lacks_the_goal_hook_the_scan_found_is_believed_by_no_role(
+        tmp_runtime, monkeypatch):
+    # the mismatch judges the reference (another build's, or another format), whoever asks: one
+    # of two sessions of a build believing it could be handed a hook the build lacks
     monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
     monkeypatch.setattr(features, "of", lambda b: _feats(["On Ship Arrive", GOALS]))
-    monkeypatch.setattr(docs, "reference_for", lambda sha: ({"On Ship Arrive"}, None))
-    sw = launcher._repeat_switches(LaunchRequest(binary="x"))
-    assert (sw["hooks_from"], sw["hooks_mismatch"]) == ("reference", [])
-    sw = launcher._repeat_switches(LaunchRequest(binary="x", role="standalone", match="m0a1b2c3d"))
-    assert (sw["hooks_from"], sw["hooks_mismatch"]) == ("scan", [GOALS])
+    monkeypatch.setattr(docs, "reference_for", lambda sha: (
+        {"On Ship Arrive", "On Message Received"}, None))
+    for role, hooks in ((None, ["On Ship Arrive"]), ("client", ["On Ship Arrive"]),
+                        ("standalone", ["On Ship Arrive", GOALS])):
+        sw = launcher._repeat_switches(LaunchRequest(binary="x", role=role,
+                                                     match="m0a1b2c3d" if role else None))
+        assert (sw["hooks_from"], sw["hooks_mismatch"], sw["hooks"]) == ("scan", [GOALS],
+                                                                        hooks), role

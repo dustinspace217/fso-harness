@@ -1427,9 +1427,10 @@ end
 
 test("a_standalones_mission_record_says_it_compares_no_event_states", function(W)
 	-- its hooks log, but the comparing pass runs on gameplay frames, which a standalone never has
-	local H = boot(W, { multi_role = "standalone", poll_events = true })
+	local H = boot(W, { multi_role = "standalone", poll_events = true,
+	                    hooks = { "On Mission About To End" } })
 	W.mp_status = "MULTIPLAYER_MASTER"
-	frames(H, 1)
+	W.hv = {}; W.hooks_added["On Mission About To End"]()   -- a hook: a standalone has no frames
 	eq(H.read_events(0, 100, { "mission" }).events[1].poll_events, false, "none compared")
 end)
 
@@ -1940,18 +1941,25 @@ test("a_standalone_logs_a_goal_when_the_engine_decides_it", function(W)
 	eq(e[2].k, "goal", "goal"); eq(e[2].name, "Destroy cargo", "name")
 	eq(e[2].status, "complete", "completed"); eq(e[2].was, "incomplete", "from incomplete")
 	eq(e[3].name, "Protect Iota", "second"); eq(e[3].status, "failed", "failed")
+	has(cache(W)["events-0000.txt"], "Protect Iota", "on disk at once: no frame will write it")
 	eq(H.last_error, nil, "no error")
 end)
 
 test("a_player_session_does_not_subscribe_to_the_goal_hook_it_polls_goals", function(W)
 	-- a second record of every goal otherwise; and its status table does not list the hook, so
 	-- nothing reads as missing there
+	-- as a launch hands it over (the hook off the list), handed over all the same, and no list
+	local GOAL, given = "On Mission Goal Status Changed", {}
+	for _, h in ipairs(ALL_HOOKS) do if h ~= GOAL then given[#given + 1] = h end end
 	for _, role in ipairs({ false, "client", "host" }) do
-		W.hooks_added = {}
-		local H = boot(W, { multi_role = role or nil, hooks = ALL_HOOKS })
-		eq(W.hooks_added["On Mission Goal Status Changed"], nil, "not subscribed: " .. tostring(role))
-		eq(H.hooks_status["On Mission Goal Status Changed"], nil, "not listed: " .. tostring(role))
-		eq(H.hooks_status["On State End"], "installed", "the others are")
+		for i, list in ipairs({ given, ALL_HOOKS, false }) do
+			W.hooks_added = {}
+			local H = boot(W, { multi_role = role or nil, hooks = list or nil })
+			local what = tostring(role) .. " list " .. i
+			eq(W.hooks_added[GOAL], nil, "not subscribed: " .. what)
+			eq(H.hooks_status[GOAL], nil, "not listed: " .. what)
+			if list then eq(H.hooks_status["On State End"], "installed", "the others: " .. what) end
+		end
 	end
 end)
 
@@ -1962,7 +1970,7 @@ test("a_standalone_on_a_build_without_the_goal_hook_says_so_in_its_mission_recor
 	end
 	local H = boot(W, { multi_role = "standalone", hooks = most, hooks_from = "reference" })
 	W.mp_status = "MULTIPLAYER_MASTER"
-	frames(H, 1)
+	W.hv = {}; W.hooks_added["On Mission About To End"]()   -- a hook: a standalone has no frames
 	local m = H.read_events(0, 100, { "mission" }).events[1]
 	eq(m.hooks["On Mission Goal Status Changed"], "not in this build", "goals cannot be logged")
 	eq(W.hooks_added["On Mission Goal Status Changed"], nil, "never asked for")
