@@ -327,6 +327,27 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
     return HarnessError(EXIT_TIMEOUT, f"{err.message}; {note}", hint, details=details)
 
 
+def check_advance(req: Advance) -> None:
+    """Raise EXIT_USAGE for what can be told wrong without a session: no seconds and no until,
+    seconds not a number in (0, max], interrupts not a list of known ones, an unknown until_kind
+    or "log". A scenario checks its advance steps with it before the engine starts (#85)."""
+    if req.seconds is None and req.until_kind is None:
+        raise HarnessError(EXIT_USAGE, "give seconds, an until condition, or both",
+                           "e.g. advance <id> --seconds 10")
+    seconds_ok = isinstance(req.seconds, int | float) and not isinstance(req.seconds, bool)
+    if req.seconds is not None and not (seconds_ok and 0 < req.seconds <= _ADVANCE_MAX_SEC):
+        raise HarnessError(EXIT_USAGE, f"seconds must be a number in (0, {_ADVANCE_MAX_SEC:.0f}]",
+                           "split a longer run into several advances")
+    if not isinstance(req.interrupts, list):
+        raise HarnessError(EXIT_USAGE, "interrupts is a list", 'e.g. ["player_hit"]')
+    check_interrupts(req.interrupts)
+    if req.until_kind is not None:
+        game.check_wait_kind(req.until_kind)
+        if req.until_kind == "log":
+            raise HarnessError(EXIT_USAGE, "advance cannot stop on a log line",
+                               "use wait_for for log lines")
+
+
 def advance(sid: str, req: Advance) -> dict:
     """Run the mission as `req` says, then pause it. Returns why it stopped, the time it ran,
     the player's hull and shields, counts of what happened by kind, the first 30 events and the
@@ -340,12 +361,7 @@ def advance(sid: str, req: Advance) -> dict:
     if sess.role is not None:
         raise HarnessError(EXIT_REFUSED, "advance pauses the game, which a multiplayer session "
                            "cannot do alone", "use wait_for and pilot in a match")
-    if req.seconds is None and req.until_kind is None:
-        raise HarnessError(EXIT_USAGE, "give seconds, an until condition, or both",
-                           "e.g. advance <id> --seconds 10")
-    if req.seconds is not None and not 0 < req.seconds <= _ADVANCE_MAX_SEC:
-        raise HarnessError(EXIT_USAGE, f"seconds must be in (0, {_ADVANCE_MAX_SEC:.0f}]",
-                           "split a longer run into several advances")
+    check_advance(req)
     args: dict[str, Any] = {"pause_after": req.pause_after,
                             "interrupts": check_interrupts(list(req.interrupts))}
     if req.seconds is not None:

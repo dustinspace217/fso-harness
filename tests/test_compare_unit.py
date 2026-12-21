@@ -17,6 +17,19 @@ from fsoctl.errors import EXIT_FAILED, EXIT_USAGE, HarnessError
     ([{"advance": {"seconds": 1, "expect_stop": "collision"}}], "step 0"),
     ([{"advance": {"secs": 1}}], "step 0"),
     ([{"advance": 5}], "step 0"),
+    # C85-3: what the command would refuse after launch is refused before it
+    ([{"advance": {}}], "step 0"),
+    ([{"advance": {"seconds": "5"}}], "step 0"),
+    ([{"advance": {"seconds": 5000}}], "step 0"),
+    ([{"advance": {"until_kind": "log", "until_value": "x"}}], "step 0"),
+    ([{"advance": {"seconds": 1, "interrupts": "player_hit"}}], "step 0"),
+    ([{"pilot": {"pitch": 2}}], "step 0"),
+    ([{"pilot": {"wobble": 1}}], "step 0"),
+    # C85-8: endings a scenario never receives
+    ([{"pilot": {"seconds": 1, "expect_stop": "cancelled"}}], "step 0"),
+    ([{"advance": {"seconds": 1, "expect_stop": "expired"}}], "step 0"),
+    ([{"pilot": {"seconds": 1, "stop_on_collision": False, "expect_stop": "collision"}}],
+     "step 0"),
 ])
 def test_scenario_validation_names_the_bad_step(steps, where):
     with pytest.raises(HarnessError) as e:
@@ -48,7 +61,8 @@ def _run_with(monkeypatch, pilot_reply=None, advance_reply=None):
         seen.append(("advance", req))
         return advance_reply
     monkeypatch.setattr(scenario.observe, "advance", advance)
-    monkeypatch.setattr(scenario.game, "autopilot", lambda sid, on: seen.append(("auto", on)))
+    monkeypatch.setattr(scenario.game, "autopilot",
+                        lambda sid, on: seen.append(("auto", on)) or {"on": on, "applied": True})
     monkeypatch.setattr(scenario.game, "state", lambda sid, limit: {"state": "x"})
     monkeypatch.setattr(scenario.xinput, "screenshot", lambda sid: {"path": "/x.png"})
     return seen
@@ -63,14 +77,16 @@ def test_a_pilot_step_cut_short_fails_the_scenario_naming_the_step(monkeypatch):
         scenario.run("s1", steps)
     assert e.value.code == EXIT_FAILED and "step 1 (pilot)" in e.value.message
     assert "'collision'" in e.value.message and e.value.details["reply"] == reply
+    assert e.value.details["step"] == 1 and e.value.details["outcome"] is True
     assert seen == [("auto", False), ("pilot", {"forward": 1, "seconds": 3})]   # no snapshot
 
 
 def test_a_pilot_step_that_expects_its_stop_passes_and_its_absence_fails(monkeypatch):
-    _run_with(monkeypatch, pilot_reply={"completed": False, "stopped_because": "collision"})
+    seen = _run_with(monkeypatch, pilot_reply={"completed": False, "stopped_because": "collision"})
     step = {"pilot": {"forward": 1, "seconds": 3, "expect_stop": "collision"}}
     assert scenario.run("s1", [step, {"snapshot": "s"}]) == {
         "s": {"state": {"state": "x"}, "screenshot": "/x.png"}}
+    assert seen == [("pilot", {"forward": 1, "seconds": 3})]     # expect_stop is not pilot's
     _run_with(monkeypatch, pilot_reply={"completed": True, "stopped_because": "time"})
     with pytest.raises(HarnessError) as e:
         scenario.run("s1", [step])
@@ -123,3 +139,53 @@ def test_parse_mae_output():
     assert compare.parse_mae("123.4 (0.00188)") == pytest.approx(0.00188)
     with pytest.raises(HarnessError):
         compare.parse_mae("garbage")
+
+
+def test_an_autopilot_or_time_step_that_did_not_take_fails(monkeypatch):
+    # C85-6: the replies say whether the step happened; they used to be dropped
+    _run_with(monkeypatch)
+    monkeypatch.setattr(scenario.game, "autopilot", lambda sid, on: {"on": on, "applied": False})
+    with pytest.raises(HarnessError) as e:
+        scenario.run("s1", [{"sleep": 0}, {"autopilot": True}])
+    assert e.value.code == EXIT_FAILED and "step 1 (autopilot) was not applied" in e.value.message
+    replies = iter([{"paused": True, "state": "GS_STATE_GAME_PAUSED"},
+                    {"paused": True, "state": "GS_STATE_GAME_PAUSED"}])
+    monkeypatch.setattr(scenario.game, "set_time", lambda sid, c, pause, resume: next(replies))
+    assert scenario.run("s1", [{"time": {"pause": True}}]) == {}
+    with pytest.raises(HarnessError) as e:
+        scenario.run("s1", [{"time": {"resume": True}}])
+    assert "step 0 (time) left the game in state 'GS_STATE_GAME_PAUSED'" in e.value.message
+    monkeypatch.setattr(scenario.game, "set_time", lambda sid, c, pause, resume: {"paused": True})
+    assert scenario.run("s1", [{"time": {"compression": 200}}]) == {}   # no pause asked
+
+
+def test_every_step_error_names_the_step_and_keeps_the_snapshots(monkeypatch):
+    # C85-4: a refusal or timeout is also a step that did not do what it asked
+    _run_with(monkeypatch)
+
+    def refused(sid, kind, value, timeout):
+        raise HarnessError(7, "not in a mission")
+    monkeypatch.setattr(scenario.game, "wait_for", refused)
+    with pytest.raises(HarnessError) as e:
+        scenario.run("s1", [{"snapshot": "t0"}, {"wait_for": {"kind": "state", "value": "x"}}])
+    assert e.value.code == 7 and e.value.details["step"] == 1
+    assert list(e.value.details["snapshots"]) == ["t0"] and "outcome" not in e.value.details
+
+
+def test_the_stop_words_are_the_bridges():
+    # C85-5: scenario's lists are copies of the words the bridge puts in stopped_because
+    import re  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+    lua = (Path(scenario.__file__).parent / "bridge" / "fso_harness_bridge" / "data" / "scripts"
+           / "fsoharness.lua").read_text(encoding="utf-8")
+
+    def words(fn: str) -> set[str]:
+        body = lua[lua.index(f"function {fn}("):]
+        body = body[:body.index("\nend\n")]
+        return set(re.findall(r'return "([a-z_]+)"', body))
+    pilot = words("flight_stop_reason") | {"cancelled"}       # pilot_cancel's H.flight.stop
+    advance = (words("advance_stop_reason") | {"expired", "cancelled"}
+               | set(re.findall(r'A\.reason = "([a-z_]+)"', lua)))
+    assert '.stop("cancelled")' in lua
+    assert set(scenario._STOPS["pilot"]) == pilot
+    assert set(scenario._STOPS["advance"]) == advance

@@ -249,7 +249,7 @@ def test_compare_runs_default_to_xvfb(monkeypatch):
     monkeypatch.setattr(compare.launcher, "stop", lambda sid: None)
     assert compare._run_once("/a", {}, [], "opengl") == {
         "id": "s1", "renderer": "opengl", "display_server": "xvfb", "repeatability": None,
-        "warnings": ["w"], "snapshots": {"t": "snap"}}
+        "warnings": ["w"], "snapshots": {"t": "snap"}, "step_outcome": None}
     compare._run_once("/a", {"display": "auto"}, [], "opengl")
     monkeypatch.setattr(compare.platform, "NAME", "windows")     # QA XFA-1/XFK-1
     compare._run_once("/a", {}, [], "opengl")
@@ -410,3 +410,42 @@ def test_compare_reports_both_runs_repeatability_and_warns_when_they_differ(fake
     other = features.repeatability(7, [], {**feats, "flags": no_headless})
     assert "repeatability_warning" not in compare._repeat_pair({"repeatability": seeded},
                                                                {"repeatability": other})
+
+
+def test_a_step_that_ends_otherwise_is_a_finding_of_its_run_not_a_failure(monkeypatch):
+    # issue #85 review C85-1: a pilot step that collides in one run is what compare is for;
+    # the run keeps its snapshots so far, is stopped, and the other run still goes ahead
+    stopped = []
+    monkeypatch.setattr(compare.launcher, "launch",
+                        lambda req: {"id": "s1", "renderer": "opengl", "warnings": []})
+    monkeypatch.setattr(compare.launcher, "stop", stopped.append)
+    reply = {"stopped_because": "collision"}
+
+    def run(sid, steps):
+        raise HarnessError(9, "scenario step 2 (pilot) stopped "
+                           "because 'collision', not 'time': the steps after it did not run",
+                           details={"step": 2, "reply": reply, "outcome": True,
+                                    "snapshots": {"t0": "snap"}})
+    monkeypatch.setattr(compare.scenario, "run", run)
+    r = compare._run_once("/a", {}, [], "opengl")
+    assert r["snapshots"] == {"t0": "snap"} and stopped == ["s1"]
+    assert r["step_outcome"] == {"step": 2, "reply": reply, "message": "scenario step 2 (pilot) "
+                                 "stopped because 'collision', not 'time': the steps after it "
+                                 "did not run"}
+    v = compare._verdict({**r, "display_server": "x"}, {**_run("b", t0=_state()),
+                         "display_server": "x"}, {}, compare._DEFAULT_TOL)
+    assert v["identical_within_tolerance"] is False
+    assert v["not_identical_because"][0].startswith("run a: scenario step 2 (pilot) stopped")
+
+
+def test_any_other_step_error_still_ends_the_comparison(monkeypatch):
+    monkeypatch.setattr(compare.launcher, "launch",
+                        lambda req: {"id": "s1", "renderer": "opengl", "warnings": []})
+    monkeypatch.setattr(compare.launcher, "stop", lambda sid: None)
+
+    def run(sid, steps):
+        raise HarnessError(7, "advance pauses the game", details={"step": 0, "snapshots": {}})
+    monkeypatch.setattr(compare.scenario, "run", run)
+    with pytest.raises(HarnessError) as e:
+        compare._run_once("/a", {}, [], "opengl")
+    assert e.value.code == 7 and e.value.details["step"] == 0

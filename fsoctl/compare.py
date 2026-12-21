@@ -139,7 +139,11 @@ def diff_images(a_path: str, b_path: str, out_path: str) -> dict:
 
 def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
     """Launch, run the scenario, stop; return {"id", "renderer", "display_server",
-    "repeatability", "warnings" (the launch's own), "snapshots"}."""
+    "repeatability", "warnings" (the launch's own), "snapshots", "step_outcome"}. step_outcome
+    is None, or {"step", "message", "reply"} for a step that did not do what it asked
+    (scenario's outcome check): in a comparison that is a finding about this run, so it is kept
+    with the snapshots taken before it and the other run still goes ahead (issue #85; the
+    project's rule: a finding is not a failure). Any other error ends the comparison."""
     # Linux: both runs on Xvfb unless the caller says otherwise, so a difference is the builds'
     # or renderers', not GPU against software; "auto" could pick Weston for one run and Xvfb for
     # the next (QA CR-1). Elsewhere there is no display to choose (XFA-1/XFK-1).
@@ -150,9 +154,16 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
     except TypeError as e:
         raise HarnessError(EXIT_USAGE, f"bad launch field: {e}", "use LaunchRequest fields") from e
     r = launcher.launch(req)
+    outcome = None
     try:
         try:
             snaps = scenario.run(r["id"], steps)
+        except HarnessError as e:
+            if not e.details.get("outcome"):
+                raise
+            snaps = e.details["snapshots"]
+            outcome = {"step": e.details["step"], "message": e.message,
+                       "reply": e.details.get("reply")}
         finally:
             launcher.stop(r["id"])
     except HarnessError as e:         # the stop's own failure included
@@ -160,7 +171,7 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
         raise
     return {"id": r["id"], "renderer": r["renderer"], "display_server": r.get("display_server"),
             "repeatability": r.get("repeatability"), "warnings": r.get("warnings") or [],
-            "snapshots": snaps}
+            "snapshots": snaps, "step_outcome": outcome}
 
 
 def shared_seed(launch: dict) -> dict:
@@ -220,6 +231,9 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
         # GPU (Weston) and software (Xvfb) pixels differ for the same build (QA CR-1).
         why.append(f"the runs used different displays (a: {a.get('display_server')}, b: "
                    f"{b.get('display_server')}); give both the same --display")
+    for name, run in (("a", a), ("b", b)):
+        if run.get("step_outcome"):
+            why.append(f"run {name}: {run['step_outcome']['message']} (step_outcome)")
     if not snaps:
         why.append("no snapshot was taken by both runs; add a snapshot step")
     if only_a or only_b:
@@ -320,6 +334,7 @@ def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
     # for reading the snapshot differences, not part of the verdict (two builds may differ).
     return {"a": a["id"], "b": b["id"], "snapshots": snaps, **_verdict(a, b, snaps, tol),
             "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b),
+            "step_outcomes": {"a": a.get("step_outcome"), "b": b.get("step_outcome")},
             "warnings": _launch_warnings({"a": a, "b": b})}
 
 
@@ -340,7 +355,12 @@ def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = 
     out = {"opengl": a["id"], "vulkan": b["id"], "renderers": [a["renderer"], b["renderer"]],
            "displays": displays, "snapshots": snaps,
            "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b),
+           "step_outcomes": {"opengl": a.get("step_outcome"), "vulkan": b.get("step_outcome")},
            "warnings": _launch_warnings({"opengl": a, "vulkan": b})}
+    for name, run in (("opengl", a), ("vulkan", b)):
+        if run.get("step_outcome"):
+            # renderer_compare has no verdict, so the finding is said where an agent reads first
+            out["warnings"].append(f"{name}: {run['step_outcome']['message']}")
     if displays[0] != displays[1]:
         # QA XFA-6: a GPU-versus-software difference must not read as a renderer difference.
         out["warnings"].insert(0, "the runs used different displays (opengl: "

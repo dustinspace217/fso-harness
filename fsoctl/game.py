@@ -237,6 +237,21 @@ def pilot(sid: str, **controls: Any) -> dict:
     collision (or null) the latest one with its direction in the ship's own axes, touching
     whether the ship is still in contact when the flight ends.
     """
+    flight = check_flight(controls)
+    try:
+        return call(sid, "pilot", asdict(flight), timeout=_pilot_timeout(flight.seconds))
+    except HarnessError as e:
+        # Ruling R5 / Y-4: cancel only a flight the bridge took. A withdrawn pilot never flew,
+        # and a cancel sent anyway could stop the NEXT caller's flight.
+        if e.code != EXIT_TIMEOUT or e.details.get("fate") != "taken_unknown":
+            raise
+        raise _cancel_after_timeout(sid, e) from e
+
+
+def check_flight(controls: dict) -> Flight:
+    """Return the Flight for pilot's keyword arguments, or raise EXIT_USAGE: a field Flight
+    lacks, an axis or seconds out of range, a stop_on_collision that is not a bool. No session
+    needed, so a scenario checks its pilot steps with it before the engine starts (issue #85)."""
     try:
         flight = Flight(**controls)
     except TypeError as e:
@@ -249,14 +264,7 @@ def pilot(sid: str, **controls: Any) -> dict:
     if not isinstance(flight.stop_on_collision, bool):
         raise HarnessError(EXIT_USAGE, "stop_on_collision must be true or false",
                            f"got {flight.stop_on_collision!r}")
-    try:
-        return call(sid, "pilot", asdict(flight), timeout=_pilot_timeout(flight.seconds))
-    except HarnessError as e:
-        # Ruling R5 / Y-4: cancel only a flight the bridge took. A withdrawn pilot never flew,
-        # and a cancel sent anyway could stop the NEXT caller's flight.
-        if e.code != EXIT_TIMEOUT or e.details.get("fate") != "taken_unknown":
-            raise
-        raise _cancel_after_timeout(sid, e) from e
+    return flight
 
 
 def _pilot_timeout(seconds: float) -> float:
