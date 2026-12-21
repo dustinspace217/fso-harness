@@ -170,6 +170,45 @@ def no_update_check(monkeypatch):
     assert not reached, f"a test let fsoctl reach urlopen: {reached}"
 
 
+# The scope functions that ask the OS themselves: systemctl on Linux, the job-object API on
+# Windows. The others are built on these (Linux is_gone reads state(); Windows is_gone reads
+# is_active()), so a test that stubs the primitive its system uses gets them for free, and one
+# that does not trips on whichever system it runs (the #82 fault: Windows is_gone -> is_active).
+_REAL_SCOPE_CALLS = ("start", "is_active", "active_units", "state", "stop", "_kill")
+_REAL_TIERS = ("engine", "qtfred", "vulkan", "sound", "winlive", "real_scope")
+
+
+@pytest.fixture(autouse=True)
+def no_real_scope(monkeypatch, request):
+    """Keep every unit test off the real scope and job calls (issue #87). Two Windows-only CI
+    failures (fixed in #82) came from tests that reached them: an unstubbed `is_gone` asked Windows
+    about a job named after a test session, and "no such job" sent stop() down its other-login
+    path. Each function is replaced by one that records the call and raises; a test that needs a
+    scope answer stubs it (its own monkeypatch comes later and wins), and the teardown fails any
+    test that reached the real thing, even where the product code caught the raise. Tests that
+    mean to reach it carry the `real_scope` mark; the real tiers are left alone."""
+    if any(request.node.get_closest_marker(m) for m in _REAL_TIERS):
+        yield
+        return
+    reached = []
+    for name in (n for n in _REAL_SCOPE_CALLS if hasattr(launcher.scope, n)):
+        # wraps: the tripwire keeps the original's name and signature, which
+        # tests/test_platform_parity.py reads
+        @functools.wraps(getattr(launcher.scope, name))
+        def tripwire(*args, _name=name, **kwargs):
+            reached.append(_name)
+            raise RealScopeCall(f"a unit test reached the real scope.{_name}: stub it, or mark "
+                                "the test real_scope")
+        monkeypatch.setattr(launcher.scope, name, tripwire)
+    yield
+    assert not reached, f"a unit test reached real scope calls: {sorted(set(reached))}"
+
+
+class RealScopeCall(BaseException):
+    """Raised by the tripwire: a BaseException, so the product's `except Exception` cannot
+    swallow it and leave the test passing on a wrong path."""
+
+
 @pytest.fixture(autouse=True)
 def fresh_scope_cache():
     """Clear launcher's in-process scope cache before every test (QA TA2-10), so one test's
