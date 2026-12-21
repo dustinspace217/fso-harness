@@ -190,8 +190,9 @@ def _untold(m: dict, mp: str) -> str | None:
     if kind == "message":
         return (f"the session could not have recorded every message record: its part in the "
                 f"game is {mp}, and in a multiplayer game a machine is sent only some builtin "
-                'messages; those the mission sends ("builtin": false) are complete in a '
-                "cooperative game")
+                'messages; those the mission sends ("builtin": false) go to every machine of a '
+                "cooperative game, though one whose player is dead or has lost communications "
+                "drops them")
     return (f"the session could not have recorded a {kind} record: its part in the game is {mp}, "
             "and the engine applies damage only in single player and on the machine that runs a "
             "multiplayer game (MULTIPLAYER_MASTER)")
@@ -304,15 +305,16 @@ def unwritten(cover, kinds=None, standalone: bool = False) -> dict[str, str]:
     two never disagree; left to `checks` are the doubts about single records (events that share
     a name: the run's events_unwatched record) and about a run's last seconds. `cover` holds
     "hooks", "mp" and "poll_events" as a run's "mission" record does ("mp" is missing before a
-    live session's first run: only hooks count then); {} without a cover, {"*": why} for one
-    that does not say (an older bridge wrote it). `kinds`: only these. A standalone runs no
-    bridge frames and has no player of its own, so it lacks the kinds that come from either
-    (_NOT_STANDALONE), and has its goals from a hook of its own (features.STANDALONE_HOOKS)."""
+    live session's first run: only hooks count then); {} without a cover; one that does not say
+    (an older bridge wrote it) leaves every kind `checks` would not decide in doubt. `kinds`:
+    only these. A standalone runs no bridge frames and has no player of its own, so it lacks the
+    kinds that come from either (_NOT_STANDALONE), and has its goals from a hook of its own
+    (features.STANDALONE_HOOKS)."""
     if not isinstance(cover, dict):
         return {}
     hooks = cover.get("hooks")
     if not isinstance(hooks, dict):
-        return {"*": _NO_COVER}
+        return {k: _NO_COVER for k in (*_HOOK_OF, "event") if not kinds or k in kinds}
     run = [{"mp": _ALONE[0], **{k: v for k, v in cover.items() if v is not None}}]
     out = {kind: _cannot_record({"kind": kind}, run) for kind in _HOOK_OF}
     if cover.get("poll_events") is False:

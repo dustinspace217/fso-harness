@@ -3594,7 +3594,7 @@ H.handlers.summary = function()
 	local lacks = {}
 	for _, h in ipairs(H.run_mark.mission == nil and {} or {
 		{ "On Ship Death Started", "the player's death would not show here" },
-		{ "On Mission About To End", "a mission that has ended reads not_in_mission" } }) do
+		{ "On Mission About To End", "the mission's end would not show here" } }) do
 		local status = H.hooks_status[h[1]]
 		if status ~= "installed" then
 			lacks[#lacks + 1] = h[2] .. ": the " .. h[1] .. " hook is not installed ("

@@ -729,7 +729,9 @@ GOALS = "On Mission Goal Status Changed"
     ("standalone", {**_mission("MULTIPLAYER_MASTER", **{GOALS: "not found"}),
                     "poll_events": False}, ["goal", "event", "damage"], {"goal", "event"}),
     (None, {**_mission(), "poll_events": False}, None, {"event"}),
-    (None, {"i": 1, "k": "mission"}, None, {"*"})])     # an older bridge: what it had is unknown
+    # an older bridge: what it had is unknown, for the kinds `checks` would not decide either
+    (None, {"i": 1, "k": "mission"}, None, {*checks._HOOK_OF, "event"}),
+    (None, {"i": 1, "k": "mission"}, ["death", "collision"], {"death"})])
 def test_a_stopped_sessions_events_name_the_kinds_it_could_not_write(tmp_runtime, monkeypatch,
                                                                      cell):
     role, record_, kinds, want = cell

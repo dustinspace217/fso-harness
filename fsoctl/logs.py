@@ -29,7 +29,7 @@ _TAIL_MAX = 5000
 # What a log without a debug log beside it may lack. An engine built with FSO_RELEASE_LOGGING
 # (off by default) writes that log and still leaves them out; nothing here can tell.
 _RELEASE_NOTE = "no debug log: a release build leaves out most warnings and every assert"
-_REDIRECTED_NOTE = ("-stdout_log: a debug build's log is in this output; a release build ignores "
+REDIRECTED_NOTE = ("-stdout_log: a debug build's log is in this output; a release build ignores "
                     "the flag, and leaves out most warnings and every assert")
 # Bytes of a log scanned at most. Below it, problems are counted over the whole log, as before
 # (QA CR2-2: a 32 MiB tail read had made problems_total a tail count). Above it only the last
@@ -134,9 +134,9 @@ def read(sid: str, source: str = "auto", tail: int = 200, grep: str | None = Non
     if source == "auto":
         source = "fso" if exists(sess, "fso") else "engine"
     if source not in REL or not exists(sess, source):
-        raise HarnessError(EXIT_NOT_FOUND, f"no {source} log yet",
-                           "release builds only have the engine log; debug builds add "
-                           + rel(sess, "fso"))
+        raise HarnessError(EXIT_NOT_FOUND, f"no {source} log yet", REDIRECTED_NOTE.replace(
+            "this output", "the engine log") if redirected(sess) else
+            f"release builds only have the engine log; debug builds add {rel(sess, 'fso')}")
     pat = _compile_grep(grep)
     try:
         with safefs.open_read(base(sess, source), rel(sess, source)) as f:
@@ -152,7 +152,7 @@ def read(sid: str, source: str = "auto", tail: int = 200, grep: str | None = Non
                            "it is no longer a plain file") from None
     out = {"source": source, "lines": kept, "problems": found, "problems_total": total}
     if not exists(sess, "fso"):
-        out["problems_note"] = _REDIRECTED_NOTE if redirected(sess) else _RELEASE_NOTE
+        out["problems_note"] = REDIRECTED_NOTE if redirected(sess) else _RELEASE_NOTE
     if skip:
         out["truncated_to_last_bytes"] = _READ_MAX
     return out

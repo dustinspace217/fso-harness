@@ -213,3 +213,10 @@ def test_the_changed_file_hint_comes_without_a_core_too(tmp_runtime, ended, monk
            exit_info={"returncode": 1, "signal": None, "at": 1.0})
     monkeypatch.setattr(crash.launcher, "engine_file_changed", lambda sess: True)
     assert any("replaced or removed" in h for h in crash.report(s.id)["hints"])
+
+
+@pytest.mark.parametrize("flags, says", [([], "release build: no fs2_open.log"),
+                                         (["-stdout_log"], "a debug build's log is in the engine")])
+def test_the_report_says_what_its_log_may_lack(tmp_runtime, ended, flags, says):
+    s = _s(status="exited", engine_pid=1, extra_args=flags)
+    assert any(says in h for h in crash.report(s.id)["hints"])

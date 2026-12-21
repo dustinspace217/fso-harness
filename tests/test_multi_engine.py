@@ -240,7 +240,8 @@ def test_the_standalone_logs_the_goals_it_decides(engine_env, live_match):
             scratch.remove(mod["name"])
     log = observe.events(srv["id"], 0, 1000, ["mission", "goal"])["events"]
     r = observe.events(srv["id"], 0, 1000, ["event", "goal", "damage"])
-    assert r["not_recorded"].keys() == {"event"}, r
+    hooked = log[0]["hooks"]["On Ship Damage"] == "installed"      # FSO of 2026-11-07 and later
+    assert r["not_recorded"].keys() == ({"event"} if hooked else {"event", "damage"}), r
     assert log[0]["hooks"]["On Mission Goal Status Changed"] == "installed", log
     for got in (log[1:], early, seen):
         assert sorted((e["name"], e["status"]) for e in got) == sorted(want), got

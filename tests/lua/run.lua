@@ -4782,8 +4782,18 @@ test("summary_says_when_a_players_death_would_not_show", function(W)
 	W.state = "GS_STATE_MAIN_MENU"; W.in_mission = false; frames(H, 1)
 	r = call(W, H, 5, "summary").result
 	eq(r.termination, "not_in_mission", "a build with no hooks"); has(r.termination_note, "Death", "said")
-	has(r.termination_note, "; a mission that has ended reads not_in_mission: the On Mission About "
-		.. "To End hook is not installed", "both")
+	has(r.termination_note, "; the mission's end would not show here: the On Mission About To End "
+		.. "hook is not installed", "both")
+	some = {}
+	for _, h in ipairs(ALL_HOOKS) do
+		if h ~= "On Mission About To End" then some[#some + 1] = h end
+	end
+	W.state = "GS_STATE_GAME_PLAY"; W.in_mission = true
+	H = boot(W, { hooks = some })
+	frames(H, 2)
+	r = call(W, H, 6, "summary").result
+	has(r.termination_note, "the mission's end would not show here", "only the end is missing")
+	eq(string.find(r.termination_note, "death", 1, true), nil, "and nothing about the death")
 end)
 
 test("events_carry_what_the_log_rests_on", function(W)

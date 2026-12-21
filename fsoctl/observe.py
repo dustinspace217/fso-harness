@@ -228,7 +228,7 @@ def sitrep(sid: str, radius: float = 5000.0, limit: int = 8) -> dict:
 
 def summary(sid: str) -> dict:
     """Return the run's outcome: termination (termination_note: why it may miss the player's
-    death), goals, mission time, seed, frames, trace size."""
+    death or the mission's end), goals, mission time, seed, frames, trace size."""
     _require_observe(sid)
     return game.call(sid, "summary", {}, timeout=_READ_TIMEOUT)
 

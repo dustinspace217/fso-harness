@@ -130,6 +130,14 @@ def test_a_log_sent_to_the_output_is_not_called_missing(tmp_runtime, flag):
     session.save(s)
     assert logs.redirected(s) is True
     assert logs.read(s.id)["problems_note"].startswith("-stdout_log: a debug build's log is in")
+    with pytest.raises(HarnessError) as e:
+        logs.read(s.id, source="fso")
+    assert "is in the engine log" in e.value.hint
+    s.extra_args, s.role = [], "standalone"
+    session.save(s)
+    with pytest.raises(HarnessError) as e:
+        logs.read(s.id, source="fso")
+    assert e.value.hint.endswith("debug builds add data/fs2_standalone.log")
 
 
 def test_read_past_the_hard_limit_says_it_counted_only_the_end(tmp_runtime, monkeypatch):
