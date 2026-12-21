@@ -13,6 +13,10 @@ import pytest
 from fsoctl import scope
 from fsoctl.errors import EXIT_ENGINE, EXIT_LAUNCH, HarnessError
 
+# these test the scope functions themselves (issue #87's tripwire leaves them alone)
+pytestmark = pytest.mark.real_scope
+
+
 def _user_manager_up() -> bool:
     """True if systemd-run exists and a user manager answers (QA TA2-12: a missing user manager
     used to error instead of skip). `is-system-running` prints "offline" when it cannot connect

@@ -613,6 +613,7 @@ def test_stop_without_sound_never_touches_the_sound_server(tmp_runtime, monkeypa
     s.status = "running"
     session.save(s)
     monkeypatch.setattr(launcher.scope, "state", lambda unit: "inactive")
+    monkeypatch.setattr(launcher.scope, "stop", lambda unit, timeout=20: None)   # issue #87
     monkeypatch.setattr(sound, "remove_sink", lambda m, sid: pytest.fail("no sink to remove"))
     assert launcher.stop(s.id)["status"] == "stopped"
 
@@ -622,6 +623,7 @@ def test_stop_reports_a_sink_it_could_not_remove(tmp_runtime, monkeypatch):
     s.status, s.sound_module = "running", 77
     session.save(s)
     monkeypatch.setattr(launcher.scope, "state", lambda unit: "inactive")
+    monkeypatch.setattr(launcher.scope, "stop", lambda unit, timeout=20: None)   # issue #87
     monkeypatch.setattr(sound, "remove_sink", lambda m, sid: "server gone")
     assert "server gone" in launcher.stop(s.id)["sound_sink_error"]
 

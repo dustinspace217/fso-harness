@@ -1301,6 +1301,25 @@ def _repeat_switches(req: LaunchRequest) -> dict:
 _stamp = features.stamp_of
 
 
+def check_takes_seed(binary: str) -> None:
+    """Raise EXIT_REFUSED unless the build at `binary` is known to take -seed (its scan found
+    the flag). For --require-seed on replay and compare (issue #88): a build without -seed runs
+    unseeded whatever is asked; one that could not be scanned (a packed AppImage) is passed
+    -seed when one is asked, but whether it takes it is unknown (W88-5). A comparison or
+    replay of either may differ for that reason alone. Checked before any engine starts.
+    """
+    _check_binary(binary)   # the scan reads a missing file as "not scanned" (C88-4, W88-6)
+    feats = features.of(binary)
+    if not feats.get("scanned", True):
+        raise HarnessError(EXIT_REFUSED, f"{binary}: could not be scanned (a script or a packed "
+                           "AppImage), so it is not known to take -seed (--require-seed)",
+                           "point at the engine itself, or drop --require-seed")
+    if not feats["flags"].get("-seed"):
+        raise HarnessError(EXIT_REFUSED, f"{binary}: this build has no -seed, so it would run "
+                           "unseeded (--require-seed)", "use a build that has -seed, or drop "
+                           "--require-seed")
+
+
 def runs_launched_file(sess: session.Session) -> bool | None:
     """Whether the running engine's own image is the file the launch scanned: False when it is
     not (a rebuild landed between the scan and the engine's start, QA FR-2), None when that
