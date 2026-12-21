@@ -112,8 +112,10 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   Xvfb stay on the HOST: abstract X sockets are per network namespace, so an Xvfb inside a
   namespace takes the desktop's display number as seen from the host (QA 2026-10-13). Every
   engine process binds its own UDP port; `-almission`
-  belongs to the host player, never the standalone; the bridge posts the join, start-game and
-  sync-launch events for clients (spec `2026-10-12-fso-harness-multiplayer-design.md`,
+  goes to a `host` session only: a client given it starts a game of its own and the standalone
+  stays idle (issue #89, found 2026-12-20), so a client carrying the mission joins and its
+  bridge picks the mission on host setup (`multi_mission`, commit after the server confirms
+  the pick); the bridge posts the join, start-game and sync-launch events for clients (spec `2026-10-12-fso-harness-multiplayer-design.md`,
   probe-results section 21).
 - **The standalone's web panel never runs with the engine's admin/admin**: every standalone gets
   a random login (launcher.web_login) and, on the real network, a TCP port unique among live

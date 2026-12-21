@@ -61,7 +61,7 @@ _RUNNER_POLL = 0.1
 _SIDE_NAME = re.compile(r"^[0-9a-f]{8}$")   # token_hex(4), how fred/docs/frame_stats name them
 _SWITCH_NAMES = ("skip_movies", "pilot_mode", "pilot_name", "dismiss_popups",
                  "skip_command_briefing", "skip_briefing", "noninteractive",
-                 "pilot_multi", "multi_role", "multi_launch", "campaign")
+                 "pilot_multi", "multi_role", "multi_launch", "multi_mission", "campaign")
 ROLES = ("standalone", "host", "client")
 DEFAULT_GAME_PORT = 7808                      # DEFAULT_GAME_PORT in the engine's psnet2.h
 DEFAULT_WEB_PORT = 8080                       # webapiPort in the engine's multi_options.h
@@ -118,6 +118,18 @@ class LaunchRequest:
     def multi_role(self) -> str | None:
         """What the bridge needs to know: it posts the join-screen events only for clients."""
         return self.role
+
+    @property
+    def multi_mission(self) -> str | None:
+        """The mission file a CLIENT that carries the match's mission picks on host setup, once
+        the standalone has made it the game's host (issue #89); None for every other session.
+        WHY not -almission, as the host gets: that flag sets Cmdline_start_netgame
+        (cmdline.cpp), which the join screen checks before -connect (multiui.cpp), so the client
+        started a game of its own and the standalone stayed idle with no player and no mission.
+        The bridge's host-setup hook does what a player there would: pick, then commit."""
+        if self.role != "client" or not self.mission:
+            return None
+        return self.mission if self.mission.lower().endswith(".fs2") else self.mission + ".fs2"
 
     @property
     def multi_launch(self) -> bool:
@@ -207,9 +219,11 @@ def _multi_argv(sess: session.Session) -> list[str]:
             out.append("-closed")
     else:
         out += ["-connect", sess.connect]
-    if sess.mission:
-        # -almission takes the mission NAME; the engine adds .fs2 (multiui.cpp:3674). The host
-        # player consumes it and starts the mission with no human (probe-results 21.2).
+    if sess.mission and sess.role == "host":
+        # -almission takes the mission NAME; the engine adds .fs2 (multi_create_game_do,
+        # multiui.cpp). The host consumes it and starts the mission with no human. Never
+        # for a client: the flag makes it start a game of its own in place of joining (issue
+        # #89); the client's bridge picks the mission on host setup (multi_mission).
         name = sess.mission[:-4] if sess.mission.lower().endswith(".fs2") else sess.mission
         out += ["-almission", name]
     return out
@@ -840,8 +854,8 @@ def _check_role(req: LaunchRequest) -> None:
         raise HarnessError(EXIT_REFUSED, "multiplayer sessions refuse to run as root",
                            "run as your normal user")
     if req.role == "standalone" and (req.mission or req.pilot_source):
-        # -almission is consumed by the host player, never by the standalone (probe-results 21.2);
-        # a standalone has no pilot at all.
+        # A standalone never picks a mission: its host does (a `host` session through -almission,
+        # a client carrying the mission on host setup; issue #89). It has no pilot at all.
         raise HarnessError(EXIT_USAGE, "a standalone server takes no mission and no pilot",
                            "give --mission to the host or to the first client")
     if req.role == "standalone" and req.renderer != "opengl":
@@ -877,10 +891,29 @@ def _check_match_room(req: LaunchRequest) -> None:
         raise HarnessError(EXIT_USAGE, f"match {req.match} already has a server",
                            "create another match for a second server")
     if req.mission and any(s.mission for s in live):
-        # One mission per match (QA XFK-5): -almission is consumed by whichever session becomes
+        # One mission per match (QA XFK-5): the mission is picked by whichever session becomes
         # host, so two carriers would make which mission starts order-dependent.
         raise HarnessError(EXIT_USAGE, f"match {req.match} already has a session carrying a "
                            "mission", "give --mission to one session per match")
+    if req.role == "client" and req.mission and any(s.role == "host" for s in live):
+        # In a player-hosted match the host's player is the game's server and picks the
+        # mission; a client never reaches host setup, so its mission would be dropped unsaid.
+        raise HarnessError(EXIT_USAGE, f"match {req.match} is hosted by a player, who picks the "
+                           "mission", "give --mission to the host")
+    if req.role == "client" and req.mission and any(s.role == "client" for s in live):
+        # The standalone makes the FIRST player in the game's host, and only the host reaches
+        # host setup to pick the mission (multimsgs.cpp); a carrier launched after another
+        # client lands on client setup (QA CR-3, SL-2, XA-6, XN-3).
+        raise HarnessError(EXIT_USAGE, f"match {req.match} already has a client, which becomes "
+                           "the game's host and picks the mission",
+                           "launch the session that carries --mission first (stop the other "
+                           "clients if one is left over)")
+    if req.role == "host" and any(s.role == "client" and s.mission for s in live):
+        # The same rule from the other side: a client of a private match may be launched before
+        # its server (QA TA-7, XN-3), and a player-hosted game is the host's to pick.
+        raise HarnessError(EXIT_USAGE, f"match {req.match} has a client carrying a mission, which "
+                           "only a standalone's game lets it pick",
+                           "give --mission to the host, or run the match with a standalone")
 
 
 # What may appear in the values that reach the engine's command line or multi.cfg. WHY so strict:
@@ -1393,7 +1426,10 @@ def _repeat_switches(req: LaunchRequest) -> dict:
             "engine_hash": feats.get("sha12"),
             # The bridge compares mission event states once per mission second for the event
             # log (up to two sexp evaluations an event: all on a run's first pass, then 100 a pass).
-            "poll_events": True,
+            # Not a standalone: the comparing pass runs on gameplay frames, which it never has,
+            # and `checks` reads a True here as "compared" (issue #89 QA CR-4; the bridge's
+            # mission record says False there too).
+            "poll_events": req.role != "standalone",
             # The bridge this launch installs has the observation commands (wait, advance,
             # events, sitrep, trace...). Python reads it from the session record to choose the
             # bridge-side wait over polling; a session from an older fsoctl has no such key.

@@ -644,12 +644,25 @@ def test_multi_launch_switch_and_multi_cfg_for_every_role(tmp_runtime, monkeypat
                                               mission="M-01.fs2"))
     sw = json.loads((paths.channel_dir(session.prefs_dir(sess)) / "switches.txt").read_text())
     assert sw["multi_launch"] is True                 # SL-3: only this session presses Launch
+    assert sw["multi_mission"] == "M-01.fs2"          # issue #89: and picks it on host setup
+    assert sw["poll_events"] is True
     assert (session.prefs_dir(sess) / "data" / "multi.cfg").exists()     # SA-8
     monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)
     sess2, _ = launcher._prepare(LaunchRequest(binary=BINARY, match="m0a1b2c3d",
                                                role="client", pilot_mode="create"))
     sw2 = json.loads((paths.channel_dir(session.prefs_dir(sess2)) / "switches.txt").read_text())
     assert sw2["multi_launch"] is False
+    assert sw2["multi_mission"] is None
+
+
+@pytest.mark.linux
+def test_a_standalone_is_told_it_compares_no_event_states(tmp_runtime, monkeypatch):
+    # issue #89 QA CR-4: a standalone runs no gameplay frames, where the comparing pass runs
+    monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
+    for role, polled in (("standalone", False), ("client", True), ("host", True), (None, True)):
+        sw = launcher._repeat_switches(LaunchRequest(binary=BINARY, match="m0a1b2c3d" if role
+                                                     else None, role=role))
+        assert sw["poll_events"] is polled, role
 
 
 # ---- a private network for every session (DEF-MP-03, Option A) ------------------------------
@@ -860,3 +873,88 @@ def test_multiplayer_values_without_a_role_and_an_unknown_network_are_refused(tm
     with pytest.raises(HarnessError) as e:
         launcher._validate(LaunchRequest(binary=BINARY, network="lan"))
     assert e.value.code == EXIT_USAGE
+
+
+# ---- issue #89: a client that carries the mission joins the standalone; it does not start a game
+def test_a_client_carrying_the_mission_joins_without_almission(tmp_runtime, monkeypatch):
+    # -almission sets Cmdline_start_netgame (cmdline.cpp), which the join screen checks before
+    # -connect (multiui.cpp): the client started a game of its own and the standalone stayed
+    # idle. The bridge picks the mission on host setup instead (the multi_mission switch).
+    _match_alive(monkeypatch)
+    c = _sess(mission="M-01", role="client", match="m0a1b2c3d", port=7809,
+              connect="127.0.0.1:7808", extra_args=[])
+    argv = launcher.build_argv(c)
+    assert "-almission" not in argv and "-start_mission" not in argv
+    assert argv[argv.index("-connect") + 1] == "127.0.0.1:7808"
+    # the host keeps -almission: it IS the game's server and starts the mission itself
+    h = _sess(mission="M-01", role="host", match="m0a1b2c3d", port=7808, extra_args=[])
+    assert launcher.build_argv(h)[launcher.build_argv(h).index("-almission") + 1] == "M-01"
+
+
+@pytest.mark.parametrize("given, want", [("M-01", "M-01.fs2"), ("M-01.fs2", "M-01.fs2"),
+                                         ("m-01.FS2", "m-01.FS2"), (None, None)])
+def test_the_mission_carrier_is_told_which_mission_to_pick(given, want):
+    req = LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="client", pilot_mode="create",
+                        mission=given)
+    assert req.multi_mission == want
+    for role in ("host", "standalone"):
+        assert LaunchRequest(binary=BINARY, match="m0a1b2c3d", role=role,
+                             mission=given).multi_mission is None
+    assert LaunchRequest(binary=BINARY, mission="M-01").multi_mission is None   # single player
+
+
+@pytest.mark.linux
+def test_a_client_cannot_carry_the_mission_into_a_player_hosted_match(tmp_runtime, monkeypatch):
+    # in a player-hosted match the host's player is the game's server and picks the mission;
+    # a client never reaches host setup, so its mission would be dropped in silence
+    _match_alive(monkeypatch)
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)
+    _sess(role="host", match="m0a1b2c3d", port=7808, mission=None, extra_args=[])
+    with pytest.raises(HarnessError) as e:
+        launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="client",
+                                         pilot_mode="create", mission="M-01.fs2"))
+    assert e.value.code == EXIT_USAGE and "host" in e.value.message
+    assert "give --mission to the host" in e.value.hint
+    launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="client",
+                                     pilot_mode="create"))
+
+
+@pytest.mark.linux
+def test_the_mission_carrier_must_be_the_first_client_and_a_host_cannot_follow_it(tmp_runtime,
+                                                                                 monkeypatch):
+    # issue #89 QA CR-3/SL-2/XA-6/XN-3: only the first player in reaches host setup; and a client
+    # of a private match may be launched before its server (QA TA-7)
+    _match_alive(monkeypatch)
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)
+    _sess(role="standalone", match="m0a1b2c3d", port=7808, mission=None, extra_args=[])
+    _sess(role="client", match="m0a1b2c3d", port=7809, mission=None, extra_args=[])
+    with pytest.raises(HarnessError) as e:
+        launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="client",
+                                         pilot_mode="create", mission="M-01.fs2"))
+    assert e.value.code == EXIT_USAGE and e.value.message == (
+        "match m0a1b2c3d already has a client, which becomes the game's host and picks the "
+        "mission")
+    assert e.value.hint.startswith("launch the session that carries --mission first")
+
+
+@pytest.mark.linux
+def test_a_host_cannot_join_a_match_whose_client_carries_the_mission(tmp_runtime, monkeypatch):
+    _match_alive(monkeypatch)
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)
+    _sess(role="client", match="m0a1b2c3d", port=7809, mission="M-01.fs2", extra_args=[])
+    with pytest.raises(HarnessError) as e:
+        launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="host",
+                                         pilot_mode="create"))
+    assert e.value.code == EXIT_USAGE and e.value.message == (
+        "match m0a1b2c3d has a client carrying a mission, which only a standalone's game lets it "
+        "pick")
+    launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="standalone"))
+
+
+@pytest.mark.linux
+def test_a_host_may_follow_a_client_that_carries_no_mission(tmp_runtime, monkeypatch):
+    _match_alive(monkeypatch)
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)
+    _sess(role="client", match="m0a1b2c3d", port=7809, mission=None, extra_args=[])
+    launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="host",
+                                     pilot_mode="create"))

@@ -356,6 +356,12 @@ the server. Every run: `3. server sockets on :7808 inside the match: 1`, `4. ...
   player who runs create-game, not the standalone): HOST_SETUP -> `GS_STATE_MULTI_MISSION_SYNC`
   -> `GS_STATE_BRIEFING`, with no human. The briefing then waits for commit (the harness's
   `skip_briefing` switch). On the SERVER the flag did nothing: the client stayed in HOST_SETUP.
+  **Corrected 2026-12-20/21 (issue #89):** the client with `-almission` did not run the
+  standalone's game. The flag sets `Cmdline_start_netgame` (`cmdline.cpp`), which the join screen
+  checks before `-connect` (`multiui.cpp`), so the client started a netgame of its own as its
+  master and the standalone stayed with no player and no mission; "AM_MASTER" was the client's
+  own game. A client with no mission joins the standalone as its host (MULTIPLAYER_HOST); the
+  harness now has that client's bridge pick the mission on host setup (section 32).
 - Standalone server: `-standalone -port 7808 -nosound -noninteractive`, no display at all
   (`env -u DISPLAY`), reads `multi.cfg` from `<prefs>/data/`; its logs are
   `<prefs>/<mod>/data/multi.log` and `event.log` (release build: no fs2_open.log).
@@ -421,7 +427,8 @@ posted events from START_GAME. One caveat: a state entered and left inside a pop
   later. So host-plus-client with `-almission` is an ordering problem: the host must hold in
   host setup until the clients are in, then launch. Not in this slice (xfail test
   `test_client_joins_player_host`); the standalone-plus-clients topology does not have the
-  problem because the first client IS the host and `-almission` goes to it.
+  problem because the first client IS the host and picks the mission there (section 21.2's
+  correction: not through `-almission`).
 
 ## 22. Flight model and gunnery for a Lua pilot (2026-10-15, drill sessions sbf668874, s69b61c5b)
 Source lines are from fs2open master at c90188190 (local clone); "measured" means flown on 26.1.0
@@ -896,6 +903,30 @@ matches):
   log at all. So in a game a standalone runs the damage is recorded, by the one session that
   cannot be asked while it runs. This corrects "a standalone records nothing" (issue #89):
   that was measured on a standalone that never ran a mission.
+
+- **The harness's standalone topology, fixed (issue #89, 2026-12-21).** With the client given
+  `--mission` the harness passed `-almission`, which made the client start a game of its own;
+  without it the client joins, the standalone makes it the game's host (MULTIPLAYER_HOST), and
+  it lands on host setup. Three things the bridge then has to wait for, each from the engine's
+  own code and each seen on the 2026-12-20 build: (1) such a host's mission list comes from the
+  server (`send_mission_list_request`, multiui.cpp), and read empty on host setup's first
+  frame; (2) the commit looks the mission up by the netgame's name, which arrives in the
+  server's reply to the pick; (3) the standalone drops the host's Launch press unless it is on
+  its own sync screen (`process_countdown_packet`, multimsgs.cpp), and the host's press is
+  latched: pressed one frame after a red alert's commit, four runs in five sat on the sync
+  screen for good. The bridge now presses when every player Lua lists is "Ready To Enter
+  Mission" (the real Launch button's condition); the host turns ready only on the standalone's
+  player-settings packet, which the standalone sends from that screen. Three runs in three
+  then reached gameplay, as did M-01 with the standalone's multi.log saying "Entering mission".
+- **Two clients (2026-12-21, the 2026-12-20 build, retail M-01).** The mission list did arrive
+  in pieces: the carrier's bridge saw 81 missions, picked, then saw 84 and picked again (a later
+  packet had re-selected item 0). A second client launched 1 s after the carrier joined before
+  the commit, and both reached the briefing, where `commitToMission` answered
+  COMMIT_MULTI_PLAYERS_NO_SHIPS on both: the second player had no ship, and nothing assigns one
+  (team select is not automated). A second client launched 4 s later arrived after the commit
+  and stayed on the join screen: a game no longer forming takes no one
+  (`multi_eval_join_request`, JOIN_DENY_JR_STATE, multiutil.cpp). So a standalone game with more than one
+  player does not reach gameplay unattended yet.
 
 From the source, not run:
 - **Messages by machine.** A builtin message is queued on a machine only when it is for everyone
