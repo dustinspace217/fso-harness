@@ -21,12 +21,17 @@ Always `stop` sessions you started.
    For a branch you do not trust add `"network": "sandbox"` to `launch`; without it both run as you.
 3. Look at `state_diffs` (ship list, goals, events are the strong signals; positions drift a
    little between any two runs) and `image.mean_abs_diff` plus the diff image.
+   `event_name_shared` and `status_unknown` entries are not differences but parts neither run
+   could read (`not_identical_because` lists them on their own line); retail SM1-01 always has
+   two, so no comparison of it is "identical".
 
 ## Check a rendering bug on Vulkan
 
 1. Make sure `VK_ICD_FILENAMES` points at the GPU's Vulkan ICD and the build has Vulkan.
 2. `renderer_compare` with a scenario that reaches the scene in question. The result says which
    renderer each run really used (`renderers`), so a silent fallback cannot fool you.
+   `event_name_shared` and `status_unknown` entries in `state_diffs` are parts neither run could
+   read, not renderer differences (SM1-01 always has two).
 
 ## Write and check a mission or a table in a scratch mod
 
@@ -162,7 +167,14 @@ on the frame an event fires, and that frame is the last, so wait for it with `in
 **Repeating a run.** Every single-player game `launch` on a build that has `-seed` gets a seed
 (yours with `seed`, or a random one; `seed: 0` for none; qtFRED and multiplayer sessions get
 none) and reports it with `repeatability`: how far a rerun can match on this build and why
-not further. `replay` reuses the seed and, by default (`align: "time"`), holds each recorded
+not further. `replay`, `compare` and `renderer_compare` take `require_seed`: they refuse, before any launch,
+a build that cannot take the seed and, for `replay`, a recording that has none to repeat (a
+qtFRED, unseeded or multiplayer one, or one made on a build that could not be scanned). `replay`
+refuses a multiplayer recording in any case. It keeps a recording's `sound` (pass `no_sound` to
+replay it silent; the reply's `warnings` then say so), its desktop choice, and a runtime limit
+long enough for its journal (at least 1800 s). Through MCP a replay is cut off after an hour,
+and a finished replay's session keeps running until you `stop` it.
+`replay` reuses the seed and, by default (`align: "time"`), holds each recorded
 gameplay action until the mission time it ran at. While a held action waits, every later command
 to that session waits behind it (the bridge takes commands in order), so avoid driving a session
 by hand during its replay. A replay that never restarts the mission where the recording did waits
