@@ -6,6 +6,7 @@ death. Run: bounded-run pytest -m engine tests/test_multi_engine.py -p no:xdist
 """
 import errno
 import os
+import re
 import subprocess
 import textwrap
 import time
@@ -190,13 +191,48 @@ def test_the_standalone_runs_the_mission_its_client_carries(engine_env, live_mat
             launcher.stop(cli["id"])
         launcher.stop(srv["id"])
     # the standalone's own log, read once it has stopped: it ran the game, so it holds the run
-    # (probe-results section 32: its hooks log; it runs no bridge frames, so no goals or events)
+    # (probe-results section 32: its hooks log; it runs no bridge frames, so no events)
     # (M-01 has no arrival in its first second, so the run's own records are what this asks for)
     kinds = {e["k"] for e in observe.events(srv["id"], 0, 1000)["events"]}
     assert {"mission", "mission_end"} <= kinds, kinds
     srv_run = observe.events(srv["id"], 0, 1000, ["mission"])["events"][-1]
     assert srv_run["mp"] == "MULTIPLAYER_MASTER" and srv_run["poll_events"] is False, srv_run
     assert srv_run["mission"].lower() == MP_MISSION.lower(), srv_run
+
+
+def test_the_standalone_logs_the_goals_it_decides(engine_env, live_match):
+    """Issue #89's last kind. M-01's first goal is given a formula that is met after 3 s; the
+    standalone decides it (its own log, from the hook), and the client learns of it by packet
+    and logs it from its once-a-second look: the same goal and status in both logs, once each."""
+    fs2, fso = engine_env
+    goal = "Destroy The Nosferatu"
+    mod = _mission_copy(Path(fs2), "hgoal.fs2",
+                        r"\$Formula: \( and \r\n[^#$]*?\+Score: 200",
+                        "$Formula: ( has-time-elapsed 3 )\r\n+Score: 200")
+    srv = cli = None
+    try:
+        srv = launcher.launch(LaunchRequest(binary=str(fso), mods=[mod["name"], *MODS],
+                                            match=live_match.id, role="standalone",
+                                            skip_movies=True, dismiss_popups=True))
+        cli = launcher.launch(LaunchRequest(
+            binary=str(fso), mods=[mod["name"], *MODS], match=live_match.id, role="client",
+            skip_movies=True, dismiss_popups=True, pilot_mode="create", pilot_name="Alpha",
+            mission="hgoal.fs2", skip_command_briefing=True, skip_briefing=True))
+        wait_hb(cli["id"], lambda h: (h.get("mission_time") or 0) >= 7, "7 s of mission time",
+                timeout=300)
+        seen = observe.events(cli["id"], 0, 500, ["goal"])["events"]
+    finally:
+        try:
+            for s in (cli, srv):
+                if s:
+                    launcher.stop(s["id"])
+        finally:
+            scratch.remove(mod["name"])
+    log = observe.events(srv["id"], 0, 1000, ["mission", "goal"])["events"]
+    assert log[0]["hooks"]["On Mission Goal Status Changed"] == "installed", log
+    assert [(e["name"], e["status"]) for e in log[1:]] == [(goal, "complete")], log
+    assert 3 <= log[1]["t"] <= 5, log
+    assert [(e["name"], e["status"]) for e in seen] == [(goal, "complete")], seen
 
 
 def test_holder_death_is_detected_and_containment_holds(engine_env, live_match):
@@ -354,20 +390,25 @@ def test_private_session_display_is_reachable_from_the_host(engine_env, tmp_runt
 
 def _red_alert_copy(fs2: Path) -> dict:
     """A scratch mod holding hra.fs2: the coop mission with "+Red Alert: 1" (probe-results 28:
-    that line sets the flag after +Flags is read). The archive entry is matched by its exact file
-    name (QA XFA-9: a suffix glob could pick another mission ending in the same name)."""
+    that line sets the flag after +Flags is read)."""
+    return _mission_copy(fs2, "hra.fs2", r"\+Red Alert: 0", "+Red Alert: 1")
+
+
+def _mission_copy(fs2: Path, name: str, pattern: str, new: str) -> dict:
+    """A scratch mod holding the coop mission as `name`, with the one text that matches `pattern`
+    replaced by `new`. The archive entry is matched by its exact file name (QA XFA-9: a suffix
+    glob could pick another mission ending in the same name)."""
     want = f"{MP_MISSION}.fs2".lower()
     for archive in sorted(p for p in fs2.iterdir() if p.suffix.lower() == ".vp"):
         for hit in vp.list_files(str(archive), f"*{MP_MISSION}.fs2")["files"]:
             if Path(hit["path"]).name.lower() != want:
                 continue
             text = vp.read_file(archive, hit["path"]).decode("latin-1")
-            assert text.count("+Red Alert: 0") == 1, \
-                f"{hit['path']} needs one +Red Alert: 0 line (FSO_TEST_MP_MISSION)"
-            mod = scratch.create("multiplayer red alert test")
+            text, n = re.subn(pattern, lambda _: new, text, flags=re.S)
+            assert n == 1, f"{hit['path']} needs one match of {pattern} (FSO_TEST_MP_MISSION)"
+            mod = scratch.create("multiplayer test mission")
             try:
-                Path(mod["dirs"]["missions"], "hra.fs2").write_bytes(
-                    text.replace("+Red Alert: 0", "+Red Alert: 1").encode("latin-1"))
+                Path(mod["dirs"]["missions"], name).write_bytes(text.encode("latin-1"))
             except BaseException:
                 scratch.remove(mod["name"])     # QA CR-11/XFA-8: no folder left on a failure
                 raise

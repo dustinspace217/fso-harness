@@ -39,10 +39,16 @@ from . import paths, release
 # #7897 (headless fixed-step runs), not merged when this was written (2026-12-05).
 FLAGS = ("-seed", "-headless", "-fixed_dt", "-max_sim_time", "-sim_result")
 # Hooks the bridge subscribes to with engine.addHook when the build has them (fsoharness.lua
-# H.install_hooks). On Ship Damage is FSO PR #7894, merged 2026-11-07 (49464c56f).
+# H.install_hooks). On Ship Damage is FSO PR #7894, merged 2026-11-07 (49464c56f); On Mission
+# Goal Status Changed is FSO PR #6534, 2025-01-18 (bcea174509).
 HOOKS = ("On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
          "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
-         "On Mission About To End", "On Load Complete", "On State End")
+         "On Mission About To End", "On Load Complete", "On State End",
+         "On Mission Goal Status Changed")
+# The hooks only a multiplayer standalone uses (issue #89). It runs no gameplay frames, where the
+# bridge looks at goals once a second, so its goals come from this hook; every other session has
+# the look, and the hook would write each goal twice.
+STANDALONE_HOOKS = ("On Mission Goal Status Changed",)
 # Lua API names a launch option needs, looked for the same way (ADE names are string literals).
 # AllowedInCampaign (a ship or weapon class field, 2023-08) is read by --campaign's briefing
 # records; on an older engine that read ends the session (issue #74). Probed 2026-12-19: present
@@ -51,6 +57,14 @@ LUA_NAMES = ("AllowedInCampaign",)
 _CACHE = "engine-features.json"
 _FORMAT = "5"
 _CACHE_MAX_ENTRIES = 64        # builds remembered; the oldest entries go first
+
+
+def hooks_for(role: str | None) -> tuple[str, ...]:
+    """Return the hooks of HOOKS a session with this multiplayer role (None: no match) uses, in
+    the same order. What a launch hands the bridge, and what it says is missing, are both
+    counted against this: a player's session lacks nothing on a build without a hook that only
+    a standalone would have subscribed to."""
+    return tuple(h for h in HOOKS if role == "standalone" or h not in STANDALONE_HOOKS)
 
 
 def _key(binary: Path) -> str:

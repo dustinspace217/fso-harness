@@ -119,8 +119,9 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   MULTIPLAYER_MASTER in its `mission` record). In a game a standalone server runs, no session
   can be asked for it: the player the engine calls the host there is a client too, and the
   standalone runs no bridge frames, so it answers no command. Its event log does hold the
-  damage (and deaths, arrivals, HUD lines and the mission's end; no goals or events):
-  `events` reads it once the standalone's session has stopped. Before a session's first
+  damage (and deaths, arrivals, HUD lines, goals as the engine decides them, and the mission's
+  end; no events, and goals only on a build with On Mission Goal Status Changed, FSO 2025-01
+  or later): `events` reads it once the standalone's session has stopped. Before a session's first
   mission the role is not known yet, and the ledger answers by the hook alone. A damage
   `wait_for` is refused on a client in a mission for the same reason; one sent before the
   mission is refused when the mission starts.
@@ -257,7 +258,8 @@ A check file is a JSON list of checks:
   mission second, more slowly in a mission with over 100 events; damage is summed per second):
   give `within` that slack. Records logged before a run's first record (the state changes into
   gameplay, a campaign's briefing record, `lua_seeded`) belong to the run before it. A
-  multiplayer standalone runs no bridge frames and logs no goals or events: `checks` refuses it;
+  multiplayer standalone runs no bridge frames, so its log cannot say that an event or a goal
+  did not happen: `checks` refuses it;
   judge a player's session (for damage in a standalone's game no session can be judged: read
   the standalone's log with `events` after it has stopped).
 - Each check is `passed`, `failed` or `inconclusive`: `after` never happened, `unless_seen`

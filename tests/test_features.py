@@ -24,6 +24,8 @@ def test_the_three_hook_lists_agree():
     all_hooks = set(re.findall(r'"(On [^"]+)"', run[run.index("local ALL_HOOKS"):].split("}")[0]))
     assert bridge, "no hooks found in H.HOOK_FNS: the pattern no longer matches the bridge"
     assert bridge == set(features.HOOKS) == all_hooks, (bridge, set(features.HOOKS), all_hooks)
+    only = re.search(r"^H\.STANDALONE_HOOKS = \{(.*)\}$", lua, re.M).group(1)
+    assert tuple(re.findall(r'\["(On [^"]+)"\] = true', only)) == features.STANDALONE_HOOKS
 
 
 def test_fsoctl_reads_as_many_files_as_the_bridge_may_write():

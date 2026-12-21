@@ -896,7 +896,7 @@ matches):
 - **The standalone's own log** (the standalone sessions of the client runs above, read after
   they stopped; three of them had run the mission): each holds a `mission` record (M-01, `mp`
   MULTIPLAYER_MASTER), then `arrive`, `hud`, `death`, `damage` (62, 76 and 68 records) and
-  `mission_end`. None holds a `goal`, `event` or `final_look` record, and no standalone wrote
+  `mission_end`. None holds a `goal` (before the goal hook, next item), `event` or `final_look` record, and no standalone wrote
   `ready.json`: no bridge frame runs there, so no command is answered while it lives.
   `events` read a log from the files once its session had stopped (tried on one); `checks`
   refuses a standalone's session. A fourth standalone, which ran no mission, left no event
@@ -927,6 +927,15 @@ matches):
   and stayed on the join screen: a game no longer forming takes no one
   (`multi_eval_join_request`, JOIN_DENY_JR_STATE, multiutil.cpp). So a standalone game with more than one
   player does not reach gameplay unattended yet.
+
+- **Goals in a standalone's log (2026-12-21, FSO PR #6534's hook, 2025-01-18).** On Mission Goal
+  Status Changed runs on a standalone: with M-01's first goal changed to `( has-time-elapsed
+  3 )`, the standalone's log held one `goal` record for it (complete) and the client's log the
+  same goal once, from its once-a-second look. The engine runs the hook from
+  `mission_goal_status_change` (missiongoals.cpp), before it stores the status. Not from the
+  bulk failures: `mission_goal_fail_all` (a player turns traitor) and
+  `mission_goal_fail_incomplete` (after the mission) write the status directly. Both GCC release
+  builds hold the name as one string, so the scan finds it.
 
 From the source, not run:
 - **Messages by machine.** A builtin message is queued on a machine only when it is for everyone

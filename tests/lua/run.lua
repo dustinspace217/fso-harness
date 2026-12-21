@@ -1425,6 +1425,14 @@ local function on_host_setup(W, H, n)
 	frames(H, n or 1)
 end
 
+test("a_standalones_mission_record_says_it_compares_no_event_states", function(W)
+	-- its hooks log, but the comparing pass runs on gameplay frames, which a standalone never has
+	local H = boot(W, { multi_role = "standalone", poll_events = true })
+	W.mp_status = "MULTIPLAYER_MASTER"
+	frames(H, 1)
+	eq(H.read_events(0, 100, { "mission" }).events[1].poll_events, false, "none compared")
+end)
+
 test("the_carrier_picks_waits_for_the_server_and_commits_once_the_list_has_settled", function(W)
 	local H = hosting(W)
 	eq(H.switch_status.multi_mission, "pending", "pending from the start")
@@ -1914,7 +1922,51 @@ end
 
 local ALL_HOOKS = { "On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
                     "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
-                    "On Mission About To End", "On Load Complete", "On State End" }
+                    "On Mission About To End", "On Load Complete", "On State End",
+                    "On Mission Goal Status Changed" }
+
+test("a_standalone_logs_a_goal_when_the_engine_decides_it", function(W)
+	-- issue #89: no frame runs there, so the once-a-second look at goals never does; the hook
+	-- does, with no frame before it, and its record follows the run's own mission record
+	local H = boot(W, { multi_role = "standalone", hooks = ALL_HOOKS })
+	W.mp_status = "MULTIPLAYER_MASTER"
+	eq(H.hooks_status["On Mission Goal Status Changed"], "installed", "subscribed")
+	W.hv = { Name = "Destroy cargo", Type = 1, State = true }
+	W.hooks_added["On Mission Goal Status Changed"]()
+	W.hv = { Name = "Protect Iota", Type = 2, State = false }
+	W.hooks_added["On Mission Goal Status Changed"]()
+	local e = H.read_events(0, 100).events
+	eq(#e, 3, "the run and two goals"); eq(e[1].k, "mission", "the run first")
+	eq(e[2].k, "goal", "goal"); eq(e[2].name, "Destroy cargo", "name")
+	eq(e[2].status, "complete", "completed"); eq(e[2].was, "incomplete", "from incomplete")
+	eq(e[3].name, "Protect Iota", "second"); eq(e[3].status, "failed", "failed")
+	eq(H.last_error, nil, "no error")
+end)
+
+test("a_player_session_does_not_subscribe_to_the_goal_hook_it_polls_goals", function(W)
+	-- a second record of every goal otherwise; and its status table does not list the hook, so
+	-- nothing reads as missing there
+	for _, role in ipairs({ false, "client", "host" }) do
+		W.hooks_added = {}
+		local H = boot(W, { multi_role = role or nil, hooks = ALL_HOOKS })
+		eq(W.hooks_added["On Mission Goal Status Changed"], nil, "not subscribed: " .. tostring(role))
+		eq(H.hooks_status["On Mission Goal Status Changed"], nil, "not listed: " .. tostring(role))
+		eq(H.hooks_status["On State End"], "installed", "the others are")
+	end
+end)
+
+test("a_standalone_on_a_build_without_the_goal_hook_says_so_in_its_mission_record", function(W)
+	local most = {}
+	for _, h in ipairs(ALL_HOOKS) do
+		if h ~= "On Mission Goal Status Changed" then most[#most + 1] = h end
+	end
+	local H = boot(W, { multi_role = "standalone", hooks = most, hooks_from = "reference" })
+	W.mp_status = "MULTIPLAYER_MASTER"
+	frames(H, 1)
+	local m = H.read_events(0, 100, { "mission" }).events[1]
+	eq(m.hooks["On Mission Goal Status Changed"], "not in this build", "goals cannot be logged")
+	eq(W.hooks_added["On Mission Goal Status Changed"], nil, "never asked for")
+end)
 
 test("reply_says_when_the_bridge_took_the_command", function(W)
 	local H = boot(W)

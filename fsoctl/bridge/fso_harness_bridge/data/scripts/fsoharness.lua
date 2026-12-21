@@ -2744,7 +2744,21 @@ H.HOOK_FNS = {
 	-- The engine runs this after a state's own closing code, so after a mission was stopped
 	-- (unless another script overrides the hook: then nothing was closed, and no look is taken).
 	["On State End"] = function() H.final_look() end,
+	-- A standalone's goals (issue #89; H.STANDALONE_HOOKS). The engine runs this when its
+	-- once-a-second evaluation finds a goal met or beyond reach, before it stores the status
+	-- (mission_goal_status_change, missiongoals.cpp), and evaluates only goals still incomplete,
+	-- which is what `was` says. Goals the engine fails in bulk do not run it: every goal, when a
+	-- player turns traitor (mission_goal_fail_all), and the unfinished ones once the mission is
+	-- over (mission_goal_fail_incomplete, which no session's log holds). No index comes with
+	-- it, so two goals of one name are told apart by their order only.
+	["On Mission Goal Status Changed"] = function()
+		H.log_event("goal", { name = hv.Name or json.null, was = "incomplete",
+		                      status = hv.State == true and "complete" or "failed" })
+	end,
 }
+-- Hooks only a standalone subscribes to (features.STANDALONE_HOOKS, held to it by a test): every
+-- other session looks at its goals once a second (poll_changes) and would log each one twice.
+H.STANDALONE_HOOKS = { ["On Mission Goal Status Changed"] = true }
 
 -- hook name -> "installed" | "not in this build" | "not found in this build's file (...)" |
 -- "not listed by the harness ..." | "failed: ..." (bridge_info shows it)
@@ -2766,7 +2780,10 @@ function H.install_hooks()
 	end
 	local listed = type(H.switches.hooks) == "table"
 	for name, fn in pairs(H.HOOK_FNS) do
-		if not have[name] then
+		if H.STANDALONE_HOOKS[name] and H.switches.multi_role ~= "standalone" then
+			-- not this session's: left out of hooks_status too, where it would read as missing
+			H.hooks_status[name] = nil
+		elseif not have[name] then
 			-- with no list, the bridge does not know what the build has: it says so
 			H.hooks_status[name] = (not listed
 					and "not listed by the harness (a build it could not scan, e.g. an AppImage)")

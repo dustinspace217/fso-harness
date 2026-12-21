@@ -518,3 +518,47 @@ def test_the_launch_keeps_why_a_cached_reference_gave_no_list(tmp_runtime, monke
     s = _hooked(tmp_runtime, ["On Ship Arrive"], "scan")
     s.switches["hooks_unread"] = "something else"
     assert launcher._hook_note(s).endswith(launcher._HOOK_REMEDY[None])
+
+
+# ---- a hook only a standalone uses (issue #89) ---------------------------------------------------
+GOALS = "On Mission Goal Status Changed"
+
+
+@pytest.mark.parametrize("reference", [False, True])
+def test_only_a_standalone_is_handed_the_goal_hook(tmp_runtime, monkeypatch, reference):
+    # a player's session logs goals by looking at them once a second; handed the hook too, a
+    # build without it (before 2025-01) would be warned about and compared as lacking something
+    monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
+    monkeypatch.setattr(features, "of", lambda b: _feats(["On Ship Arrive", GOALS]))
+    offered = {"On Ship Arrive", "On State End", GOALS} if reference else None
+    monkeypatch.setattr(docs, "reference_for", lambda sha: (offered, None))
+    rest = ["On Ship Arrive", "On State End"] if reference else ["On Ship Arrive"]
+    for role, want in ((None, rest), ("client", rest), ("host", rest),
+                       ("standalone", [*rest, GOALS])):
+        sw = launcher._repeat_switches(LaunchRequest(binary="x", role=role,
+                                                     match="m0a1b2c3d" if role else None))
+        assert (sw["hooks"], sw["hooks_mismatch"]) == (want, []), role
+
+
+def test_a_player_session_never_hears_of_the_goal_hook(tmp_runtime):
+    most = [h for h in features.HOOKS if h != GOALS]
+    assert features.hooks_for(None) == features.hooks_for("client") == tuple(most)
+    assert features.hooks_for("standalone") == features.HOOKS
+    for role in (None, "client", "host"):
+        s = _hooked(tmp_runtime, most, "scan", role=role)
+        assert launcher._hook_note(s) is None
+        assert launcher._repeatability(s)["hooks_off"] == []
+    s = _hooked(tmp_runtime, most, "scan", role="standalone")
+    assert launcher._hook_note(s).startswith(f"a scan of the engine file found no {GOALS}: ")
+    assert launcher._repeatability(s)["hooks_off"] == [GOALS]
+
+
+def test_a_reference_without_the_goal_hook_is_not_a_mismatch_for_a_player(tmp_runtime,
+                                                                          monkeypatch):
+    monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
+    monkeypatch.setattr(features, "of", lambda b: _feats(["On Ship Arrive", GOALS]))
+    monkeypatch.setattr(docs, "reference_for", lambda sha: ({"On Ship Arrive"}, None))
+    sw = launcher._repeat_switches(LaunchRequest(binary="x"))
+    assert (sw["hooks_from"], sw["hooks_mismatch"]) == ("reference", [])
+    sw = launcher._repeat_switches(LaunchRequest(binary="x", role="standalone", match="m0a1b2c3d"))
+    assert (sw["hooks_from"], sw["hooks_mismatch"]) == ("scan", [GOALS])

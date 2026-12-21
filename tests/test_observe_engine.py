@@ -17,7 +17,7 @@ pytestmark = pytest.mark.engine
 
 def test_every_scanned_hook_installs_and_the_observation_verbs_answer(engine_env, tmp_runtime):
     _, fso = engine_env
-    scanned = features.of(str(fso))["hooks"]
+    scanned = [h for h in features.of(str(fso))["hooks"] if h in features.hooks_for(None)]
     sid = launch_in_mission(fso, seed=4242)
     try:
         status = launcher.bridge_info(sid)["hooks"]
@@ -90,7 +90,7 @@ def test_the_hook_list_is_the_scans_until_the_build_has_a_reference(engine_env, 
     # and every other name is "not in this build" by the engine's own list.
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     _, fso = engine_env
-    scanned = features.of(str(fso))["hooks"]
+    scanned = [h for h in features.of(str(fso))["hooks"] if h in features.hooks_for(None)]
 
     def launched():
         sid = launch_in_mission(fso)
@@ -100,7 +100,7 @@ def test_the_hook_list_is_the_scans_until_the_build_has_a_reference(engine_env, 
             launcher.stop(sid)
     sw, status = launched()
     assert (sw["hooks_from"], sw["hooks"]) == ("scan", scanned)
-    for hook in features.HOOKS:
+    for hook in features.hooks_for(None):
         if hook in scanned:
             assert status[hook] == "installed", (hook, status)
         else:
@@ -109,9 +109,9 @@ def test_the_hook_list_is_the_scans_until_the_build_has_a_reference(engine_env, 
     listed = docs.reference_hooks(features.of(str(fso))["sha12"])
     assert listed and set(scanned) <= listed, (scanned, listed)
     sw, status = launched()
-    handed = [h for h in features.HOOKS if h in listed]
+    handed = [h for h in features.hooks_for(None) if h in listed]
     assert (sw["hooks_from"], sw["hooks"], sw["hooks_mismatch"]) == ("reference", handed, [])
-    for hook in features.HOOKS:
+    for hook in features.hooks_for(None):
         assert status[hook] == ("installed" if hook in handed else "not in this build"), (
             hook, status)
 
