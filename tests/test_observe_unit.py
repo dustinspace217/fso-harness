@@ -1030,14 +1030,15 @@ def test_diverge_says_when_the_runs_were_handed_different_hooks(tmp_runtime):
     # QA HF-9 (hook-scan change): the run epoch follows On Mission About To End and Lua's
     # reseeding follows On Load Complete, so two runs handed different hooks can part for that
     # alone; compare and replay already say so
-    most = [h for h in features.HOOKS if h != "On Message Received"]
+    most = [h for h in features.HOOKS if h not in ("On Message Received", "On Ship Damage")]
     a, b = _s(switches={"seed": 5, "hooks": most}), _s(switches={"seed": 5,
                                                                  "hooks": list(features.HOOKS)})
     _trace(a, [[_cp(2, "x", {"A": "1"})]])
     _trace(b, [[_cp(2, "y", {"A": "2"})]])
     r = observe.diverge(a.id, b.id)
     assert r["hooks_note"] == ("the runs were not handed the same engine hooks (On Message "
-                               "Received in one run only): a difference may come from that alone")
+                               "Received, On Ship Damage in one run only): a difference may come "
+                               "from that alone")
     c = _s(switches={"seed": 5, "hooks": most})
     _trace(c, [[_cp(2, "y", {"A": "2"})]])
     assert "hooks_note" not in observe.diverge(a.id, c.id)

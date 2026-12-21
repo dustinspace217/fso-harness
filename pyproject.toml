@@ -41,6 +41,9 @@ pytest_add_cli_args = ["--deselect",
                        "tests/test_launcher_unit.py::test_the_runner_never_loads_code_from_the_folder_fsoctl_was_typed_in",
                        "--deselect", "tests/test_platform_parity.py",
                        "--deselect", "tests/test_text_encoding.py"]
+# Mutants of docs._cache_root send the tests' made-up API references to the user's REAL cache
+# (~/.cache/fso-harness/docs): nine landed there on 2026-12-21. Run mutmut on fsoctl.docs with
+# HOME set to a scratch folder.
 # Mutants of safefs's tree remover that turn a folder handle into None act on the WORKING
 # folder, which is mutants/ (os.scandir(None) lists ".", dir_fd=None resolves names against
 # "."): five exist (clear_tree 5 and 10, remove_tree 6 and 12, _empty 22 on 2026-11-13), and

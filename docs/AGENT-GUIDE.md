@@ -141,8 +141,8 @@ has made one. "Not found in this build's file" is the scan speaking, and the lau
 `warnings` name the hooks it did not find: run `api_docs` for that build once (any mod list
 will do; with `--refresh` when the warning says a cached reference could not be used) and
 launch again. Only for a build you trust: `api_docs` runs it outside the sandbox, so a
-sandboxed session's warning does not say so. A packed AppImage, or a wrapper script other
-than a release's own `AppRun`, gets no list either way ("not listed by the harness"). A release build is run unpacked
+sandboxed session's warning does not say so. A packed AppImage, or a script that is not an
+`AppRun` naming one engine, gets no list either way ("not listed by the harness"). A release build is run unpacked
 (`--appimage-extract`): give its `AppRun` as the binary, and the harness starts the engine that
 script names, with the release's own libraries. A changed copy of it, or one under a path with
 `=`, `:` or `;` in it, is run as it is, and the launch's `warnings` say what that costs. Any other

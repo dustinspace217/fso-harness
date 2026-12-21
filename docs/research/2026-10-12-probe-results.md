@@ -831,8 +831,9 @@ own. The bridge cannot try a name instead: `engine.addHook` with a name the buil
 LuaError (`scripting/api/libs/engine.cpp`), which ends a `-noninteractive` session. The same
 call refuses a deprecated hook when its deprecation is at error level, or at warning level and
 the mod targets the deprecating version or later (a warning otherwise), and the dump carries
-no deprecation data: a gap the scan shares. Two hooks are deprecated today, both at warning
-level since 23.2 (On Splash Screen, On Death, `global_hooks.cpp`); the bridge uses neither.
+no deprecation data: a gap the scan shares. Two hooks are deprecated today, since 23.2, both
+at warning level for a plain `addHook` (On Splash Screen, whose override is at error level,
+and On Death; `global_hooks.cpp`); the bridge uses neither.
 Flags and Lua API names are not exposed to this: the engine keeps a pointer to each
 (`cmdline_parm`'s `const char *name`, `ade.h`), so the literal is in the file whole.
 

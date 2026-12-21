@@ -451,11 +451,17 @@ def test_replay_says_when_it_was_handed_other_hooks_than_the_recording(src):
         sess.switches["hooks"] = hooks
         session.save(sess)
     hand(src["src"], ["On Ship Arrive"])
-    hand(src["new"], ["On Ship Arrive", "On Message Received"])
+    hand(src["new"], ["On Ship Arrive", "On Message Received", "On State End"])
     r = record.replay(src["src"].id, speed=1000)
     assert r["warnings"][-1] == ("the recording and this replay were not handed the same engine "
-                                 "hooks (On Message Received in one only): their event records "
-                                 "differ in kind")
+                                 "hooks (On Message Received, On State End in one only): their "
+                                 "event records differ in kind")
+    # a recording whose list holds something that is no name (a damaged record) is compared by
+    # its names, and the replay still returns (QA HW-8)
+    hand(src["src"], ["On Ship Arrive", ["x"], 5])
+    assert "On Message Received, On State End" in record.replay(
+        src["src"].id, speed=1000)["warnings"][-1]
+    hand(src["src"], ["On Ship Arrive"])
     hand(src["new"], ["On Ship Arrive"])
     assert record.replay(src["src"].id, speed=1000)["warnings"] == ["software"]
     # a recording from before the list was kept has nothing to compare

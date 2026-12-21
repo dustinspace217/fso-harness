@@ -455,3 +455,31 @@ def test_a_running_image_that_is_not_the_scanned_file_files_nothing(tmp_path, tm
     monkeypatch.setattr(docs, "_wait_written", lambda shadow, sid: pytest.fail("not refused"))
     with pytest.raises(HarnessError):
         docs._generate(str(exe), [], dest)
+
+
+def test_a_script_that_ran_another_engine_files_nothing_under_the_named_one(tmp_path, tmp_runtime,
+                                                                           monkeypatch):
+    # hook-scan QA HW-1: a changed AppRun is run as it is, while the scan and the reference's
+    # name are of the engine its text names. If it starts another engine, the running image
+    # is not the named file; "cannot be compared" was let through when the named file had not
+    # changed, and one engine's hook list was filed under another's hash, where a launch of
+    # that other engine now reads it.
+    named = tmp_path / "fs2_open_named"
+    named.write_bytes(b"the engine the script names")
+    script = tmp_path / "AppRun"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    dest = docs.cache_dir(str(named), [], tmp_path)
+    monkeypatch.setattr(docs.shadowdir, "make", lambda fs2, where: tmp_path)
+    monkeypatch.setattr(docs.paths, "fs2path", lambda: tmp_path)
+    monkeypatch.setattr(docs.platform, "PROC_EXE", True)
+    monkeypatch.setattr(docs.launcher, "runs_launched_file", lambda sess: None)
+    monkeypatch.setattr(docs.launcher, "launch", lambda req: {"id": session.new_session(
+        kind="game", binary=str(script), fs2path=str(tmp_path), mods=[], mission=None,
+        renderer="opengl", width=1, height=1, allow_eval=False, extra_args=[],
+        switches={"engine": str(named), "engine_hash": features.file_sha12(named),
+                  "engine_file": launcher.engine_file_stamp(str(named))}).id})
+    monkeypatch.setattr(docs.launcher, "stop", lambda sid: {})
+    monkeypatch.setattr(docs, "_wait_written", lambda shadow, sid: pytest.fail("not refused"))
+    with pytest.raises(HarnessError) as e:
+        docs._generate(str(script), [], dest)
+    assert "is not the engine the launched script names" in e.value.message

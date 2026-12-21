@@ -118,7 +118,9 @@ def test_an_unsearchable_bin_reads_as_the_script_not_a_traceback(tmp_runtime, tm
 
 @pytest.mark.parametrize("damage", [
     {"hooks": [["On Ship Damage"]]}, {"hooks": [5]}, {"hooks": ["Not A Hook"]},
-    {"scanned": None}, {"scanned": "yes"}, {"sha12": 5}, {"sha12": ["0123456789ab"]}])
+    {"scanned": None}, {"scanned": "yes"}, {"sha12": 5}, {"sha12": ["0123456789ab"]},
+    {"sha12": None}, {"stamp": 5}, {"stamp": [1, 2, 3]}, {"stamp": [1, 2, 3, "x"]},
+    {"stamp": None}])
 def test_a_cached_answer_with_a_field_of_the_wrong_shape_is_scanned_again(tmp_runtime, tmp_path,
                                                                           damage):
     """QA HF-3: the launch now decides on "hooks" (its elements), "scanned" and "sha12" of a
@@ -130,7 +132,8 @@ def test_a_cached_answer_with_a_field_of_the_wrong_shape_is_scanned_again(tmp_ru
     assert fresh["hooks"] == ["On Ship Damage"] and fresh["scanned"] is True
     cache = features.paths.runtime_root() / features._CACHE
     entry = {**fresh, **damage}
-    if damage.get("scanned", 0) is None:
-        del entry["scanned"]
+    for key, value in damage.items():
+        if value is None:                # None stands for "the field is missing"
+            del entry[key]
     features._store(cache, {features._key(exe): entry})
     assert features.of(str(exe)) == fresh

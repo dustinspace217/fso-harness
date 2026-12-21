@@ -102,11 +102,9 @@ def test_the_newest_reference_is_read_first_and_only_so_many(tmp_path, monkeypat
     assert docs.reference_hooks(SHA) == {"On Ship Arrive"}       # the newest, whatever its name
     # of the cache root no more entries than its own bound are looked at (the good folder is
     # still the newest here, so only the bound can make this None)
-    monkeypatch.setattr(docs, "_REFERENCE_ENTRIES", 0)
-    assert docs.reference_hooks(SHA) is None
-    assert docs.reference_seen(SHA) == "cut"                     # and the cut is said
-    monkeypatch.undo()
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    with monkeypatch.context() as m:         # not undo(): that would drop conftest's guards too
+        m.setattr(docs, "_REFERENCE_ENTRIES", 0)
+        assert docs.reference_for(SHA) == (None, "cut")          # and the cut is said
     assert docs.reference_hooks(SHA) == {"On Ship Arrive"}
     os.utime(good, (10, 10))                                     # now the oldest of cap + 4
     opened = []
@@ -176,6 +174,48 @@ def test_an_empty_cache_variable_means_the_home_folder_not_this_one(tmp_path, mo
     assert docs.reference_hooks(SHA) is None                    # a launch goes on with the scan
 
 
+def test_a_relative_cache_variable_is_not_a_folder_under_this_one(tmp_path, monkeypatch):
+    # QA HW-5: XDG says a relative value is to be ignored; read as a path it is a folder under
+    # the current one, which can be a checkout under test holding a made-up reference
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.chdir(tmp_path)
+    planted = tmp_path / "cache" / "fso-harness" / "docs"
+    planted.mkdir(parents=True)
+    _reference(planted, f"{SHA}-11111111", [{"name": "On Ship Damage"}])
+    monkeypatch.setenv("XDG_CACHE_HOME", "cache")
+    assert docs._cache_root() == tmp_path / "home" / ".cache" / "fso-harness" / "docs"
+    assert docs.reference_hooks(SHA) is None
+
+
+# ---- the capped read itself (mutation survivors: only its callers were tested) -----------------
+def test_the_capped_read_returns_a_whole_file_up_to_its_cap_as_bytes(tmp_path):
+    f = tmp_path / "f"
+    f.write_bytes(b"\xff\xfe" + b"x" * 8)                  # not text: bytes come back as bytes
+    assert docs._read_capped(f, 10) == b"\xff\xfe" + b"x" * 8   # exactly the cap: all of it
+    assert docs._read_capped(f, 9) is None                     # one over: nothing
+    assert docs._read_capped(f, 11) == f.read_bytes()
+    assert docs._read_capped(tmp_path / "missing", 10) is None
+
+
+@pytest.mark.linux
+def test_the_capped_read_refuses_a_folder_itself_and_leaves_no_descriptor(tmp_path, monkeypatch):
+    def open_files():
+        return len(os.listdir("/proc/self/fd"))
+    before = open_files()
+    assert docs._read_capped(tmp_path, 1 << 20) is None        # no exception to its caller
+    assert open_files() == before
+    # a file whose state cannot be read is refused too, and closed
+    f = tmp_path / "f"
+    f.write_bytes(b"data")
+
+    def no_stat(fd):
+        raise OSError("no stat")
+    with monkeypatch.context() as m:
+        m.setattr(docs.os, "fstat", no_stat)
+        assert docs._read_capped(f, 10) is None
+    assert open_files() == before
+
+
 @pytest.mark.linux
 @pytest.mark.parametrize("name", [docs.MANIFEST, "scripting.json"])
 def test_a_folder_where_a_file_should_be_does_not_fail_the_launch(tmp_path, monkeypatch, name):
@@ -191,15 +231,17 @@ def test_a_folder_where_a_file_should_be_does_not_fail_the_launch(tmp_path, monk
 def test_why_no_list_came_from_the_reference(tmp_path, monkeypatch):
     # QA HF-4: "none cached" and "one is cached and could not be used" need different advice
     root = _cache(tmp_path, monkeypatch)
-    assert docs.reference_seen(SHA) is None
+    assert docs.reference_for(SHA) == (None, None)
     _reference(root, "ba9876543210-11111111", [{"name": "On Frame"}])
-    assert docs.reference_seen(SHA) is None                      # another build's
+    assert docs.reference_for(SHA) == (None, None)               # another build's
     _reference(root, f"{SHA}-11111111", b'{"version": 3, "actions": [{"name": "On Frame"}]}')
-    assert docs.reference_hooks(SHA) is None and docs.reference_seen(SHA) == "unusable"
+    assert docs.reference_for(SHA) == (None, "unusable")
+    _reference(root, f"{SHA}-22222222", [{"name": "On Frame"}])
+    assert docs.reference_for(SHA) == ({"On Frame"}, None)       # one good one is enough
     for bad in (None, "", "../x", 5):
-        assert docs.reference_seen(bad) is None
+        assert docs.reference_for(bad) == (None, None)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "nowhere"))
-    assert docs.reference_seen(SHA) is None
+    assert docs.reference_for(SHA) == (None, None)
 
 
 def test_a_folder_that_goes_away_while_the_cache_is_listed_costs_only_itself(tmp_path, monkeypatch):

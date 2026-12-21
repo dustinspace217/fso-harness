@@ -180,12 +180,17 @@ def _usable(hit) -> bool:
     scanned again, never read: the launch decides on these fields, and a damaged one ended it
     in a traceback at every launch of that file (QA CR-5: a "names" that is not a dict; QA
     HF-3: a list or a number inside "hooks", a "scanned" that is missing, which read as
-    scanned, a "sha12" that is not a string)."""
-    return (isinstance(hit, dict) and isinstance(hit.get("flags"), dict)
+    scanned, a "sha12" that is not a string; QA HW-3: a "stamp" that is not four numbers,
+    which raised after the engine had started and left it running). Every answer that is
+    stored came from a file that was read, so it has both "sha12" and "stamp"."""
+    if not (isinstance(hit, dict) and isinstance(hit.get("flags"), dict)
             and isinstance(hit.get("names"), dict) and isinstance(hit.get("hooks"), list)
-            and all(isinstance(h, str) and h in HOOKS for h in hit["hooks"])
-            and isinstance(hit.get("scanned"), bool)
-            and isinstance(hit.get("sha12", ""), str))
+            and isinstance(hit.get("scanned"), bool) and isinstance(hit.get("sha12"), str)):
+        return False
+    stamp = hit.get("stamp")
+    return (all(isinstance(h, str) and h in HOOKS for h in hit["hooks"])
+            and isinstance(stamp, list) and len(stamp) == 4
+            and all(isinstance(n, int) and not isinstance(n, bool) for n in stamp))
 
 
 def repeatability(seed: int | None, extra_args: list[str], feats: dict,

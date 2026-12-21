@@ -127,7 +127,10 @@ def _cache_root() -> Path:
     An empty XDG_CACHE_HOME counts as unset (the XDG rule, as platform/linux_dirs.py reads it):
     read as a path it would be the current folder, which can be a checkout under test."""
     xdg = os.environ.get("XDG_CACHE_HOME")
-    return (Path(xdg) if xdg else Path.home() / ".cache") / "fso-harness" / "docs"
+    # a relative value is ignored too (the XDG rule): it would be a folder under the current
+    # one, where a checkout under test can hold a made-up reference (QA HW-5)
+    home = Path(xdg) if xdg and os.path.isabs(xdg) else Path.home() / ".cache"
+    return home / "fso-harness" / "docs"
 
 
 def _json_reason(text: str) -> str | None:
@@ -226,6 +229,16 @@ def _generate(exe: str, mods: list[str], dest: Path) -> None:
             raise HarnessError(EXIT_ENGINE, "the launch could not hash the engine file, so its "
                                "reference cannot be named", "check that the file is readable")
         runs = launcher.runs_launched_file(gen)
+        if platform.PROC_EXE and gen.engine != gen.binary and runs is not True:
+            # A script names the engine (an AppRun), and the scan and the reference's name are
+            # of that named file. Where the running image can be read, "it is another file"
+            # must not pass as "cannot be compared": a script that started a different engine
+            # would file that engine's hooks under the named one's hash, and every launch of
+            # the named engine reads them from there (QA HW-1).
+            raise HarnessError(EXIT_ENGINE, "the engine that ran is not the engine the "
+                               "launched script names, so its API reference cannot be filed "
+                               "under that engine's name",
+                               "give the engine file itself as the binary")
         if (not dest.name.startswith(f"{ran}-") or runs is False
                 or (runs is None and launcher.engine_file_changed(gen))):
             raise HarnessError(EXIT_ENGINE, "the engine file changed while its API reference "
@@ -360,12 +373,16 @@ def _is_hash(engine_hash) -> bool:
     return isinstance(engine_hash, str) and _SHA_RE.fullmatch(engine_hash) is not None
 
 
-def reference_hooks(engine_hash: str | None) -> set[str] | None:
-    """Return the name of every hook the engine with this hash registers, from a reference that
-    api_docs made for it (scripting.json's "actions": the engine writes that list from the same
-    registry engine.addHook looks a name up in, scripting.cpp), or None when no usable
-    reference of that build is cached (reference_seen says which). Never generates one: that
-    starts the engine, outside any sandbox. Never raises: it runs at every game launch.
+def reference_for(engine_hash: str | None) -> tuple[set[str] | None, str | None]:
+    """Return (the name of every hook the engine with this hash registers, None), from a
+    reference that api_docs made for it (scripting.json's "actions": the engine writes that
+    list from the same registry engine.addHook looks a name up in, scripting.cpp); or (None,
+    why) when the cache gave no list: "unusable" (a folder of this build is cached and none
+    could be used: damaged, or a format this reading was not checked against), "cut" (the
+    cache folder holds more entries than are looked at, so one may be there), None (none is
+    cached). One look at the cache answers both, so the two cannot disagree while api_docs
+    publishes (QA HW-4). Never generates a reference: that starts the engine, outside any
+    sandbox. Never raises: it runs at every game launch.
 
     WHY: the launch tells the bridge which optional hooks to subscribe to, and a scan of the
     binary for the names misses one that an optimized build does not store as one string
@@ -373,36 +390,27 @@ def reference_hooks(engine_hash: str | None) -> set[str] | None:
     the engine's own code, registered before main() runs (hook_api.cpp: HookBase's constructor
     adds itself to the registry), so no mod's table can add or remove one. A deprecated hook is
     still on the list, as its name is still in the binary for the scan (none of the bridge's
-    is deprecated). The caller must pass the hash of an ENGINE file: any file has a hash, and
-    one filed under a script's says nothing of the engine the script starts
-    (launcher._hooks_for).
+    is deprecated). WHY the reason: the launch's warning must not send an agent to api_docs
+    when api_docs would answer "cached" (QA HF-4). The caller must pass the hash of an ENGINE
+    file: any file has a hash, and one filed under a script's says nothing of the engine the
+    script starts (launcher._hooks_for).
     """
     if not _is_hash(engine_hash):
-        return None
-    try:
-        for dest in _reference_folders(engine_hash)[0]:
-            names = _actions_of(dest)
-            if names:
-                return names
-    except (OSError, RuntimeError):    # no cache yet, not listable, or no home to look under
-        return None
-    return None
-
-
-def reference_seen(engine_hash: str | None) -> str | None:
-    """Return why reference_hooks gave no list although the cache may hold a reference of this
-    build: "unusable" (a folder of this build is cached and none could be used: damaged, or a
-    format this reading was not checked against), "cut" (the cache folder holds more entries
-    than are looked at, so one may be there), or None (none is cached). For the launch's
-    warning, which must not send an agent to api_docs when api_docs would answer "cached"
-    (QA HF-4). Lists the cache folder once more, within the same bounds."""
-    if not _is_hash(engine_hash):
-        return None
+        return None, None
     try:
         folders, cut = _reference_folders(engine_hash)
-    except (OSError, RuntimeError):
-        return None
-    return "unusable" if folders else ("cut" if cut else None)
+        for dest in folders:
+            names = _actions_of(dest)
+            if names:
+                return names, None
+    except (OSError, RuntimeError):    # no cache yet, not listable, or no home to look under
+        return None, None
+    return None, "unusable" if folders else ("cut" if cut else None)
+
+
+def reference_hooks(engine_hash: str | None) -> set[str] | None:
+    """reference_for()'s list alone: the hook names, or None when the cache gave none."""
+    return reference_for(engine_hash)[0]
 
 
 def cached_reference(binary: str, mods: list[str], fs2: Path | None = None,

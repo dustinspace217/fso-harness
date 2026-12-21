@@ -1288,10 +1288,8 @@ def _hooks_for(feats: dict, scanned: bool) -> tuple[list[str] | None, str | None
     if not isinstance(sha, str):
         return hooks, "scan", [], None
     from . import docs  # noqa: PLC0415 - docs imports this module
-    offered = docs.reference_hooks(sha)
+    offered, unread = docs.reference_for(sha)
     if offered is None:
-        # asked only when the scan's list leaves something to warn about (_hook_note)
-        unread = docs.reference_seen(sha) if len(hooks) < len(features.HOOKS) else None
         return hooks, "scan", [], unread
     mismatch = [h for h in hooks if h not in offered]
     if mismatch:
@@ -1307,9 +1305,23 @@ _HOOK_REMEDY = {
     "unusable": ("an API reference of this build is cached but could not be used for the list "
                  "(damaged, or a format this harness does not read): `api_docs --refresh` "
                  "remakes it, and if this warning stays after that, the format is the cause"),
-    "cut": ("the API reference cache (~/.cache/fso-harness/docs) holds more entries than a "
-            "launch looks at, so a reference of this build may be there unread: clear old "
-            "folders out of it")}
+    "cut": ("the API reference cache ({root}) holds more entries than a launch looks at, so a "
+            "reference of this build may be there unread: clear old folders out of it")}
+
+
+def _hook_remedy(sess: session.Session) -> str:
+    """Return the remedy line for this session's scan miss (_HOOK_REMEDY); a word in the record
+    that is none of its keys (a damaged record) gets the plain one."""
+    key = "sandbox" if sess.network == "sandbox" else sess.switches.get("hooks_unread")
+    text = _HOOK_REMEDY.get(key if isinstance(key, str) else None, _HOOK_REMEDY[None])
+    if "{root}" not in text:
+        return text
+    from . import docs  # noqa: PLC0415 - docs imports this module
+    try:
+        root = str(docs._cache_root())       # the folder a launch looks at, wherever it is
+    except RuntimeError:                     # no home folder to look under
+        root = "fso-harness/docs in the user's cache folder"
+    return text.format(root=root)
 
 
 def _hook_note(sess: session.Session) -> str | None:
@@ -1342,7 +1354,7 @@ def _hook_note(sess: session.Session) -> str | None:
                 "hook list is the scan's" + ("" if sandboxed else
                                              "; `api_docs --refresh` remakes the reference")
                 + ("; " + missing if off else ""))
-    return missing + "; " + _HOOK_REMEDY["sandbox" if sandboxed else sw.get("hooks_unread")]
+    return missing + "; " + _hook_remedy(sess)
 
 
 def _repeat_switches(req: LaunchRequest) -> dict:
