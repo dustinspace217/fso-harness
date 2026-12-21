@@ -210,7 +210,7 @@ def report(sid: str) -> dict:
         backtrace = _backtrace(core)
         if not backtrace and not changed:
             hints.append("gdb produced no backtrace; is gdb installed?")
-    if not logs.exists(sess, "fso"):
+    if not logs.exists(sess, "fso") and not logs.redirected(sess):
         hints.append("release build: no fs2_open.log; a debug build (FSO_BIN_DEBUG) logs much more")
     return {"id": sid, "status": sess.status, "exit_info": sess.exit_info,
             "ended_by": sess.ended_by, "signal": sig, "core": core, "backtrace": backtrace,
@@ -242,7 +242,7 @@ def _report_from_dump(sess: session.Session) -> dict:
         backtrace = crashes.backtrace(dump)
         hints.append(crashes.SYMBOLS_NOTE if backtrace
                      else "cdb produced no backtrace from the dump")
-    if not logs.exists(sess, "fso"):
+    if not logs.exists(sess, "fso") and not logs.redirected(sess):
         hints.append("release build: no fs2_open.log; a debug build (FSO_BIN_DEBUG) logs much more")
     return {"id": sess.id, "status": sess.status, "exit_info": sess.exit_info,
             "ended_by": sess.ended_by, "signal": None, "core": None, "dump": dump,

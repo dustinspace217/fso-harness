@@ -214,7 +214,8 @@ def damage(sid: str, target: str | None = None, limit: int = 50) -> dict:
 
 
 def sitrep(sid: str, radius: float = 5000.0, limit: int = 8) -> dict:
-    """Return the player's situation (see the module doc)."""
+    """Return the player's situation (see the module doc), with "not_recorded" as in events()
+    for the kinds its `recent` list shows."""
     _require_observe(sid)
     if radius <= 0 or not 1 <= limit <= _SITREP_MAX:
         raise HarnessError(EXIT_USAGE, f"radius must be > 0 and limit 1..{_SITREP_MAX}",
@@ -397,8 +398,8 @@ def check_advance(req: Advance) -> dict | None:
 
 def advance(sid: str, req: Advance) -> dict:
     """Run the mission as `req` says, then pause it. Returns why it stopped, the time it ran,
-    the player's hull and shields, counts of what happened by kind, the first 30 events and the
-    cursor for `events`.
+    the player's hull and shields, counts of what happened by kind, the first 30 events, the
+    cursor for `events` and, as there, "not_recorded".
 
     Refused in multiplayer: pausing there is not one player's choice. The bridge refuses an
     interrupt or a damage condition whose engine hook is not installed in the session. On a

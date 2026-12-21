@@ -26,7 +26,11 @@ from .errors import EXIT_NOT_FOUND, EXIT_USAGE, HarnessError
 from .platform import safefs
 
 _TAIL_MAX = 5000
+# What a log without a debug log beside it may lack. An engine built with FSO_RELEASE_LOGGING
+# (off by default) writes that log and still leaves them out; nothing here can tell.
 _RELEASE_NOTE = "no debug log: a release build leaves out most warnings and every assert"
+_REDIRECTED_NOTE = ("-stdout_log: a debug build's log is in this output; a release build ignores "
+                    "the flag, and leaves out most warnings and every assert")
 # Bytes of a log scanned at most. Below it, problems are counted over the whole log, as before
 # (QA CR2-2: a 32 MiB tail read had made problems_total a tail count). Above it only the last
 # _READ_MAX bytes are scanned and the result says so (truncated_to_last_bytes). The scan streams
@@ -107,6 +111,12 @@ def base(sess: session.Session, source: str) -> Path:
     return session.run_dir(sess) if source == "engine" else session.prefs_dir(sess)
 
 
+def redirected(sess: session.Session) -> bool:
+    """True if the session was given -stdout_log, under which a debug build writes its log to the
+    engine's output and no file (outwnd_init). The engine ignores a flag's letter case."""
+    return "-stdout_log" in (str(a).lower() for a in sess.extra_args)
+
+
 def exists(sess: session.Session, source: str) -> bool:
     """True if the session's `source` log ("engine" | "fso") is a regular file (not a link)."""
     return safefs.is_file(base(sess, source), rel(sess, source))
@@ -118,15 +128,15 @@ def read(sid: str, source: str = "auto", tail: int = 200, grep: str | None = Non
 
     source: "engine" (stdout/stderr), "fso" (debug-build log) or "auto" (fso if it exists).
     problems holds the first PROBLEMS_MAX; problems_total counts all of them. problems_note:
-    the session wrote no debug log, so its build may leave out what `problems` looks for (issue
-    #105); not under -stdout_log, where a debug build's log is in the engine's output.
+    the session wrote no debug log, so its build may leave out what `problems` looks for (#105).
     """
     sess = session.load(sid)
     if source == "auto":
         source = "fso" if exists(sess, "fso") else "engine"
     if source not in REL or not exists(sess, source):
         raise HarnessError(EXIT_NOT_FOUND, f"no {source} log yet",
-                           "release builds only have the engine log; debug builds add fs2_open.log")
+                           "release builds only have the engine log; debug builds add "
+                           + rel(sess, "fso"))
     pat = _compile_grep(grep)
     try:
         with safefs.open_read(base(sess, source), rel(sess, source)) as f:
@@ -141,8 +151,8 @@ def read(sid: str, source: str = "auto", tail: int = 200, grep: str | None = Non
         raise HarnessError(EXIT_NOT_FOUND, f"the {source} log cannot be read: {e}",
                            "it is no longer a plain file") from None
     out = {"source": source, "lines": kept, "problems": found, "problems_total": total}
-    if not exists(sess, "fso") and "-stdout_log" not in sess.extra_args:
-        out["problems_note"] = _RELEASE_NOTE
+    if not exists(sess, "fso"):
+        out["problems_note"] = _REDIRECTED_NOTE if redirected(sess) else _RELEASE_NOTE
     if skip:
         out["truncated_to_last_bytes"] = _READ_MAX
     return out

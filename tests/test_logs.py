@@ -121,11 +121,15 @@ def test_the_debug_log_has_the_name_the_engine_gives_it(tmp_runtime, role, kind,
     assert "problems_note" not in logs.read(s.id, source="engine")
 
 
-def test_a_log_sent_to_the_output_is_not_called_missing(tmp_runtime):
+@pytest.mark.parametrize("flag", ["-stdout_log", "-STDOUT_LOG"])   # the engine ignores case
+def test_a_log_sent_to_the_output_is_not_called_missing(tmp_runtime, flag):
+    # a release build ignores the flag, so what it leaves out is still said
     s = _log_session(tmp_runtime, "all quiet\n")
-    s.extra_args = ["-stdout_log"]
+    assert logs.redirected(s) is False
+    s.extra_args = [flag]
     session.save(s)
-    assert "problems_note" not in logs.read(s.id)
+    assert logs.redirected(s) is True
+    assert logs.read(s.id)["problems_note"].startswith("-stdout_log: a debug build's log is in")
 
 
 def test_read_past_the_hard_limit_says_it_counted_only_the_end(tmp_runtime, monkeypatch):

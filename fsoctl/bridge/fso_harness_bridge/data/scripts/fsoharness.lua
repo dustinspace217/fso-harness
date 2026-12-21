@@ -3590,13 +3590,18 @@ H.handlers.summary = function()
 	end
 	local term = H.termination
 	if not term then term = mn.isInMission() and "running" or "not_in_mission" end
-	-- without the death hook a run the player died in reads "running", then "mission_end" (or
-	-- "not_in_mission" on a build that lacks that hook too); before a first run nothing is missed
-	local death, note = H.hooks_status["On Ship Death Started"], json.null
-	if H.run_mark.mission ~= nil and death ~= "installed" then
-		note = "the player's death would not show here: the On Ship Death Started hook is not "
-			.. "installed (" .. tostring(death) .. ")"
+	-- What the two hooks behind this would have said; before a first run nothing is missed.
+	local lacks = {}
+	for _, h in ipairs(H.run_mark.mission == nil and {} or {
+		{ "On Ship Death Started", "the player's death would not show here" },
+		{ "On Mission About To End", "a mission that has ended reads not_in_mission" } }) do
+		local status = H.hooks_status[h[1]]
+		if status ~= "installed" then
+			lacks[#lacks + 1] = h[2] .. ": the " .. h[1] .. " hook is not installed ("
+				.. tostring(status) .. ")"
+		end
 	end
+	local note = #lacks > 0 and table.concat(lacks, "; ") or json.null
 	return { schema = 1, mission = H.run_name(), seed = H.switches.seed or json.null,
 	         fixed_dt = json.null, max_sim_time = json.null,
 	         simulated_seconds = now_t() or json.null, time_limit_reached = false,

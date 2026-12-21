@@ -482,7 +482,8 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,  # no
     recorded mission time or frame (the bridge holds it; the wall-clock wait is skipped for it);
     entries without one, and every entry under "wall", wait for their wall-clock offset.
     Returns {"id", "replayed", "held", "align", "skipped", "uncertain", "note"} (see _runnable),
-    with "repeatability", "released_late" and the new launch's own "warnings".
+    with "repeatability", "released_late" (null when the log could not be read, and
+    "released_late_unread" when it may be short) and the new launch's own "warnings".
     On any failure after the launch the new session is stopped and the error carries its id, and
     the launch's warnings as "launch_warnings", in details. sound=False replays a --sound
     recording silent (the escape when its sound cannot start; None keeps the recording's).
@@ -594,11 +595,11 @@ def _released_late(sid: str) -> dict:
     their time with no popup up (hold_released_by_time), or expired (hold_expired). When the log
     could not be read the value is None, and when records of it are lost or left out the list may
     be short: "released_late_unread" says why (issue #105). Replay's own outcome does not depend
-    on this read (QA FR1-4), so nothing it can raise gets out."""
+    on this read (QA FR1-4), so a log that cannot be read raises nothing here."""
     from . import observe  # noqa: PLC0415 - observe -> channel -> this module
     try:
         r = observe.events(sid, 0, _LATE_MAX, ["hold_released_late", "hold_expired",
-                                         "hold_released_by_time"])
+                                               "hold_released_by_time"])
     except (HarnessError, OSError, subprocess.SubprocessError) as e:
         return {"released_late": None, "released_late_unread": getattr(e, "message", str(e))}
     out: dict = {"released_late": [

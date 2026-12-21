@@ -8,6 +8,7 @@ it on a timeout; advance and the read verbs check their arguments before the bri
 diverge finds the first second two traces differ.
 """
 import json
+import re
 import subprocess
 
 from pathlib import Path
@@ -723,11 +724,12 @@ GOALS = "On Mission Goal Status Changed"
      {"message"}),
     # a standalone compares no event states; its goals come from a hook of its own
     ("standalone", {**_mission("MULTIPLAYER_MASTER", **{GOALS: "installed"}),
-                    "poll_events": False}, None, {"message", "event"}),
+                    "poll_events": False}, None,
+     {"message", "event", "state", "collision", "player_lethal_hit"}),
     ("standalone", {**_mission("MULTIPLAYER_MASTER", **{GOALS: "not found"}),
-                    "poll_events": False}, ["goal", "event"], {"goal", "event"}),
+                    "poll_events": False}, ["goal", "event", "damage"], {"goal", "event"}),
     (None, {**_mission(), "poll_events": False}, None, {"event"}),
-    (None, {"i": 1, "k": "mission"}, None, set())])            # an older bridge: nothing to say
+    (None, {"i": 1, "k": "mission"}, None, {"*"})])     # an older bridge: what it had is unknown
 def test_a_stopped_sessions_events_name_the_kinds_it_could_not_write(tmp_runtime, monkeypatch,
                                                                      cell):
     role, record_, kinds, want = cell
@@ -771,6 +773,20 @@ def test_a_running_sessions_replies_name_them_too(tmp_runtime, monkeypatch):
     assert set(observe.events(s.id)["not_recorded"]) == {"depart"}
     says(None)                                                      # an older bridge
     assert observe.events(s.id) == {"events": [], "next": 1}
+
+
+def test_sitrep_asks_about_the_kinds_its_list_shows():
+    lua = (Path(observe.__file__).parent / "bridge/fso_harness_bridge/data/scripts/"
+           "fsoharness.lua").read_text(encoding="utf-8")
+    shown = re.search(r"H\.read_events\(H\.evlog\.next - 200, 200,\s*\{([^}]*)\}", lua)
+    kinds = set(re.findall(r'"(\w+)"', shown[1])) & set(checks._HOOK_OF)
+    asked = []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(observe, "_require_observe", lambda sid: None)
+        mp.setattr(observe.game, "call", lambda *_a, **_k: {})
+        mp.setattr(observe, "_say_not_recorded", lambda r, k: asked.append(set(k)) or r)
+        observe.sitrep("s1")
+    assert asked == [kinds]
 
 
 def test_a_hook_the_run_does_not_name_reads_the_same_in_events_and_checks():
@@ -1059,12 +1075,15 @@ def test_an_advance_that_answered_late_hands_back_its_result(obs, monkeypatch):
     # QA WP-1: the result is kept, and the hint no longer says to run it again
     s, _, answers, _ = obs
     result = {"stopped_because": "time", "mission_time": 31.0, "paused": True}
+    cover = {"hooks": {"On Ship Depart": "failed: x"}, "poll_events": True}
     monkeypatch.setattr(channel.Channel, "take_late_reply",
-                        lambda self, seq, within: {"ok": True, "result": result})
+                        lambda self, seq, within: {
+                            "ok": True, "result": {**result, "cover": cover}})
     answers += [_timeout(), {"cancelled": True}]
     with pytest.raises(HarnessError) as e:
         observe.advance(s.id, observe.Advance(seconds=1, timeout=2))
-    assert e.value.details["late_result"] == result
+    late = e.value.details["late_result"]
+    assert "depart" in late.pop("not_recorded") and late == result       # and no raw cover (#105)
     assert "do not repeat" in e.value.hint and "larger timeout" not in e.value.hint
 
 

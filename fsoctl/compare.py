@@ -93,10 +93,9 @@ def _ship_diffs(name: str, a: dict, b: dict, pos_tol: float, hull_tol: float) ->
     null against null is an "unread" entry ({"kind": "unread", "of": "position"|"hull", "name"}):
     nothing can be said either way, so the runs are not "identical" (issue #105).
     """
-    out = []
-    out += [{"kind": "unread", "of": of, "name": name}
-            for of, key in (("position", "pos"), ("hull", "hull_pct"))
-            if a.get(key) is None and b.get(key) is None]
+    out = [{"kind": "unread", "of": of, "name": name}
+           for of, key in (("position", "pos"), ("hull", "hull_pct"))
+           if a.get(key) is None and b.get(key) is None]
     pa, pb = a.get("pos"), b.get("pos")
     if (pa is None) != (pb is None):
         out.append({"kind": "position", "name": name, "a": pa, "b": pb})

@@ -3496,6 +3496,7 @@ test("advance_runs_for_its_seconds_then_pauses", function(W)
 	eq(r.stopped_because, "time", "why"); eq(r.paused, true, "paused")
 	eq(r.ran_seconds, 2, "ran"); eq(r.frames, 2, "gameplay frames after the start")
 	eq(r.mission_time, 12, "time"); eq(r.player.name, "Alpha 1", "player")
+	eq(type(r.cover.hooks), "table", "and what its events rest on"); eq(r.cover.mp, "SINGLEPLAYER", "mp")
 	eq(H.advancing, nil, "finished")
 end)
 
@@ -4781,6 +4782,8 @@ test("summary_says_when_a_players_death_would_not_show", function(W)
 	W.state = "GS_STATE_MAIN_MENU"; W.in_mission = false; frames(H, 1)
 	r = call(W, H, 5, "summary").result
 	eq(r.termination, "not_in_mission", "a build with no hooks"); has(r.termination_note, "Death", "said")
+	has(r.termination_note, "; a mission that has ended reads not_in_mission: the On Mission About "
+		.. "To End hook is not installed", "both")
 end)
 
 test("events_carry_what_the_log_rests_on", function(W)
