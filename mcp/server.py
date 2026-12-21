@@ -720,8 +720,9 @@ def vp(action: str, archive: str, pattern: str = "*", dest: str | None = None,
 def mission_inspect(mission: str, mods: str = "", section: str | None = None,
                     name: str | None = None) -> str:
     """Read a mission file without launching: counts, then wings, goals, events and ships (class,
-    team, wing or arrival cue). Goals and events are names only, unless you give section
-    (ships|wings|goals|events) or name (a glob like "Alpha*", conditions in full). left_out counts
+    team, wing or arrival cue). Goals and events come without conditions, unless you give section
+    (ships|wings|goals|events; long conditions cut) or name (a glob like "Alpha*"; uncut if they
+    fit). chained: an event waits for the one before it, then this many seconds. left_out counts
     rows there was no room for. Reads the text only: `validate` checks it."""
     return _ctl("mission_inspect", *_opt("mods", mods or None), *_opt("section", section),
                 *_opt("name", name), *_pos(mission))

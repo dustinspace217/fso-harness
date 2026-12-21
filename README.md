@@ -312,7 +312,8 @@ the MCP server with the same tools. Nothing else needs installing: process group
 hidden desktop and screenshots use Windows' own interfaces from Python's standard library.
 
 **Not run on Windows yet** (not refused, simply untried): `answer_popup`, `journal`,
-`post_event`, `replay`, `scratch_mod`, `telemetry`, `vp`; and `compare` and
+`mission_inspect` (its unit tests pass there), `post_event`, `replay`, `scratch_mod`,
+`telemetry`, `vp`; and `compare` and
 `renderer_compare`, which need ImageMagick's `magick` on PATH and say so when it is missing.
 
 **Out of sight.** Each session runs on a Windows desktop of its own, never on yours: no

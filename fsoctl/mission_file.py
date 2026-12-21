@@ -7,8 +7,9 @@ the tables (`validate` and `fred_check` do that).
 
 The text is read by the engine's rules (parse/parselo.cpp strip_comments, mission/missionparse.cpp):
 comments go unless they are inside double quotes, keys are matched in any letter case, and the
-sections are looked for in the order the engine wants them. One rule differs: a line behind a
-`;;FSO x.y.z;;` tag is read whatever the version, where a build older than the tag skips it.
+sections are looked for in the order the engine wants them. Two rules differ: a line behind a
+`;;FSO x.y.z;;` tag is read whatever the version, where a build older than the tag skips it; and
+a key is seen only at the start of a line, where FRED writes it.
 """
 import argparse
 import fnmatch
@@ -24,14 +25,22 @@ from .fred import find_mission
 SECTIONS = ("wings", "goals", "events", "ships")    # the order they are given room in the reply
 _REPLY_CHARS = 16_000       # all rows of one reply together, as JSON text
 _CUE_CHARS = 200            # one condition, unless --name asks for it
-_COMMENT = re.compile(r'("[^"]*(?:"|\Z))|;;FSO\s[^;\n]*;;|;[^\n]*|/\*.*?(?:\*/|\Z)|'
-                      r"!\*.*?(?:\*!|\Z)", re.S | re.I)
+# Quoted text, or a comment. In a block comment a quote still opens a string and a `;` still ends
+# the line, `*/` included, as in the engine.
+_BODY = r'(?:"[^"]*(?:"|\Z)|;;FSO\s[^;\n]*;;|;[^\n]*|[^";])*?'
+_COMMENT = re.compile(r'("[^"]*(?:"|\Z))|;;FSO\s[^;\n]*;;|;[^\n]*|'
+                      rf"/(?=\*){_BODY}(?:\*/|\Z)|!(?=\*){_BODY}(?:\*!|\Z)", re.S | re.I)
+# Free text, whose lines may look like keys: a goal's or a message's, and FRED's notes on events.
+_FREE = re.compile(r"^([ \t]*\$MessageNew:).*?(?:\$end_multi_text|\Z)|"
+                   r"^[ \t]*\$Annotations Start.*?(?:\$Annotations End|\Z)", re.M | re.S | re.I)
 _TOKEN = re.compile(r'"[^"]*"|[()]|[^\s()"]+')
 # Each section's heading, then the key that starts one entry in it (missionparse.cpp
-# parse_objects, parse_wings, parse_events, parse_goals); #Props is optional.
-_HEADINGS = (("ships", "Objects", "Name"), ("wings", "Wings", "Name"), ("props", "Props", None),
+# parse_objects, parse_wings, parse_events, parse_goals).
+_HEADINGS = (("ships", "Objects", "Name"), ("wings", "Wings", "Name"),
              ("events", "Events", "Formula"), ("goals", "Goals", "Type"),
              ("end", "Waypoints", None))
+_INVALID = re.compile(r"^[ \t]*\+Invalid\b", re.M | re.I)
+_PROPS = re.compile(r"^[ \t]*#Props\b", re.M | re.I)     # optional, between #Wings and #Events
 
 
 def strip_comments(text: str) -> str:
@@ -44,17 +53,16 @@ def _sections(text: str) -> dict[str, list[str]]:
     marks, at = [], 0
     for name, heading, key in _HEADINGS:
         m = re.compile(rf"^[ \t]*#{heading}\b", re.M | re.I).search(text, at)
-        if m:
-            marks.append((name, key, m.end()))
-            at = m.end()
-        elif name != "props":
+        if not m:
             raise HarnessError(EXIT_REFUSED, f"no #{heading} section where a mission has one",
                                "is this a mission file (.fs2)?")
+        marks.append((name, key, m.end()))
+        at = m.end()
     out = {}
     for (name, key, start), (_, _, end) in itertools.pairwise(marks):
         if key:
             starts = re.compile(rf"^[ \t]*(?=\${key}:)", re.M | re.I)
-            out[name] = starts.split(text[start:end])[1:]
+            out[name] = starts.split(_PROPS.split(text[start:end])[0])[1:]
     return out
 
 
@@ -76,32 +84,46 @@ def _list(entry: str, key: str) -> str:
     return out
 
 
+def _arrival(entry: str) -> dict:
+    """Return a ship's or wing's arrival cue, and the seconds it waits after it, if any."""
+    delay = _value(entry, "+Arrival Delay:")
+    return {"arrival": _list(entry, "$Arrival Cue:")} | (
+        {"arrival_delay": delay} if delay not in ("", "0") else {})
+
+
 def read(data: bytes) -> dict[str, list[dict]]:
     """Return {section: rows} for a mission file's bytes.
 
-    A ship in a wing carries the wing's name and no arrival cue of its own: the engine goes by
-    the wing's (missionparse.cpp, Wings[wingnum].arrival_cue).
+    What changes when a condition counts is in the row, only where the file has it:
+    arrival_delay; `chained` on an event (it is not looked at until the event before it came true,
+    and this many seconds passed: missiongoals.cpp mission_process_event); `invalid` on a goal
+    (the engine passes it over until something in the mission makes it valid). A ship in a wing
+    carries the wing's name and no arrival of its own: the engine goes by the wing's
+    (missionparse.cpp, Wings[wingnum].arrival_cue).
     """
     try:
-        text = data.decode("utf-8-sig")
+        text = data.decode("utf-8")
     except UnicodeDecodeError:
         text = data.decode("latin-1")       # retail and older missions
-    found = _sections(strip_comments(text.replace("\r\n", "\n").replace("\r", "\n")))
+    text = strip_comments(text.replace("\r\n", "\n").replace("\r", "\n"))
+    found = _sections(_FREE.sub(r"\1", text))
     wings = [{"name": _value(e, "$Name:"), "waves": _value(e, "$Waves:"),
-              "ships": re.findall(r'"([^"]*)"', _list(e, "$Ships:")),
-              "arrival": _list(e, "$Arrival Cue:")} for e in found["wings"]]
-    wing_of = {s.lower(): w["name"] for w in wings for s in w["ships"]}
+              "ships": re.findall(r'"([^"]*)"', _list(e, "$Ships:"))} | _arrival(e)
+             for e in found["wings"]]
+    wing_of = {s: w["name"] for w in wings for s in w["ships"]}
     ships = []
     for e in found["ships"]:
         row = {"name": _value(e, "$Name:"), "class": _value(e, "$Class:"),
                "team": _value(e, "$Team:")}
-        wing = wing_of.get(row["name"].lower())
-        ships.append(row | ({"wing": wing} if wing else {"arrival": _list(e, "$Arrival Cue:")}))
-    return {"ships": ships, "wings": wings,
-            "goals": [{"name": _value(e, "+Name:"), "type": _value(e, "$Type:"),
-                       "formula": _list(e, "$Formula:")} for e in found["goals"]],
-            "events": [{"name": _value(e, "+Name:"), "formula": _list(e, "$Formula:")}
-                       for e in found["events"]]}
+        wing = wing_of.get(row["name"])
+        ships.append(row | ({"wing": wing} if wing else _arrival(e)))
+    goals = [{"name": _value(e, "+Name:"), "type": _value(e, "$Type:")}
+             | ({"invalid": True} if _INVALID.search(e) else {})
+             | {"formula": _list(e, "$Formula:")} for e in found["goals"]]
+    events = [{"name": _value(e, "+Name:"), "formula": _list(e, "$Formula:")}
+              | ({"chained": c} if (c := _value(e, "+Chained:")) else {})
+              for e in found["events"]]
+    return {"ships": ships, "wings": wings, "goals": goals, "events": events}
 
 
 def _clip(row: dict, most: int) -> dict:
@@ -110,38 +132,55 @@ def _clip(row: dict, most: int) -> dict:
             if isinstance(v, str) and len(v) > most else v for k, v in row.items()}
 
 
+def _fit(row: dict, most: int, room: int) -> tuple[dict, int]:
+    """Return the row, its texts cut to `most` characters or as much shorter as `room` asks (never
+    under _CUE_CHARS), and its size as JSON."""
+    while True:                                 # ends: `most` halves until it is _CUE_CHARS
+        cut = _clip(row, most)
+        size = len(json.dumps(cut)) + 2         # and the ", " after it
+        if size <= room or most <= _CUE_CHARS:
+            return cut, size
+        most = max(most // 2, _CUE_CHARS)
+
+
+def _named(row: dict, name: str | None) -> bool:
+    """Say whether the row's name is `name` or matches it as a glob, in any letter case."""
+    have = row["name"].lower()
+    return name is None or have == name.lower() or fnmatch.fnmatchcase(have, name.lower())
+
+
 def inspect(mission: str, mods: list[str], section: str | None = None,
             name: str | None = None) -> dict:
     """Return what the mission holds: a count for every section, then rows.
 
-    With neither `section` nor `name`: all four, goals and events by name only. `section`: that
-    one, with its conditions, long ones cut. `name` (a glob, any letter case): the entries it
-    matches, conditions in full. The rows of a reply never pass _REPLY_CHARS together; left_out
-    counts the matching rows there was no room for.
+    With neither `section` nor `name`: all four, goals and events without their conditions.
+    `section`: that one, with its conditions, long ones cut. `name` (one name or a glob, any letter
+    case): the entries it matches, conditions as long as there is room for. The rows of a reply
+    never pass _REPLY_CHARS together; left_out counts the matching rows there was no room for.
     """
-    skipped: list[dict] = []
+    mods, skipped = paths.find_mods(mods), []
     data, source = find_mission(mission, mods, paths.fs2path(), skipped)
     rows = read(data)
     out = {"mission": mission, "source": source, "counts": {s: len(rows[s]) for s in rows}}
-    wanted = [s for s in SECTIONS if section in (None, s)]
+    picked = {s: [r for r in rows[s] if _named(r, name)] for s in SECTIONS if section in (None, s)}
+    if name is not None and not any(picked.values()):
+        raise HarnessError(EXIT_NOT_FOUND, f"nothing named {name[:200]!r} in {mission}",
+                           "names are matched whole; use * for a part, e.g. 'Alpha*'")
     left, left_out = _REPLY_CHARS, {}
-    for i, s in enumerate(wanted):
-        room = left // (len(wanted) - i)            # what one section leaves goes to the next
-        picked = [r for r in rows[s]
-                  if name is None or fnmatch.fnmatchcase(r["name"].lower(), name.lower())]
+    waiting = sum(1 for found in picked.values() if found)
+    for s, found in picked.items():
         out[s] = []
-        for full in picked:
-            row = _clip({k: v for k, v in full.items() if k != "formula" or section or name},
-                        _REPLY_CHARS // 2 if name else _CUE_CHARS)
-            size = len(json.dumps(row))
+        room = left // max(waiting, 1)              # what one section leaves goes to the next
+        waiting -= bool(found)
+        for full in found:
+            row = full if section or name else {k: v for k, v in full.items()
+                                                if k not in ("formula", "chained")}
+            row, size = _fit(row, _REPLY_CHARS if name else _CUE_CHARS, room)
             if size > room:
-                left_out[s] = len(picked) - len(out[s])
+                left_out[s] = len(found) - len(out[s])
                 break
             out[s].append(row)
             room, left = room - size, left - size
-    if name is not None and not any(out[s] or s in left_out for s in wanted):
-        raise HarnessError(EXIT_NOT_FOUND, f"nothing named {name[:200]!r} in {mission}",
-                           "names are matched whole; use * for a part, e.g. 'Alpha*'")
     if left_out:
         out["left_out"] = left_out
         out["hint"] = "narrow with section, or name (a glob)"
@@ -153,7 +192,8 @@ def _cfg(p: argparse.ArgumentParser) -> None:
     p.add_argument("mission", help="name in data/missions (also found inside .vp) or a path")
     p.add_argument("--mods", default="")
     p.add_argument("--section", choices=SECTIONS, help="only this one, with its conditions")
-    p.add_argument("--name", help="only entries with this name (a glob), conditions in full")
+    p.add_argument("--name", help="only entries with this name (or a glob); conditions uncut if "
+                                  "they fit")
 
 
 @register("mission_inspect", "read a mission file's ships, wings, goals and events", _cfg)
