@@ -733,7 +733,7 @@ def test_cgroup_scope_match_is_exact(text, expected):
 
 
 
-@pytest.mark.real_scope    # signals or reads the group of its own child process (issue #87)
+@pytest.mark.real_scope    # the real ask_stop, with os.kill stubbed (issue #87)
 def test_stop_survives_a_runner_it_may_not_signal(tmp_runtime, scopes, monkeypatch):
     # QA TA-3: os.kill raising PermissionError must not keep the scope from being stopped.
     s = _mk(status="running")
@@ -788,7 +788,7 @@ def test_stop_timings_cover_the_runner_and_the_runtime_backstop():
     assert launcher.RUNTIME_BACKSTOP_SEC > 2 * runner._REAP_TIMEOUT
 
 
-@pytest.mark.real_scope    # signals or reads the group of its own child process (issue #87)
+@pytest.mark.real_scope    # the real ask_stop, with os.kill stubbed (issue #87)
 def test_stop_stops_waiting_when_the_pid_leaves_the_scope(tmp_runtime, scopes, monkeypatch):
     # QA CR-7: once the pid no longer names a process in the scope (reaped and reused), the
     # runner is gone as far as stop is concerned; waiting out the full deadline would be wrong.

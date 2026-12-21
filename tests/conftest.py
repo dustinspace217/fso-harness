@@ -6,10 +6,11 @@ real audit log.
 no_update_check (autouse): fsoctl's update check is off (the switch, inherited by child
 processes) and urlopen is replaced by a stand-in that fails the test at teardown if it is reached.
 fresh_scope_cache (autouse): launcher's per-process scope cache starts empty in every test.
-no_real_scope (autouse): the real scope, job and process-group calls (launcher.scope's start,
-run, is_active, active_units, state, stop; launcher.procs' in_group, ask_stop) fail the test if
-reached, and is_gone asks both systems' primitives (issue #87); a test of those functions
-themselves carries the mark "real_scope". Real tiers keep them.
+no_real_scope (autouse): the real scope, job and process-group calls of this system's modules
+(launcher.scope's start, run, is_active, active_units, state, stop, _kill; launcher.procs'
+in_group, ask_stop) fail the test if reached (issue #87); a test that means to call them, or
+tests a twin module's own function against fakes, carries the mark "real_scope". Real tiers
+keep them.
 no_real_runtime (autouse): the harness's own folders are under tmp_path except in the real tiers.
 no_listed_mod_folders (autouse): FSO_HARNESS_MOD_FOLDERS is unset except in the engine tier.
 no_real_pulse (autouse): sound._pactl raises PactlMissing and sound.check_device_names passes
@@ -175,8 +176,13 @@ def no_update_check(monkeypatch):
 
 
 # The scope and process-group functions that ask the OS themselves (issue #87): systemctl and
-# signals on Linux, the job-object API on Windows. Composites are built on these (Linux is_gone
-# reads state(); Windows is_gone reads is_active()); see _both_systems_is_gone.
+# signals on Linux, the job-object API on Windows. Composites built on them (is_gone) trip
+# through them. What this does NOT see (review F87-3/F87-10): a branch the product runs on one
+# system only (launcher's GROUPS_PER_LOGIN / GROUP_TIME_LIMIT paths ask is_gone on Windows
+# alone, so a test missing that stub fails only in CI's Windows job; test_win_session.py's
+# `windows` fixture is the Linux-side check for those paths), a test that swaps launcher.scope
+# or launcher.procs for another module, systemd-run started by build.py directly, calls made in
+# child processes, and the read-only pid lookups (pid_alive, pid_start, pid_ended).
 _REAL_SCOPE_CALLS = ("start", "run", "is_active", "active_units", "state", "stop", "_kill")
 _REAL_PROCS_CALLS = ("in_group", "ask_stop")
 _REAL_TIERS = ("engine", "qtfred", "vulkan", "sound", "winlive", "real_scope")
@@ -187,13 +193,11 @@ class RealScopeCall(BaseException):
     swallow it and leave the test passing on a wrong path."""
 
 
-def install_tripwires(monkeypatch, both_systems: bool) -> list[str]:
-    """Replace the real scope / process-group calls (launcher.scope, launcher.procs) with
-    tripwires that record the call and raise RealScopeCall; return the record. Each keeps the
-    original's name and signature (functools.wraps; tests/test_platform_parity.py reads them).
-    With both_systems, is_gone also asks BOTH systems' primitives before answering (the #82
-    fault: a test that stubbed only Linux's state() reached the real Windows is_active), so a
-    test with one-sided stubs fails on Linux too, not only in CI's Windows job."""
+def install_tripwires(monkeypatch) -> list[str]:
+    """Replace the real scope / process-group calls of this system's modules (launcher.scope,
+    launcher.procs) with tripwires that record the call and raise RealScopeCall; return the
+    record. Each keeps the original's name and signature (functools.wraps; the parity test
+    reads them)."""
     reached: list[str] = []
     for module, names in ((launcher.scope, _REAL_SCOPE_CALLS), (launcher.procs, _REAL_PROCS_CALLS)):
         for name in (n for n in names if hasattr(module, n)):
@@ -203,17 +207,12 @@ def install_tripwires(monkeypatch, both_systems: bool) -> list[str]:
                 raise RealScopeCall(f"a unit test reached the real {_name}: stub it, or mark "
                                     "the test real_scope")
             monkeypatch.setattr(module, name, tripwire)
-    if both_systems:
-        platform_is_gone = launcher.scope.is_gone
-
-        @functools.wraps(platform_is_gone)
-        def is_gone(unit):
-            # each system's primitive in turn, through the module so a test's stub answers
-            _ = launcher.scope.state(unit)
-            _ = launcher.scope.is_active(unit)
-            return platform_is_gone(unit)
-        monkeypatch.setattr(launcher.scope, "is_gone", is_gone)
     return reached
+
+
+def assert_not_reached(reached: list[str]) -> None:
+    """Fail the test if any tripwire fired, also where the product caught the raise."""
+    assert not reached, f"a unit test reached real scope calls: {sorted(set(reached))}"
 
 
 @pytest.fixture(autouse=True)
@@ -221,17 +220,18 @@ def no_real_scope(monkeypatch, request):
     """Keep every unit test off the real scope, job and process-group calls (issue #87; two
     Windows-only CI failures fixed in #82 came from tests that reached them). A test that needs
     an answer stubs the function (its own monkeypatch comes later and wins); the teardown fails
-    any test that reached the real thing, even where the product caught the raise. Tests that
-    mean to reach them carry the `real_scope` mark; the real tiers are left alone. Tests that
-    run on Linux only skip the both-systems is_gone (their Windows half never runs)."""
+    any test that reached the real thing. Tests that mean to reach them carry the `real_scope`
+    mark; the real tiers are left alone. WHY the test's own monkeypatch and not a private one
+    (review F87-7 weighed): one undo stack restores in the reverse order of the setattrs; with
+    two, a test stub's undo could put back the tripwire after this fixture had restored the
+    real function, and the tripwire would leak into later tests. The cost: a test that calls
+    monkeypatch.undo() mid-test also drops the tripwires for the rest of that test."""
     if any(request.node.get_closest_marker(m) for m in _REAL_TIERS):
         yield
         return
-    linux_only = (Path(str(request.node.fspath)).name in LINUX_ONLY_FILES
-                  or request.node.get_closest_marker("linux") is not None)
-    reached = install_tripwires(monkeypatch, both_systems=not linux_only)
+    reached = install_tripwires(monkeypatch)
     yield
-    assert not reached, f"a unit test reached real scope calls: {sorted(set(reached))}"
+    assert_not_reached(reached)
 
 
 @pytest.fixture(autouse=True)

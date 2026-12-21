@@ -253,7 +253,7 @@ def test_stop_waits_longer_for_the_windows_runner_than_the_runner_gives_the_engi
     assert launcher._RUNNER_EXIT_WAIT > win_runner.RUNNER_POLL_S + win_runner.ENGINE_CLOSE_WAIT_S
 
 
-@pytest.mark.real_scope    # signals or reads the group of its own child process (issue #87)
+@pytest.mark.real_scope    # tests linux_procs' own ask_stop, os.kill stubbed (issue #87)
 def test_linux_ask_stop_signals_the_runner_and_reports_a_refusal(monkeypatch, tmp_runtime):
     sess = _session()
     sess.runner_pid = 4242
