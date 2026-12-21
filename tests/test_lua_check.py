@@ -820,6 +820,14 @@ def test_a_first_level_file_past_the_cap_is_listed_when_another_loads_it(tmp_pat
     ('mn.runSEXP("( SCRIPT-EVAL !" .. x .. "! )")', True),
     # I86-6 a: a runner used as a value, then a call of the value
     ('local r = mn.runSEXP; r("( send-message !" .. x .. "! )")', True),
+    # J86-1: a name outside a slot although a literal next to it ends or starts with "!"
+    ('mn.runSEXP("( op !a!" .. x .. "!b! )")', True),
+    ('mn.runSEXP("( op !" .. a .. "!" .. b .. "! )")', True),
+    ('mn.runSEXP("( send-message !" .. x .. " )")', True),
+    ('mn.runSEXP("!" .. x .. "!")', True),                           # no operator first
+    ('mn.runSEXP("( script-ev" .. "al !" .. code .. "! )")', True),  # J86-4: split eval
+    ('mn.runSEXP("( op !" ..x.. "! )")', False),                     # J86-2: no spaces
+    ('mn.runSEXP("( send-message " .. "!x! )")', False),             # two literals
 ])
 def test_sexp_text_built_from_names_is_read_and_anything_else_listed(tmp_path, code, listed):
     found, unchecked = lua_check.check(code, _api_file(tmp_path))

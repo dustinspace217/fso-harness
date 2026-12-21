@@ -32,10 +32,12 @@ load is reported back as not checked, so a "passed" never overstates what was lo
 a file that could not be read, code from loadstring / load (text built at run time), modules
 from require, a loader used as a value (`local f = dofile`), a loader reached through _G,
 rawget, getfenv or package, sexp text given to mn.runSEXP / evaluateSEXP / evaluateNumericSEXP
-that is not a literal or holds "eval" (script-eval runs Lua), and whatever a read file loads in
-turn. FSO opens every standard Lua library (scripting/lua.cpp, luaL_openlibs), so all five
-loaders exist in the engine. A file already read at the first level is not listed again when
-another read file loads it. Still unseen: a loader reached by an alias the text does not show.
+that is not a literal or holds "eval" (script-eval runs Lua) unless it is literals with names
+only inside !...! slots, and whatever a read file loads in turn. A local that reuses a loader's
+name is listed wherever it is used. FSO opens every standard Lua library (scripting/lua.cpp,
+luaL_openlibs), so all five loaders exist in the engine. A file already read at the first level
+is not listed again when another read file loads it. Still unseen: a loader reached by an alias
+the text does not show.
 """
 import json
 import os
@@ -381,31 +383,29 @@ def _built_sexp_read(code: str, bare: str, at: int) -> bool:
 
 
 def _name_slots_only(argument: str) -> bool:
-    """True for `"lit" .. x .. "!lit" .. y .. "!lit"`: quoted literals (no escapes) joined by
-    "..", each run-time piece between a literal ending in "!" and one starting with "!", the
-    first literal naming an operator, and a literal last. Bounded by the argument's length."""
-    pos, literals, slot_open = 0, [], False
+    """True for quoted literals (no escapes) joined by ".." with each run-time piece (a dotted
+    name) inside a !...! slot: the number of "!" in the literal text before the piece is odd, so
+    it proves the piece is quoted at run time (FSO reads "!" as '"'; J86-1), and even at the end.
+    Adjacent literals are joined, so "eval" split across them is still seen (J86-4). The first
+    literal must name an operator. Bounded: every step consumes at least two characters."""
+    pos, text, pieces = 0, "", 0
     while pos < len(argument):
         piece = _SEXP_PIECE.match(argument, pos)
         if piece:
-            text = piece.group(2)
-            if literals and not (literals[-1].endswith("!") and text.startswith("!")) \
-                    and slot_open:
+            text += piece.group(2)
+            pos = piece.end()
+        else:
+            # a dotted name: segments joined by single dots, so ".." is never eaten
+            name = re.match(r"\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*", argument[pos:])
+            if not name or text.count("!") % 2 == 0:
+                return False                   # not a name, or a name outside any slot
+            pos, pieces = pos + name.end(), pieces + 1
+        if pos < len(argument):
+            if not argument.startswith("..", pos):
                 return False
-            literals.append(text)
-            pos, slot_open = piece.end(), False
-            if pos < len(argument) and not argument.startswith("..", pos):
-                return False
-            pos += 2 if pos < len(argument) else 0
-            continue
-        if not literals or slot_open or not literals[-1].endswith("!"):
-            return False
-        # a run-time piece: a dotted name (me.Name, ship.Target.Name) up to the next ".."
-        name = re.match(r"\s*[A-Za-z_][\w.]*\s*\.\.", argument[pos:])
-        if not name:
-            return False
-        pos, slot_open = pos + name.end(), True
-    return bool(literals) and not slot_open and bool(_SEXP_OP.match(literals[0]))
+            pos += 2
+    return (bool(text) and text.count("!") % 2 == 0 and "eval" not in text.lower()
+            and bool(_SEXP_OP.match(text)) and not argument.rstrip().endswith(".."))
 
 
 def _declares(bare: str, m: re.Match) -> bool:
