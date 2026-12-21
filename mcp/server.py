@@ -450,10 +450,11 @@ def sexp(id: str, expr: str, mode: str = "eval") -> str:
 
 
 @mcp.tool()
-def lua(id: str, code: str) -> str:
+def lua(id: str, code: str, require_checked: bool = False) -> str:
     """Run free-form Lua in the engine (session launched with allow_eval; audited). Flying the
-    player from Lua: read guide("fly") first; a tested pilot is in examples/pilot/."""
-    return _ctl("lua", *_pos(id, code))
+    player from Lua: read guide("fly") first; a tested pilot is in examples/pilot/.
+    require_checked: refuse code the pre-check could not fully read (see reply lua_check)."""
+    return _ctl("lua", *_opt("require-checked", require_checked), *_pos(id, code))
 
 
 @mcp.tool()

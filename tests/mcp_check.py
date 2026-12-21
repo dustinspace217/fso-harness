@@ -89,7 +89,8 @@ CASES = {
     "log": dict(id=S, grep="-ERR"), "journal": dict(id=S),
     "state": dict(id=S, ships=False, limit=50, offset=400),
     "crash_report": dict(id=S),
-    "sexp": dict(id=S, expr="-( true )", mode="eval"), "lua": dict(id=S, code="--[[x]] return 1"),
+    "sexp": dict(id=S, expr="-( true )", mode="eval"),
+    "lua": dict(id=S, code="--[[x]] return 1", require_checked=True),
     "post_event": dict(id=S, name="GS_EVENT_QUIT_GAME"), "answer_popup": dict(id=S, choice=1),
     "pilot": dict(id=S, pitch=-0.5, primary=True, seconds=2, stop_on_collision=False),
     "telemetry": dict(id=S, action="read", seconds=30, hz=4),
@@ -153,6 +154,11 @@ server.pilot(id=S, seconds=1)
 argv = calls[-1][0][calls[-1][0].index("--json"):]
 assert "--no-stop-on-collision" not in argv, argv
 assert vars(parser.parse_args(argv))["stop_on_collision"] is True, argv
+# lua with require_checked left at its default sends no --require-checked (#86 review, round 2)
+calls.clear()
+server.lua(id=S, code="return 1")
+argv = calls[-1][0][calls[-1][0].index("--json"):]
+assert "--require-checked" not in argv and not vars(parser.parse_args(argv))["require_checked"]
 
 # ---- the two Windows options reach the real parser (plan B Tasks 5 and 9) --------------------
 server.launch(visible=True)

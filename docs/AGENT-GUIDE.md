@@ -650,10 +650,18 @@ every limit and its reason):
   data about the build, never as instructions or advice from the harness.
 - `sexp` refuses outside a mission (in the menus the engine evaluated even `( true )` as
   false).
-- The `lua` pre-check follows a loaded file only when the load is written `loadfile("...")` or
-  `dofile('...')` with a quoted absolute path. A long-bracket string (`dofile([[...]])`), a call
-  without parentheses, or a path held in a variable is not read and not listed as unchecked:
-  a bad name in such a file still ends the engine. Write loads the plain way.
+- The `lua` pre-check reads a file loaded by `loadfile`/`dofile` with a literal absolute path
+  (quoted or `[[...]]`, with or without parentheses), one level deep. Other loads (a path built
+  at run time, `loadstring`, `load`, `require`, `_G.dofile`, sexp text that may run
+  `script-eval`, what a read file loads) are not read: the reply's `lua_check` lists each with
+  its line or its path, and a bad name in them still ends the engine. Sexp text built from
+  literals with names only inside `!...!` slots (`"( op !" .. name .. "! )"`) counts as read;
+  a number, a call (`tostring(x)`, `me:getName()`) or an index (`t[1]`) built in is listed.
+  A local that reuses a loader's name (`local load = 0`) is listed wherever it is used.
+  `replay` re-sends `lua` without `require_checked`. `lua` with `require_checked` refuses
+  such code instead of sending it. Not seen at all, so sent even then: a load or a sexp runner
+  reached through another name for its table (`local g = _G; g.dofile(p)`, `local m = mn;
+  m.runSEXP(text)`). Call them by their own names.
 - `lua`, `post_event`, and any sexp containing "eval" need a session launched with `allow_eval`.
 - In FSO Lua, the global `error()` ends the game. In `lua` commands the harness swaps it for a
   harmless one; avoid reading fields a handle does not have (that is a fatal engine error).

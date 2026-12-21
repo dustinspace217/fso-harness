@@ -126,12 +126,13 @@ def _gate(sid: str, kind: str, text: str) -> None:
     session.audit(sess, kind, text)
 
 
-def lua(sid: str, code: str) -> dict:
+def lua(sid: str, code: str, require_checked: bool = False) -> dict:
     """Run free-form Lua in the engine (opt-in, audited); returns {"value": tostring(result)}.
 
     Before sending, the code (and files it loadfile()s) is checked against this build's cached
     API reference for the mistakes that abort the engine past pcall (fsoctl/lua_check.py); the
-    reply's "lua_check" says whether the check ran.
+    reply's "lua_check" says whether the check ran. With require_checked, code the check did not
+    fully read (no reference, a load it could not follow) is refused, not sent (issue #86).
     """
     _gate(sid, "lua", code)
     sess = _require_game(sid)
@@ -176,6 +177,19 @@ def lua(sid: str, code: str) -> dict:
         raise HarnessError(EXIT_REFUSED, "Lua refused before sending (it would abort the engine): "
                            + "; ".join(found), f"names checked against {ref}/scripting.json "
                            "(readable form: scripting.lua next to it)")
+    if require_checked and (unchecked or not status.startswith("passed")):
+        # the hint names no tool when the check did not run: status already says why, and for
+        # a sandbox session api_docs would run the build outside the sandbox (C86-4)
+        if unchecked:
+            what = f"not read: {', '.join(unchecked)}"
+            hint = "send only code the check can read (see the list), or drop --require-checked"
+        elif status.startswith("skipped: no api_docs cache"):
+            # not a sandbox session (that status names the sandbox), so api_docs is safe here
+            what, hint = status, "run api_docs for this build first, or drop --require-checked"
+        else:
+            what, hint = status, "the reason is in the message; or drop --require-checked"
+        raise HarnessError(EXIT_REFUSED, f"Lua refused before sending: --require-checked, and "
+                           f"the check could not read all of it ({what})", hint)
     reply = call(sid, "lua", {"code": code})
     reply["lua_check"] = status + (f" (not checked: {', '.join(unchecked)})" if unchecked else "")
     return reply
@@ -701,12 +715,15 @@ def _cfg_lua(p: argparse.ArgumentParser) -> None:
     """Add the `lua` verb's arguments."""
     p.add_argument("id")
     p.add_argument("code", help="Lua 5.1 chunk; its return value is stringified")
+    p.add_argument("--require-checked", action="store_true",
+                   help="refuse code the pre-check could not fully read (no API reference, "
+                   "a load it cannot follow)")
 
 
 @register("lua", "run free-form Lua (session must allow eval)", _cfg_lua)
 def _cli_lua(args: argparse.Namespace) -> dict:
     """CLI wrapper for lua()."""
-    return lua(args.id, args.code)
+    return lua(args.id, args.code, args.require_checked)
 
 
 def _cfg_event(p: argparse.ArgumentParser) -> None:

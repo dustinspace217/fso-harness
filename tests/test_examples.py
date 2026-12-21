@@ -48,8 +48,10 @@ def _cached_api() -> Path | None:
 @pytest.mark.skipif(_cached_api() is None, reason="no api_docs cache on this machine")
 @pytest.mark.parametrize("path", LUA_FILES, ids=lambda p: p.name)
 def test_example_lua_uses_known_library_functions(path):
-    problems, _ = lua_check.check(path.read_text(), _cached_api())
-    assert problems == []
+    problems, unchecked = lua_check.check(path.read_text(), _cached_api())
+    # the repo's own examples are fully readable, so `lua --require-checked` sends them (#86
+    # W86-1: built sexp text in drill.lua and pilot.lua was listed)
+    assert problems == [] and unchecked == [], unchecked
 
 
 # Globals the examples may touch: the engine's libraries and enums, Lua's standard library, and
