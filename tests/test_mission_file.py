@@ -139,6 +139,8 @@ def test_a_chained_event_names_the_one_before_it_and_the_engines_unit(tmp_path):
                            '+Chained: 1800\n+Event Flags: ( "interval & delay use msecs" )\n')
     (row,) = mission_file.inspect(_file(tmp_path, text), [], name="Second")["events"]
     assert row["chained"] == "1800 ms after 'First'"
+    at_once = mission_file.read(MISSION.replace("+Chained: 8", "+Chained: 0").encode())["events"]
+    assert at_once[1]["chained"] == "0 s after 'First'"
     first = MISSION.replace("+Name: First\n", "+Name: First\n+Chained: 3\n")
     assert "chained" not in mission_file.read(first.encode())["events"][0]
 
@@ -146,6 +148,8 @@ def test_a_chained_event_names_the_one_before_it_and_the_engines_unit(tmp_path):
 @pytest.mark.parametrize("more, shown", [
     ('+Flags: ( "cargo-known" "reinforcement" )\n', {"reinforcement": True}),
     ('+Flags: ( "cargo-known" )\n', {}),
+    # called, a reinforcement comes by another delay (hudsquadmsg.cpp), so its own says nothing
+    ('+Arrival Delay: 35\n+Flags: ( "reinforcement" )\n', {"reinforcement": True}),
     ("$Arrival Location: Docking Bay\n$Arrival Anchor: Amaterasu\n",
      {"arrival_from": "Amaterasu"}),
     ("$Arrival Location: Near Ship\n$Arrival Anchor: Amaterasu\n", {}),
@@ -162,9 +166,28 @@ def test_what_changes_when_a_cue_counts_is_in_the_row(more, shown):
                                     "arrival": "(true)"} | shown
 
 
-def test_a_ship_in_a_wing_still_says_what_it_is_docked_with():
-    text = MISSION.replace("+Arrival Delay: 9\n", "+Docked With: Orion\n")
-    assert mission_file.read(text.encode())["ships"][0]["docked_with"] == ["Orion"]
+@pytest.mark.parametrize("old, new", [
+    ("+Arrival Delay: 9\n", "+Docked With: orion\n"),           # either ship's line docks both,
+    ("+Arrival Delay: 753\n", "+Docked With: Alpha 1\n")])      # and any letter case will do
+def test_both_ships_of_a_docked_pair_say_so_and_so_does_a_wing(old, new):
+    rows = mission_file.read(MISSION.replace(old, new).encode())
+    assert [r["docked_with"] for r in rows["ships"]] == [["Orion"], ["Alpha 1"]]
+    assert rows["wings"][0]["docked_with"] == ["Orion"]
+    assert "docked_with" not in mission_file.read(MISSION.encode())["wings"][0]
+
+
+def test_a_wing_does_not_name_its_own_ships_as_what_it_is_docked_with():
+    text = MISSION.replace('\t"Alpha 1"', '\t"Alpha 1" "Orion"').replace(
+        "+Arrival Delay: 9\n", "+Docked With: Orion\n")
+    rows = mission_file.read(text.encode())
+    assert "docked_with" not in rows["wings"][0]
+    assert rows["ships"][0]["docked_with"] == ["Orion"]
+
+
+def test_a_ship_wrecked_before_the_start_shows_no_cue():
+    text = MISSION.replace("+Arrival Delay: 753\n", "+Destroy At: 1\n+Arrival Delay: 1\n")
+    assert mission_file.read(text.encode())["ships"][1] == {
+        "name": "Orion", "class": "GTD Orion", "team": "Hostile", "destroyed_before_start": True}
 
 
 def test_a_file_far_larger_than_a_mission_is_refused(tmp_path):

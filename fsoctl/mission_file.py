@@ -88,12 +88,31 @@ def _list(entry: str, key: str) -> str:
 
 def _arrival(entry: str) -> dict:
     """Return a ship's or wing's arrival cue with what changes when it counts (see read)."""
-    delay = _value(entry, "+Arrival Delay:")
-    more = {"arrival_delay": f"{delay} s" if delay not in ("", "0") else "",
-            "arrival_from": _value(entry, "$Arrival Anchor:")
-            if _value(entry, "$Arrival Location:").lower() == "docking bay" else "",
-            "reinforcement": '"reinforcement"' in _list(entry, "+Flags:").lower()}
-    return {"arrival": _list(entry, "$Arrival Cue:")} | {k: v for k, v in more.items() if v}
+    if _value(entry, "+Destroy At:"):
+        return {"destroyed_before_start": True}
+    out = {"arrival": _list(entry, "$Arrival Cue:")}
+    if '"reinforcement"' in _list(entry, "+Flags:").lower():
+        out["reinforcement"] = True             # called, it comes by the delay in #Reinforcements
+    elif (delay := _value(entry, "+Arrival Delay:")) not in ("", "0"):
+        out["arrival_delay"] = f"{delay} s"
+    if _value(entry, "$Arrival Location:").lower() == "docking bay":
+        out["arrival_from"] = _value(entry, "$Arrival Anchor:")
+    return out
+
+
+def _docked(entries: list[str]) -> dict[str, list[str]]:
+    """Return {ship: the ships it starts docked with}, for both ships of each pair: the engine
+    docks them from either one's line (missionparse.cpp mission_parse_set_up_initial_docks)."""
+    names = {n.lower(): n for n in (_value(e, "$Name:") for e in entries)}
+    out: dict[str, list[str]] = {}
+    for e in entries:
+        for other in _DOCKED.findall(e):
+            a = _value(e, "$Name:")
+            b = names.get(other.strip().lower(), other.strip())
+            for one, two in ((a, b), (b, a)):
+                if two not in out.setdefault(one, []):
+                    out[one].append(two)
+    return out
 
 
 def _event(entry: str, before: str | None) -> dict:
@@ -109,13 +128,18 @@ def _event(entry: str, before: str | None) -> dict:
 def read(data: bytes) -> dict[str, list[dict]]:
     """Return {section: rows} for a mission file's bytes.
 
-    What changes when a condition counts is in the row, only where the file has it:
-    - arrival_delay, from when the cue came true; arrival_from, the ship whose bay it leaves (gone,
-      nothing arrives); reinforcement: the cue makes it ready to be called, no more.
+    A cue or formula is the file's, as written. These keys, there only where the file has them,
+    change when it counts:
+    - arrival_delay, from when the cue came true.
+    - arrival_from: the ship whose bay it leaves; nothing arrives unless that ship is there.
+    - reinforcement: the cue only makes it ready to be called.
     - docked_with: ships that start docked arrive together, on the cue of the one that leads them;
-      FRED gives the others the cue (false) (missionparse.cpp, "dock leader").
+      FRED gives the others the cue (false) (missionparse.cpp, "dock leader"). On a wing: ships of
+      other wings, or of none, that its ships are docked with.
+    - destroyed_before_start, in place of a cue: a wreck from the start, whatever the file's cue.
     - chained: the event is not looked at until the one before it in the file is true and has been
-      for that long (missiongoals.cpp mission_process_event).
+      for that long (after one that still repeats, usually at once; missiongoals.cpp
+      mission_process_event).
     - starts_invalid: a goal the engine passes over until the mission validates it.
     A ship in a wing carries the wing's name and no arrival of its own: the engine goes by the
     wing's (missionparse.cpp, Wings[wingnum].arrival_cue).
@@ -126,17 +150,21 @@ def read(data: bytes) -> dict[str, list[dict]]:
         text = data.decode("latin-1")       # retail and older missions
     text = strip_comments(text.replace("\r\n", "\n").replace("\r", "\n"))
     found = _sections(_FREE.sub(r"\1", text))
-    wings = [{"name": _value(e, "$Name:"), "waves": _value(e, "$Waves:"),
-              "ships": re.findall(r'"([^"]*)"', _list(e, "$Ships:"))} | _arrival(e)
-             for e in found["wings"]]
+    docked = _docked(found["ships"])
+    wings = []
+    for e in found["wings"]:
+        members = re.findall(r'"([^"]*)"', _list(e, "$Ships:"))
+        others = [o for m in members for o in docked.get(m, ()) if o not in members]
+        wings.append({"name": _value(e, "$Name:"), "waves": _value(e, "$Waves:"), "ships": members}
+                     | _arrival(e) | ({"docked_with": others} if others else {}))
     wing_of = {s: w["name"] for w in wings for s in w["ships"]}
     ships = []
     for e in found["ships"]:
         row = {"name": _value(e, "$Name:"), "class": _value(e, "$Class:"),
                "team": _value(e, "$Team:")}
-        wing, docked = wing_of.get(row["name"]), _DOCKED.findall(e)
+        wing = wing_of.get(row["name"])
         ships.append(row | ({"wing": wing} if wing else _arrival(e))
-                     | ({"docked_with": [d.strip() for d in docked]} if docked else {}))
+                     | ({"docked_with": docked[row["name"]]} if row["name"] in docked else {}))
     goals = [{"name": _value(e, "+Name:"), "type": _value(e, "$Type:")}
              | ({"starts_invalid": True} if _INVALID.search(e) else {})
              | {"formula": _list(e, "$Formula:")} for e in found["goals"]]
