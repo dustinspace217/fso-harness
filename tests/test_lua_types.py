@@ -201,7 +201,7 @@ def test_a_value_that_is_more_than_a_chain_is_not_followed(value):
 def test_a_library_another_text_of_the_call_rebinds_is_not_followed(tmp_path):
     api = tmp_path / "scripting.json"
     api.write_text(json.dumps(API), encoding="utf-8")
-    lib = tmp_path / "lib.lua"                   # named with "/": a backslash starts an escape in Lua
+    lib = tmp_path / "lib.lua"           # named with "/": a backslash starts an escape in Lua
     code = f'dofile("{lib.as_posix()}"); x = mn.Weapons[1].Name'
     lib.write_text("mn = {}", encoding="utf-8")
     assert lua_check.check(code, api) == ([], [])
@@ -250,7 +250,7 @@ def test_what_the_engine_gives_as_a_table_is_not_judged(cls, member):
 def test_check_reports_each_member_once_and_reads_loaded_files(tmp_path):
     api = tmp_path / "scripting.json"
     api.write_text(json.dumps(API), encoding="utf-8")
-    lib = tmp_path / "lib.lua"                   # named with "/": a backslash starts an escape in Lua
+    lib = tmp_path / "lib.lua"           # named with "/": a backslash starts an escape in Lua
     lib.write_text("local w = mn.Weapons[2]\nreturn w.Name", encoding="utf-8")
     found, _ = lua_check.check(f'dofile("{lib.as_posix()}"); x = mn.Weapons[1].Bogus; '
                                "y = mn.Weapons[1].Name", api)
