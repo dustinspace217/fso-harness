@@ -716,6 +716,17 @@ def vp(action: str, archive: str, pattern: str = "*", dest: str | None = None,
                 *_pos(action, archive, pattern, *([dest] if dest else [])), timeout=600)
 
 
+@mcp.tool()
+def mission_inspect(mission: str, mods: str = "", section: str | None = None,
+                    name: str | None = None) -> str:
+    """Read a mission file without launching: counts, then wings, goals, events and ships (class,
+    team, wing or arrival cue). Goals and events are names only, unless you give section
+    (ships|wings|goals|events) or name (a glob like "Alpha*", conditions in full). left_out counts
+    rows there was no room for. Reads the text only: `validate` checks it."""
+    return _ctl("mission_inspect", *_opt("mods", mods or None), *_opt("section", section),
+                *_opt("name", name), *_pos(mission))
+
+
 # ---- qtFRED ----------------------------------------------------------------------------------
 
 @mcp.tool()

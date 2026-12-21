@@ -48,6 +48,8 @@ Always `stop` sessions you started.
    have one, and `mission` to also load it into gameplay. Read `warnings`, `problems`, `popups`;
    `aborted: true` means validation stopped early: `abort_reason.kind` says whether the engine
    died (`engine_died`) or did not get there in time (`timeout`); read `problems` either way.
+   To see what a mission holds, `mission_inspect` reads its ships, wings, goals and events from the
+   file, no launch needed (`section` or `name` for the conditions). It evaluates and checks nothing.
 3. `fred_open` the mission (absolute path is fine), then `fred_check` for the editor's own error
    check. Fix, repeat. `scratch_mod remove` when done.
 

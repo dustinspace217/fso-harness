@@ -468,7 +468,7 @@ reports them.
 | **Make** | `build` (cmake --build in a scope, parsed compiler errors), `scratch_mod create\|list\|remove`, `vp list\|extract` |
 | **qtFRED** | `fred_open` (opens a copy of the mission), `fred_save`, `fred_camera`, `fred_select`, `fred_selection`, `fred_check` (pre-save error check, read by OCR) |
 | **Analyse** | `validate`, `crash_report`, `api_docs` (this build's sexp + Lua reference), `model_info` (-pofspew), `frame_stats` (engine profiler), `compare` (two builds), `renderer_compare` (OpenGL vs Vulkan) |
-| **Read** | `guide` (a section of docs/AGENT-GUIDE.md, or the list of sections) |
+| **Read** | `mission_inspect` (a mission file's ships, wings, goals and events, without a launch), `guide` (a section of docs/AGENT-GUIDE.md, or the list of sections) |
 
 Every `launch` first runs `cleanup` on its own: run folders of sessions that ended cleanly over a
 day ago go, crashed ones (signal, non-zero exit, a runtime/memory/disk limit) after a week, so
