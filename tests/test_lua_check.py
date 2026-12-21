@@ -63,7 +63,12 @@ def test_library_members_tolerates_missing_keys():
     ("ba['nope'] = 1", "ba['nope']"), ('ba [ "nope" ] = 1', 'ba [ "nope" ]'),
     ("x = ba['my key']", "ba['my key']"), ("x = ba[1]", "ba[1]"), ("x = ba['']", "ba['']"),
     ("x = 'a'..ba['nope']", "ba['nope']"), ("ba.nope = {}; x = ba.nope", "ba.nope"),
-    ("x = Base.nope", "Base.nope"), ("y, ba.nope = 1, 2", "ba.nope")])
+    ("x = Base.nope", "Base.nope"), ("y, ba.nope = 1, 2", "ba.nope"),
+    ("Base.GameEvents = 1; x = Base.nope", "Base.nope"),        # a member it has says nothing
+    ("x = Base['GameEvents'] == 1; y = Base.nope", "Base.nope"),
+    # read in a list, not set by one
+    ("local b1, m1 = ba, mn\ny = 1\nba.nope()", "ba.nope"),
+    ("f(ba, x) y = 1 ba.nope()", "ba.nope")])
 def test_a_name_a_library_lacks_is_refused_in_every_form(code, said):
     # each kind ends the engine (probe-results section 19); until 2026-12-21 the check passed
     # all of these but the plain reads, and its message advised one
@@ -72,10 +77,12 @@ def test_a_name_a_library_lacks_is_refused_in_every_form(code, said):
     bare = lua_check.strip_comments_and_strings(code)
     found = lua_check.problems_in(code, bare, lua_check.library_members(api))
     assert [p.split(": this build")[0] for p in found] == [said]
+    assert "None" not in found[0]
 
 
 @pytest.mark.parametrize("sets", [
-    "ba = { nope = 1 }", "ba, n = {}, 0", "n, ba = 0, {}", "_G.ba = {}", "function ba() end"])
+    "ba = { nope = 1 }", "ba, n = {}, 0", "n, ba = 0, {}", "_G.ba = {}", "function ba() end",
+    "local a, b\nba, n = {}, 0"])
 def test_a_library_another_text_of_the_call_replaces_is_not_checked(tmp_path, sets):
     lib = _write(tmp_path / "lib.lua", sets)
     assert lua_check.check(f'dofile("{lib}"); x = ba.nope', _api_file(tmp_path))[0] == []
@@ -93,11 +100,18 @@ def test_a_name_another_file_keeps_to_itself_does_not_switch_the_check_off(tmp_p
     assert [f.split(":")[0] for f in found] == ["ba.nope"]
 
 
+def test_a_full_name_one_text_makes_a_table_is_one_for_the_others(tmp_path):
+    lib = _write(tmp_path / "lib.lua", "Mission.phase = 2")
+    assert lua_check.check(f'dofile("{lib}"); return Mission.phase', _api_file(tmp_path))[0] == []
+    _write(tmp_path / "lib.lua", "x = Mission.phase")
+    assert len(lua_check.check(f'dofile("{lib}")', _api_file(tmp_path))[0]) == 1
+
+
 def test_known_limits_of_the_library_check():
     # a short name an earlier call replaced works in the engine and is refused; an alias and a
     # key from a variable are fatal and pass
     assert len(_p("ba.x = 1")) == 1
-    assert _p("local b = ba; b.nope = 1; x = ba[k]") == []
+    assert _p("local b = ba; b.nope = 1; x = ba[k]; y = ba[ [[nope]] ]; _G.ba.nope = 1") == []
 
 
 # ---- refusals ---------------------------------------------------------------------------------
@@ -173,6 +187,11 @@ def test_same_mistake_twice_is_reported_once():
     "ba, n = {}, 0; ba.anything = 1", "_G.ba = {}; ba.anything = 1", "ba:print()",
     # a full name may be a table an earlier call made
     "Mission.phase = 2; if Mission.phase == 2 then end", "function Mission.go() end Mission.go()",
+    "Mission['phase'] = 2; x = Mission['phase']", "Mission[1] = 2; x = Mission[1]",
+    # two lists on neighbouring lines are two statements
+    "local a, b = nil, nil\nba, n = {}, 0\nba.anything = 1",
+    "local a, b\nba, n = {}, 0\nba.anything = 1",
+    "for i, s in ipairs(q) do ba, n = s, i end x = ba.anything",
     "-- ba['nope'] in a comment\nx = \"ba['nope']\"",
     "local ba = {}; ba['anything'] = 1",
     "x = f().ba.nope; y = t[1].ba.nope; z = q.ba.nope",   # TA-7: fields of other things

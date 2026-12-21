@@ -37,7 +37,11 @@ _LINK = re.compile(r"\s*(\.(?!\.)|:|\[(?![\[=]))")
 _GOES_ON = re.compile(r"\s*(?:(?:and|or)\b|[^\sA-Za-z_;])")      # more of an expression follows
 _ASSIGN = re.compile(r"(?<![\w.:])(local\s+)?([A-Za-z_]\w*)\s*=(?!=)")
 _NAMES = r"[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)"
-_TARGET = r"[A-Za-z_(](?:[\w.:\s\[\]]|\((?:[^()]|\([^()]{0,100}\)){0,100}\)){0,300}"
+# One target of a list assignment, [..] emptied: a name or (..), then members, indexes and calls.
+# Two words side by side are never one target, so a list ends where its statement does.
+_PAREN = r"\((?:[^()]|\([^()]{0,100}\)){0,100}\)"
+_TARGET = (rf"(?:[A-Za-z_]\w*|{_PAREN})"
+           rf"(?:\s*[.:]\s*[A-Za-z_]\w*|\s*\[\s*\]|\s*{_PAREN}){{0,50}}")
 _FOR = re.compile(rf"\bfor\s+({_NAMES}*)\s*(?:=|in\b)")
 _LOCALS = re.compile(rf"\blocal\s+({_NAMES}+)")
 # Where a name gets a value this module does not follow: a parameter, a loop variable, a `local`
@@ -47,7 +51,7 @@ _OTHER_BINDINGS = (
     _FOR, _LOCALS,
     re.compile(r"\blocal\s+(?!function\b)([A-Za-z_]\w*)\b(?!\s*[=,])"))
 _FUNCTION = re.compile(r"(\blocal\s+)?\bfunction\s+([A-Za-z_]\w*)\s*\(")    # not `function mn.f()`
-_LIST = re.compile(rf"((?<![\w.:])[A-Za-z_]\w*\s*(?:,\s*{_TARGET}){{1,20}})=(?!=)")
+_LIST = re.compile(rf"((?<![\w.:])[A-Za-z_]\w*\s*(?:,\s*{_TARGET}\s*){{1,20}})=(?!=)")
 _AFTER_LOCAL = re.compile(r"\blocal\s+$")
 _BY_G = re.compile(r"(?<![\w.:])_G\s*\.\s*([A-Za-z_]\w*)\s*=(?!=)")
 _BLOCK = re.compile(r"\b(?:function|then|do|repeat|else|elseif|end|until)\b")
