@@ -845,9 +845,34 @@ matches):
   GS_STATE_MULTI_MISSION_SYNC at once. There the bridge leaves Launch alone for a session with
   no mission of its own; `ui.MultiSync.startCountdown()` from `lua` started the game.
 
-Not measured: `depart` and `subsystem` records on a client (none happened in the window; the
-source runs both from the packets, `multimsgs.cpp`), and whether a client's goal and event
-records are complete.
+- **A damage wait sent before the mission, on that client** (from the host setup screen, 400 s
+  timeout): taken, and refused 72 s later, when the mission began, with the reason and exit 7;
+  the bridge's error count stayed 0. The same wait sent in the mission is refused at once. The
+  ledger said `available: false` with the reason; `checks` on damage were inconclusive live
+  and after the stop, while `forbid death` of a ship that is not there passed.
+
+From the source, not run:
+- **Messages by machine.** A builtin message is queued on a machine only when it is for everyone
+  or for that machine's player, and the master sends on only four builtin kinds
+  (`missionmessage.cpp` message_send_builtin; `multi_message_should_broadcast` in
+  `multiutil.cpp`: ARRIVE_ENEMY, HELP, BACKUP, SUPPORT_KILLED) and what is aimed at one player,
+  to that player. A message the mission sends is queued and sent to everyone. So in a
+  multiplayer game no machine's log holds every builtin message.
+- **Departures on a client.** For a warp-out the packet only starts the client's own effect
+  (`multimsgs.cpp` process_ship_depart_packet, `shipfx_warpout_start`), and On Ship Depart runs
+  when that effect ends (`ship_cleanup`); the start returns early when the client's copy of the
+  ship is dying or disabled. A bay departure and a vanish come as a packet that calls
+  `ship_actually_depart`. A destroyed subsystem comes as a packet that calls the function with
+  the hook in it.
+
+Not measured: `depart` and `subsystem` records on a client (none happened in the window), and
+whether a client's goal and event records are complete. `checks` decides on both kinds as it
+does in single player; the guide says they were not measured.
+
+**A mission that really ends** (26.1 and the 2026-12-20 build, single player, `( end-mission )`
+run as a sexp two seconds in): the log holds `mission_end` and then the bridge's `final_look`
+record, and a `forbid` on a goal that is not there is then "passed: not seen"
+(tests/test_observe_engine.py).
 
 One more thing the same runs showed: both release builds (26.1 and 26.3) report On Message
 Received as "not in this build" although the source has it. The name is not in those binaries

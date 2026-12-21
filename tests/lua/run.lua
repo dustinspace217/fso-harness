@@ -3623,24 +3623,146 @@ test("the_mission_record_says_what_this_session_could_record", function(W)
 	end
 	truthy(line, "the record waits in the disk copy's next chunk")
 	eq(json.decode(line).hooks["On Ship Damage"], "not in this build", "hooks survive the encoding")
+	eq(m.poll_events, false, "this boot asked for no event polling, and the record says so")
+	-- a copy: a later change of the bridge's table must not rewrite what a run recorded
+	H.hooks_status["On Ship Arrive"] = "changed later"
+	eq(m.hooks["On Ship Arrive"], "installed", "the record keeps what was so when the run began")
+	H.hooks_status["On Ship Arrive"] = "installed"
+end)
+
+-- The role is the run's: the ledger describes the run flown, so its answer must not change when
+-- the mission is over (a client's debriefing read "available" with an empty ledger: every seat).
+test("the_ledger_keeps_its_runs_role_after_the_mission", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mp_status = "MULTIPLAYER_CLIENT"
+	frames(H, 1)
+	eq(call(W, H, 1, "damage", {}).result.available, false, "a client, in the mission")
+	W.in_mission, W.state = false, "GS_STATE_DEBRIEF"
+	frames(H, 1)
+	local d = call(W, H, 2, "damage", {}).result
+	eq(d.available, false, "and at its debriefing"); has(d.why, "MULTIPLAYER_CLIENT", "with the run's role")
+	-- the next run, as the machine that runs the game
+	W.mp_status, W.in_mission, W.state, W.mission_time = "MULTIPLAYER_MASTER", true, "GS_STATE_GAME_PLAY", 0
+	fire(W, "On Mission About To End", {})
+	frames(H, 1)
+	d = call(W, H, 3, "damage", {}).result
+	eq(d.available, true, "a new run has its own role"); eq(d.why, nil, "no reason")
+	local recs = H.read_events(0, 100, { "mission" }).events
+	eq(recs[#recs].mp, "MULTIPLAYER_MASTER", "as its mission record says")
+end)
+
+-- A condition can become one that cannot be met while its wait runs: a damage wait taken before
+-- the mission, on a session that turns out to be a client. That is the wait's answer, a refusal
+-- with its reason (exit 7), not a fault of the bridge (it was exit 8, with the error count raised).
+test("a_wait_that_becomes_unmeetable_is_refused_not_an_error", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	W.mp_status, W.in_mission, W.state = "MULTIPLAYER_CLIENT", false, "GS_STATE_MULTI_MISSION_SYNC"
+	send(W, 1, "wait", { kind = "damage", value = { since = 0 } })
+	frames(H, 2)
+	eq(reply(W, 1), nil, "taken: the role is not judged before the mission")
+	W.in_mission, W.state = true, "GS_STATE_GAME_PLAY"
+	frames(H, 1)
+	local r = reply(W, 1)
+	truthy(r and not r.ok, "answered on the first frame of the mission")
+	eq(r.kind, "refused", "as a refusal"); has(r.error, "MULTIPLAYER_CLIENT", "with the reason")
+	truthy(r.hint ~= "see bridge_info last_error", "and its own hint")
+	eq(H.errors, 0, "the bridge has no error to count")
+	eq(next(H.waits), nil, "nothing left waiting")
+	-- a real fault in a wait's condition is still an error
+	H.handlers.check = function() stubs.real_error("boom") end
+	send(W, 2, "wait", { kind = "state", value = "GS_STATE_DEBRIEF" })
+	frames(H, 2)
+	local e = reply(W, 2)
+	truthy(e == nil or e.kind ~= "refused", "a fault is not a refusal")
+end)
+
+-- fsoctl refuses `advance` for a session with a match role; a session without one can still be
+-- driven into a multiplayer game through the menus, and the bridge is the one that knows.
+test("advance_is_refused_in_a_multiplayer_game_whatever_the_session_record_says", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	frames(H, 1)
+	for i, status in ipairs({ "MULTIPLAYER_CLIENT", "MULTIPLAYER_HOST", "MULTIPLAYER_MASTER" }) do
+		W.mp_status = status
+		local a = call(W, H, i, "advance", { seconds = 5, interrupts = { "player_hit" } })
+		truthy(not a.ok, status .. ": refused"); eq(a.kind, "refused", "as a refusal")
+		has(a.error, "multiplayer", "with the reason")
+		eq(H.advancing, nil, "nothing started")
+	end
+	W.mp_status = "SINGLEPLAYER"
+	send(W, 9, "advance", { seconds = 1, pause_after = false })
+	frames(H, 1)
+	truthy(H.advancing ~= nil, "single player still advances")
+end)
+
+-- Events that share a name (the engine's lookup ignores case and answers for the first): the
+-- later ones are never read, and the run says which names, as it does for unreadable names.
+test("events_sharing_a_name_are_noted_once_a_run", function(W)
+	local H = boot(W, { poll_events = true, hooks = ALL_HOOKS })
+	local function ev(name) return stubs.handle({ Name = name }) end
+	W.events = { ev("Wave"), ev("Other"), ev("wave"), ev("WAVE"), ev("Twin"), ev("Twin") }
+	frames(H, 1)
+	eq(H.read_events(0, 100, { "mission" }).events[1].poll_events, true, "the run says it polls events")
+	local notes = H.read_events(0, 100, { "events_unwatched" }).events
+	eq(#notes, 1, "one notice")
+	eq(notes[1].count, 3, "three events are behind an earlier one of their name")
+	eq(notes[1].name, "Wave", "the first such name, as its first event spells it")
+	eq(#notes[1].names, 2, "each shared name once"); eq(notes[1].names[2], "Twin", "in mission order")
+	has(notes[1].reason, "shares its name", "and why")
+	eq(notes[1].more, nil, "the list is whole")
+	W.mission_time = (W.mission_time or 0) + 2
+	frames(H, 2)
+	eq(#H.read_events(0, 100, { "events_unwatched" }).events, 1, "said once a run")
+	-- more shared names than the list holds: the notice says so, so a name off the list is
+	-- not taken for a name that is not shared
+	H.SHARED_NAMES_MAX = 1
+	fire(W, "On Mission About To End", {})
+	W.mission_time = 0
+	frames(H, 1)
+	local again = H.read_events(0, 100, { "events_unwatched" }).events
+	eq(#again, 2, "a new run says it again")
+	eq(#again[2].names, 1, "as many names as the list holds"); eq(again[2].more, true, "and that there are more")
+	eq(again[2].count, 3, "the count is of events, cut or not")
+end)
+
+-- The run's last look at goals and events leaves a record of its own, so a reader can tell a
+-- mission that ended without one (no On State End hook; an engine that died right after the end).
+test("the_final_look_leaves_a_record", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS, poll_events = true })
+	W.mission_time = 11; frames(H, 1)
+	fire(W, "On Mission About To End", {})
+	eq(#H.read_events(0, 100, { "final_look" }).events, 0, "not before the look")
+	W.in_mission = false
+	fire(W, "On State End", {})
+	local looks = H.read_events(0, 100, { "final_look" }).events
+	eq(#looks, 1, "one record for the look")
+	fire(W, "On State End", {})
+	eq(#H.read_events(0, 100, { "final_look" }).events, 1, "and only one a run")
+	local ends = H.read_events(0, 100, { "mission_end" }).events
+	truthy(looks[1].i > ends[1].i, "after the run's mission_end")
 end)
 
 test("damage_is_refused_where_the_engine_does_not_apply_it", function(W)
 	local H = boot(W, { hooks = ALL_HOOKS })
-	frames(H, 1)
 	local n = 0
 	local function ask(cmd, args) n = n + 1 return call(W, H, n, cmd, args) end
+	-- each part in its own run: the ledger answers for the run it describes
+	local function run_as(status)
+		if H.run_mark.mission ~= nil then fire(W, "On Mission About To End", {}) end
+		W.mp_status, W.mission_time = status, 0
+		frames(H, 1)
+	end
 	-- MULTIPLAYER_HOST alone: a player who hosts a game that a standalone server runs
 	for _, status in ipairs({ "MULTIPLAYER_CLIENT", "MULTIPLAYER_HOST" }) do
-		W.mp_status = status
+		run_as(status)
 		local c = ask("check", { kind = "damage", value = { since = 0 } })
 		truthy(not c.ok, status .. ": a damage condition is refused"); eq(c.kind, "refused", "as a refusal")
 		has(c.error, status, "naming the role")
+		has(c.hint, "MULTIPLAYER_MASTER", "and who is told of damage")
 		local d = ask("damage", {}).result
 		eq(d.available, false, status .. ": the ledger is not fed here"); has(d.why, status, "and says why")
 	end
 	for _, status in ipairs({ "SINGLEPLAYER", "MULTIPLAYER_MASTER" }) do
-		W.mp_status = status
+		run_as(status)
 		truthy(ask("check", { kind = "damage", value = { since = 0 } }).ok, status .. ": applied here")
 		local d = ask("damage", {}).result
 		eq(d.available, true, status .. ": fed"); eq(d.why, nil, "no reason to give")
@@ -3652,10 +3774,15 @@ end)
 
 test("a_missing_damage_hook_gives_its_own_reason", function(W)
 	local H = boot(W, { hooks = { "On Ship Arrive" } })
+	W.mp_status = "MULTIPLAYER_CLIENT"        -- the hook comes first: it is what a newer build fixes
 	frames(H, 1)
-	local d = call(W, H, 1, "damage", {}).result
+	local c = call(W, H, 5, "check", { kind = "damage", value = { since = 0 } })
+	truthy(not c.ok, "the condition is refused"); has(c.error, "On Ship Damage", "for the hook")
+	truthy(not string.find(c.error, "MULTIPLAYER_CLIENT", 1, true), "not for the role")
+	local d = call(W, H, 6, "damage", {}).result
 	eq(d.available, false, "no hook"); has(d.why, "On Ship Damage", "the hook is named")
 	has(d.why, "not in this build", "with its status")
+	truthy(not string.find(d.why, "MULTIPLAYER_CLIENT", 1, true), "the hook, not the role")
 end)
 
 -- H.INTERRUPT_HOOKS is the only copy of which hook feeds which interrupt. Each row is checked by

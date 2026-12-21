@@ -112,10 +112,14 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
   events. Cheaper than `state` for a fighter's-eye view.
 - **Who hurt whom:** `damage` (optionally `target`), totals for this run of the mission.
-  `available: false` means nothing feeds the ledger here, and `why` says which: the build has no
-  On Ship Damage hook (FSO before 2026-11-07), or the session is a multiplayer client (the
-  engine applies damage only in single player and on the machine that runs the game: ask the
-  host's session). A damage `wait_for` is refused on a client for the same reason.
+  `available: false` means nothing feeds the ledger for this run, and `why` says which: the
+  build has no On Ship Damage hook (FSO before 2026-11-07), or the session is a multiplayer
+  client (the engine applies damage only in single player and on the machine that runs the
+  game). In a game a player hosts, that player's session has the ledger (`mp`
+  MULTIPLAYER_MASTER in its `mission` record); in a game a standalone server runs, no session
+  does: the player the engine calls the host there is a client too, and a standalone's session
+  records nothing. A damage `wait_for` is refused on a client in a mission for the same reason;
+  one sent before the mission is refused when the mission starts.
   To wait for a hit: `wait_for` kind `damage`, value `any` or comma-separated
   `target=SHIP`, `attacker=SHIP`, `lethal=1|0` (a name containing a comma cannot be given);
   met by the first matching hit after the call,
@@ -166,9 +170,11 @@ left from the pause screen without a close, or a session ended by its time limit
 gets no look. Not logged: a status that flips back between two looks. Not watched:
 all but the first of events sharing a name (ignoring case), and an event whose name cannot go
 into a sexp (empty, 32 bytes or longer, which the engine would cut short, or holding `!`, `"`,
-`(`, `)` or a control character). For the events with such names the event log carries one
-`events_unwatched` record per run (how many, the first such name, the reason); it is logged on a
-run's first look, so read `events` from 0 or with that kind to see it. To catch one event
+`(`, `)` or a control character). For each of the two the event log carries one
+`events_unwatched` record per run: how many events, the first such name, the reason, and for
+shared names `names` (each shared name once, the first 20; `more: true` when there are more).
+It is logged on a run's first look, so read `events` from 0 or with that kind to see it. The
+run's last look leaves a `final_look` record after the changes it found. To catch one event
 exactly, `advance` with `until_kind event_true` tests it every frame. The exception is an event
 that ends the mission (an `advance ... until` on it stops as `mission_end`, and a `wait_for
 event_true` on it runs to its timeout answering "not in mission"): the engine answers "not yet"
@@ -249,16 +255,27 @@ A check file is a JSON list of checks:
   can no longer change. A failed check is a finding: the command still exits 0.
 - Nothing is decided by the absence of a record the session could not have written. A run's
   `mission` record says what the bridge had to go on: `hooks` (each optional engine hook's
-  status) and `mp` (this machine's part in the game, as the engine names it). Not seen, and
-  `inconclusive` with the reason: a kind whose hook is not installed (arrive, death, depart,
-  subsystem, message, hud, damage, mission_end); `damage` and `player_lethal_hit` anywhere but
-  single player and the machine that runs a multiplayer game (`mp` MULTIPLAYER_MASTER; a
-  client's hook is never called); an event whose name cannot go into a sexp, or, with no name
-  given, any event when the run has an `events_unwatched` record. The same holds for a check
-  whose `after` or `unless_seen` names such a kind, whatever was seen: the window's start or
-  the waiver may have happened unseen. A record that was seen still decides. A `mission`
-  record without `hooks` and `mp` (a session launched before this rule) decides nothing by the
-  absence of a hook's kind: launch a new session.
+  status), `mp` (this machine's part in the game, as the engine names it) and `poll_events`.
+  Not seen, and `inconclusive` with the reason:
+  - a kind whose hook is not installed (arrive, death, depart, subsystem, message, hud, damage,
+    player_lethal_hit, mission_end);
+  - `damage` and `player_lethal_hit` anywhere but single player and the machine that runs a
+    multiplayer game (`mp` MULTIPLAYER_MASTER; a client's hook is never called);
+  - a `message` in a multiplayer game, unless the matcher says `"builtin": false`: a machine
+    is sent only some builtin messages, while what the mission sends goes to everyone;
+  - a goal or an event after a `mission_end` with no `final_look` record: what was decided in
+    the mission's last second is logged only by that look (it needs On State End);
+  - an event whose name cannot go into a sexp or that more than one event has, or, with no
+    name given, any event when the run has an `events_unwatched` record.
+
+  The same holds for a check whose `unless_seen` names such a kind, whatever was seen (the
+  waiver may have happened unseen), and for one whose `after` does unless both an `after` and a
+  hit were seen and the window has no `within`. A record that was seen still decides. A
+  `mission` record without these fields (a session launched before this rule) decides nothing
+  by the absence of a hook's kind or of an event: launch a new session. Not covered, and still
+  decided: a status that flips and flips back between two looks (issue #32), and `depart` and
+  `subsystem` on a multiplayer client, which were not measured. A `mission` or `lua_seeded`
+  matcher is refused: neither record is ever inside the run judged.
 - Only the current run counts (records from its last `mission` record on); a log with no such
   record judges nothing. A run is over at its `mission_end` record or when the engine stops.
 
