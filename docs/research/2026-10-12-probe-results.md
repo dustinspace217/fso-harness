@@ -824,3 +824,11 @@ there is none; the bridge says "not found in this build's file" for a scanned li
 this build" for the engine's own. The bridge cannot try a name instead: `engine.addHook` with a
 name the build lacks is a LuaError (`scripting/api/libs/engine.cpp`), which ends a
 `-noninteractive` session.
+
+Run on the 2026-12-20 release build, retail SM1-01, twice in a row. With no reference cached:
+the list came from the scan, 9 hooks were handed to the bridge, it said "not found in this
+build's file" for On Message Received, and 4 s after the first frames the log held 2 `hud`
+records and no `message` record. Then `api_docs` for the build and MediaVPs 4.7.3 (53 s). The
+next launch took the list from the reference: 10 hooks, On Message Received "installed", and
+the log held the mission's first message ("Convoy Visual", from Alpha 2) beside the same 2 `hud`
+records.
