@@ -18,6 +18,7 @@ randomness from the clock, so two runs drift apart; `diverge` shows where.
 """
 import argparse
 import json
+import math
 import secrets
 import time
 from pathlib import Path
@@ -204,6 +205,9 @@ def _recorded_seed(sess: session.Session) -> int | None:
     return sess.switches.get("seed") or split_seed(list(sess.extra_args))[1]
 
 
+_REPLAY_RUNTIME_MIN = 1800      # the launch's own default deadline, seconds
+
+
 def launch_request_for(sess: session.Session, binary: str | None = None,
                        renderer: str | None = None, sound: bool | None = None):
     """Rebuild the LaunchRequest a session was started with (optionally another binary/renderer,
@@ -241,9 +245,10 @@ def launch_request_for(sess: session.Session, binary: str | None = None,
         # Sound as recorded: a --sound session replayed silent changed without saying so (#88);
         # the caller turns it off by asking (replay --no-sound), never silently (C88-1)
         sound=sess.sound if sound is None else sound,
-        # The runner's deadline and the Windows desktop choice, as recorded (C88-7): a long
-        # recording replayed under the 1800 s default was ended mid-replay
-        runtime_sec=sess.runtime_sec or 1800, visible=sess.visible)
+        # The runner's deadline, never below the 1800 s default (a long recording replayed under
+        # it was ended mid-replay, C88-7; a short one carried exactly cut a slower replay short,
+        # G88-1; replay() scales it for speed), and the Windows desktop choice, as recorded
+        runtime_sec=max(_REPLAY_RUNTIME_MIN, sess.runtime_sec or 0), visible=sess.visible)
 
 
 def _replay_cwd(sess: session.Session) -> str | None:
@@ -477,8 +482,18 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,  # no
     check_align(align)
     entries, skipped, uncertain = _runnable(load(source_sid))
     plan = offsets(entries, speed)
-    launched = launcher.launch(launch_request_for(session.load(source_sid), binary, renderer,
-                                                  sound))
+    req = launch_request_for(session.load(source_sid), binary, renderer, sound)
+    if speed < 1:
+        # a slow replay takes longer than the recording did (G88-1)
+        req.runtime_sec = math.ceil(req.runtime_sec / speed)
+    try:
+        launched = launcher.launch(req)
+    except HarnessError as e:
+        if req.sound and sound is None:
+            # the launch's sound errors say "launch without --sound", which replay has no
+            # flag for; name the one it has (G88-2)
+            e.hint = f"{e.hint}; or replay with --no-sound (no_sound=true)".lstrip("; ")
+        raise
     new = launched["id"]
     held_n = 0
     try:

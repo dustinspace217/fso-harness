@@ -275,6 +275,9 @@ def test_the_runtime_and_the_desktop_choice_are_carried(tmp_runtime):
     old = _s()
     old.runtime_sec = None                                   # an older record has none
     assert record.launch_request_for(old).runtime_sec == 1800
+    short = _s()
+    short.runtime_sec = 120                                  # G88-1: never below the default
+    assert record.launch_request_for(short).runtime_sec == 1800
 
 
 def _seeded(seed):
@@ -324,11 +327,11 @@ def test_the_seed_check_reads_the_build_scan(monkeypatch, tmp_path):
 def test_the_replay_verb_checks_the_seed_before_it_launches(tmp_runtime, monkeypatch):
     order = []
     monkeypatch.setattr(record, "require_seed", lambda sid, b: order.append(("seed", sid, b)))
-    monkeypatch.setattr(record, "replay", lambda *a, **k: order.append(("replay",)) or {})
+    monkeypatch.setattr(record, "replay", lambda *a, **k: order.append(("replay", k)) or {})
     args = type("A", (), {"source_id": "s1", "speed": 1.0, "binary": None, "renderer": None,
                           "align": "time", "require_seed": True, "no_sound": False})()
     record._cli_replay(args)
-    assert order == [("seed", "s1", None), ("replay",)]
+    assert order == [("seed", "s1", None), ("replay", {"sound": None})]    # G88-4
 
 
 def test_require_seed_names_the_real_reason(tmp_runtime, monkeypatch):
@@ -371,3 +374,24 @@ def test_the_replay_verb_skips_the_seed_check_unless_asked_and_passes_no_sound(t
                           "align": "time", "require_seed": False, "no_sound": True})()
     record._cli_replay(args)
     assert calls == [("replay", {"sound": False})]
+
+
+def test_replay_launches_with_the_sound_and_runtime_it_was_asked_for(tmp_runtime, monkeypatch):
+    # G88-5 and G88-1: what reaches the launch, and G88-2: a sound failure names --no-sound
+    s = _s()
+    s.sound, s.runtime_sec = True, 120
+    session.save(s)
+    seen = []
+
+    def launch(req):
+        seen.append(req)
+        raise HarnessError(EXIT_REFUSED, "no sink", "launch without --sound")
+    monkeypatch.setattr(launcher, "launch", launch)
+    monkeypatch.setattr(record, "load", lambda sid: [])
+    with pytest.raises(HarnessError) as e:
+        record.replay(s.id, speed=0.5)
+    assert seen[-1].sound is True and seen[-1].runtime_sec == 3600
+    assert "--no-sound" in e.value.hint and "launch without --sound" in e.value.hint
+    with pytest.raises(HarnessError) as e:
+        record.replay(s.id, sound=False)
+    assert seen[-1].sound is False and "--no-sound" not in e.value.hint
