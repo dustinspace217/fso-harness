@@ -932,7 +932,7 @@ def test_the_mission_carrier_must_be_the_first_client_and_a_host_cannot_follow_i
         launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="client",
                                          pilot_mode="create", mission="M-01.fs2"))
     assert e.value.code == EXIT_USAGE and "already has a client" in e.value.message
-    assert e.value.hint == "launch the session that carries --mission first"
+    assert e.value.hint.startswith("launch the session that carries --mission first")
 
 
 @pytest.mark.linux
@@ -945,3 +945,12 @@ def test_a_host_cannot_join_a_match_whose_client_carries_the_mission(tmp_runtime
                                          pilot_mode="create"))
     assert e.value.code == EXIT_USAGE and "client carrying a mission" in e.value.message
     launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="standalone"))
+
+
+@pytest.mark.linux
+def test_a_host_may_follow_a_client_that_carries_no_mission(tmp_runtime, monkeypatch):
+    _match_alive(monkeypatch)
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)
+    _sess(role="client", match="m0a1b2c3d", port=7809, mission=None, extra_args=[])
+    launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="host",
+                                     pilot_mode="create"))

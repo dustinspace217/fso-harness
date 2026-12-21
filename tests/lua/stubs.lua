@@ -346,6 +346,10 @@ function M.install()
 				local f = (W.net_missions or {})[i]
 				return { isValid = function() return f ~= nil end, Filename = f }
 			end }),
+			NetCampaigns = setmetatable({}, { __index = function(_, i)
+				local f = (W.net_campaigns or {})[i]
+				return { isValid = function() return f ~= nil end, Filename = f }
+			end }),
 			closeMultiHostSetup = function(commit)
 				W.close_calls = (W.close_calls or 0) + 1
 				W.host_setup_closed = commit

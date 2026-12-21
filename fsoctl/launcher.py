@@ -906,7 +906,8 @@ def _check_match_room(req: LaunchRequest) -> None:
         # client lands on client setup (QA CR-3, SL-2, XA-6, XN-3).
         raise HarnessError(EXIT_USAGE, f"match {req.match} already has a client, which becomes "
                            "the game's host and picks the mission",
-                           "launch the session that carries --mission first")
+                           "launch the session that carries --mission first (stop the other "
+                           "clients if one is left over)")
     if req.role == "host" and any(s.role == "client" and s.mission for s in live):
         # The same rule from the other side: a client of a private match may be launched before
         # its server (QA TA-7, XN-3), and a player-hosted game is the host's to pick.

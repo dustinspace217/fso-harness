@@ -604,7 +604,12 @@ master), picks the mission on host setup and launches it: its `multi_mission` sw
 `done` once the game is on the sync screen with that mission, or why not (the engine refusing
 the commit, a mission the game does not list, a server that never confirmed the pick). Launch
 the carrier as the first client: the standalone makes the first player in the host, and a
-second client given `--mission` is refused. A client cannot carry the mission into a
+second client given `--mission` is refused. Other clients must have joined before the commit:
+the bridge waits for any client still joining, but one that arrives after the commit is turned
+away by the engine (a game no longer forming takes no one), and nothing holds host setup open
+for clients not yet launched (issue #90). With a second player the briefing's commit is refused
+(COMMIT_MULTI_PLAYERS_NO_SHIPS: nothing assigns that player a ship), so an unattended
+standalone game runs with one player today. A client cannot carry the mission into a
 player-hosted match. The bridge presses Launch once every player reads "Ready To Enter
 Mission"; if one never does, a host that is not the master leaves it unpressed and says so in
 the heartbeat's errors (a press the standalone drops cannot be repeated). Host and client need

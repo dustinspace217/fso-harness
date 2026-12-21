@@ -338,10 +338,20 @@ end
 -- that raises is dropped, and its on_error (if any) runs so the command can release what it holds
 -- and answer its caller (QA findings SL-5 / CR-10: a failing pilot tick used to leave the player's
 -- controls locked and the caller waiting for a reply that never came).
+-- Not re-entered: an engine call inside a tick can open a modal popup, whose loop runs dialog
+-- frames and so this function again; a nested pass would tick the same timers inside the outer
+-- one's call and its `keep` would then be overwritten by the outer one's, losing any timer a
+-- command added meanwhile (issue #89 QA FR-4). Timers added during the pass are appended to the
+-- table being walked, so ipairs reaches and keeps them. H.in_dialog is put back after each tick
+-- for the same reason: a nested dialog frame set it.
 local function tick_timers()
+	if H.ticking then return end
+	H.ticking = true
+	local outer_dialog = H.in_dialog
 	local keep = {}
 	for _, t in ipairs(H.timers) do
 		local ok, done = pcall(t.tick)
+		H.in_dialog = outer_dialog
 		if not ok then
 			H.note_error(done)
 			if t.on_error then
@@ -353,6 +363,7 @@ local function tick_timers()
 		end
 	end
 	H.timers = keep
+	H.ticking = false
 end
 
 -- Run the current state's hooks that have not yet run cleanly, each in its own pcall so one
@@ -1357,7 +1368,7 @@ function H.track_run(on_frame)
 		-- not the master is not running the game. Said where the run is noticed, loudly.
 		local role = H.switches.multi_role
 		if (role == "client" and mp == "MULTIPLAYER_MASTER")
-			or (role == "standalone" and mp ~= "MULTIPLAYER_MASTER") then
+			or ((role == "standalone" or role == "host") and mp ~= "MULTIPLAYER_MASTER") then
 			H.note_error("this session was launched as the match's " .. role .. " but the engine "
 				.. "says it is " .. tostring(mp) .. ": it is not playing the part it was given")
 		end
@@ -1830,25 +1841,34 @@ end, "multi_join")
 --     only if the engine's checks pass; a refusal is a popup and returns nothing to Lua. Between
 --     FSO PR #6077 and #6096 (2024-04-02 to 04-17) its name comparison was inverted, so it
 --     committed a mission that was NOT the netgame's.
+--   * The commit is refused (a popup, "Please wait until all clients have finished joining")
+--     while another player is still joining (multi_create_accept_hit), and once the game has
+--     left forming no one else can join (multiutil.cpp, JOIN_DENY_JR_STATE).
 -- So: pick when the wanted mission is listed; pick again (at most once a HOST_SETUP_REPICK_SEC)
--- while the netgame names another; commit only once the netgame names ours AND the list has
--- stopped growing for HOST_SETUP_SETTLE_SEC (a late packet would re-select item 0); call it done
+-- while the netgame names another; commit only once the netgame names ours, the mission and
+-- campaign lists have stopped growing for HOST_SETUP_SETTLE_SEC (a late packet, the campaign one
+-- always last, would re-select item 0) and no listed player is joining; commit again every
+-- HOST_RECOMMIT_SEC while host setup stays up; call it done
 -- only when the game has left host setup for the sync screen with our mission still named. Never
 -- on a dialog frame: a refusal's popup runs dialog frames while the commit is on the stack, and
 -- acting there would commit again inside it. Every wait ends within HOST_SETUP_WAIT_SEC of the
--- bridge's real-time clock and fails by name. Once per session, like the join (a second visit
+-- bridge's real-time clock and fails by name, except while a popup is up (the heartbeat's
+-- `popup` says which; with dismiss_popups it is answered at once). Once per session, like the
+-- join (a second visit
 -- to host setup is a player's own doing). The library names come from FSO PR #6077 (2024-04-02)
 -- and a change of 2024-04-07 (ui.MultiGeneral), and are asked through H.lib_has first.
 H.HOST_SETUP_WAIT_SEC = 60            -- for the list, the pick and the server's confirmation
-H.HOST_SETUP_SETTLE_SEC = 0.5         -- the list's length unchanged this long: no packet pending
+H.HOST_SETUP_SETTLE_SEC = 2           -- both lists' lengths unchanged this long: none pending
 H.HOST_SETUP_REPICK_SEC = 1           -- a pick the netgame does not name is sent again this often
 H.HOST_COMMIT_WAIT_SEC = 20           -- for the commit to leave host setup
+H.HOST_RECOMMIT_SEC = 2               -- a commit that left host setup up is made again this often
 H.NET_MISSIONS_MAX = 4000             -- a bound on the mission list read (retail lists 84)
 -- Each library before the names inside it: reading a member of a missing library is itself fatal.
 local HOST_SETUP_NAMES = {
 	{ function() return ui end, "MultiHostSetup", "ui" },
 	{ function() return ui end, "MultiGeneral", "ui" },
 	{ function() return ui.MultiHostSetup end, "NetMissions", "ui.MultiHostSetup" },
+	{ function() return ui.MultiHostSetup end, "NetCampaigns", "ui.MultiHostSetup" },
 	{ function() return ui.MultiHostSetup end, "closeMultiHostSetup", "ui.MultiHostSetup" },
 	{ function() return ui.MultiGeneral end, "getNetGame", "ui.MultiGeneral" },
 }
@@ -1866,20 +1886,63 @@ local function net_mission_named(want)
 	return found, H.NET_MISSIONS_MAX, true
 end
 
+-- How many campaigns the host lists (the list the server sends last, after the missions).
+local function net_campaign_count()
+	local list = ui.MultiHostSetup.NetCampaigns
+	for i = 1, H.NET_MISSIONS_MAX do
+		if not list[i]:isValid() then return i - 1 end
+	end
+	return H.NET_MISSIONS_MAX
+end
+
+-- True when a player the game lists is still joining, in the engine's own words (its XSTR 806,
+-- as the sync screens show it). The commit is refused until none is (multi_create_accept_hit).
+local function a_player_is_joining()
+	if not H.lib_has(ui.MultiGeneral, "NetPlayers") then return false end
+	local joining = ba.XSTR("Joining", 806, false)
+	for i = 1, 32 do                  -- MAX_PLAYERS is 12 (pstypes.h); past it the handle is invalid
+		local p = ui.MultiGeneral.NetPlayers[i]
+		if p:isValid() and p.State == joining then return true end
+	end
+	return false
+end
+
+-- The popups answered since `since` (the bridge's own log of them), for a failure message.
+local function popups_since(since_frame)
+	local seen = {}
+	for _, line in ipairs(H.popups) do
+		local ok, rec = pcall(json.decode, line)
+		if ok and type(rec) == "table" and (rec.frame or 0) >= since_frame then
+			seen[#seen + 1] = tostring(rec.text)
+		end
+	end
+	return seen
+end
+
 local function host_setup_fail(why)
 	H.set_switch("multi_mission", "failed: " .. why)
 	return true
 end
 
 -- After the commit: done once the game reaches the sync screen with our mission still named.
+-- While host setup stays up (a refusal: a player still joining when the commit was made, a
+-- popup dismiss_popups answered), the commit is made again every HOST_RECOMMIT_SEC.
 local function host_setup_committed(P, now)
 	local state = H.state_name()
 	if state == "GS_STATE_MULTI_HOST_SETUP" then
-		if now - P.committed_at < H.HOST_COMMIT_WAIT_SEC then return false end
-		local popup = H.popups[#H.popups]
-		return host_setup_fail("the engine did not take the commit of " .. P.file .. ": host "
-			.. "setup is still up after " .. H.HOST_COMMIT_WAIT_SEC .. " s" .. (popup and
-			(" (last popup: " .. popup .. ")") or ""))
+		if now - P.committed_at >= H.HOST_COMMIT_WAIT_SEC then
+			local popups = popups_since(P.committed_frame)
+			return host_setup_fail("the engine did not take the commit of " .. P.file .. ": host "
+				.. "setup is still up after " .. H.HOST_COMMIT_WAIT_SEC .. " s and " .. P.commits
+				.. " commits" .. (#popups > 0 and (" (popups since: " .. table.concat(popups, "; ")
+				.. ")") or " (no popup: the engine's checks refused it silently)"))
+		end
+		if now - P.last_commit >= H.HOST_RECOMMIT_SEC and not a_player_is_joining() then
+			P.last_commit, P.commits = now, P.commits + 1
+			ui.MultiHostSetup.closeMultiHostSetup(true)
+			H.event("multi mission: committing " .. P.file .. " again (commit " .. P.commits .. ")")
+		end
+		return false
 	end
 	if state ~= "GS_STATE_MULTI_MISSION_SYNC" then
 		return host_setup_fail("after the commit of " .. P.file .. " the game went to " .. state)
@@ -1887,7 +1950,8 @@ local function host_setup_committed(P, now)
 	local named = ui.MultiGeneral.getNetGame().MissionFilename
 	if string.lower(named) ~= string.lower(P.want) then
 		return host_setup_fail("committed " .. P.file .. ", but the game is starting " .. named
-			.. " (an engine whose commit compared names the wrong way round: FSO 2024-04-02 to 04-17)")
+			.. " (a list packet that came after the commit, or an engine whose commit compared "
+			.. "names the wrong way round: FSO 2024-04-02 to 04-17)")
 	end
 	H.set_switch("multi_mission", "done")
 	H.event("multi mission: " .. P.file .. " committed and on the sync screen")
@@ -1907,7 +1971,8 @@ local function host_setup_tick(P)
 		return host_setup_fail("the mission list is longer than the " .. H.NET_MISSIONS_MAX
 			.. " entries read (NET_MISSIONS_MAX)")
 	end
-	if count ~= P.count then P.count, P.count_at = count, now end
+	local lengths = count .. "/" .. net_campaign_count()
+	if lengths ~= P.lengths then P.lengths, P.count_at = lengths, now end
 	local named = string.lower(ui.MultiGeneral.getNetGame().MissionFilename)
 	local late = now - P.start >= H.HOST_SETUP_WAIT_SEC
 	if not nm then
@@ -1932,7 +1997,9 @@ local function host_setup_tick(P)
 		return false
 	end
 	if now - P.count_at < H.HOST_SETUP_SETTLE_SEC then return false end   -- a packet may follow
-	P.file, P.committed_at = nm.Filename, now
+	if a_player_is_joining() then return false end                        -- it would be refused
+	P.file, P.committed_at, P.last_commit, P.commits = nm.Filename, now, now, 1
+	P.committed_frame = H.frames
 	H.switch_status.multi_mission = "committing"
 	ui.MultiHostSetup.closeMultiHostSetup(true)
 	H.event("multi mission: committing " .. P.file)
@@ -1955,7 +2022,7 @@ H.on_state("GS_STATE_MULTI_HOST_SETUP", function()
 		end
 	end
 	H.switch_status.multi_mission = "picking"       -- once: a re-entry does not start a second
-	local P = { want = want, start = H.now_real(), picks = 0, count = -1, count_at = H.now_real() }
+	local P = { want = want, start = H.now_real(), picks = 0, lengths = "", count_at = H.now_real() }
 	H.timers[#H.timers + 1] = {
 		tick = function() return host_setup_tick(P) end,
 		on_error = function(err)

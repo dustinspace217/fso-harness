@@ -1435,9 +1435,12 @@ test("the_carrier_picks_waits_for_the_server_and_commits_once_the_list_has_settl
 	eq(W.close_calls, nil, "no commit before the netgame names the pick")
 	W.net_missions[4] = "M-03.fs2"                  -- one more list packet just arrived
 	W.netgame_mission = "M-01.fs2"                  -- and the server's reply
-	frames(H, 2)
-	eq(W.close_calls, nil, "not before the list has been still for HOST_SETUP_SETTLE_SEC")
-	frames(H, 30)
+	frames(H, 50)
+	eq(W.close_calls, nil, "not before the lists have been still for HOST_SETUP_SETTLE_SEC")
+	W.net_campaigns = { "Coop-Campaign.fc2" }       -- the campaign packet, always last
+	frames(H, 90)
+	eq(W.close_calls, nil, "a campaign packet restarts the wait too (it re-selects item 0)")
+	frames(H, 20)
 	eq(W.close_calls, 1, "committed once"); eq(W.committed_mission, "M-01.fs2", "our mission")
 	eq(H.switch_status.multi_mission, "done", "done: on the sync screen with our mission named")
 	W.state = "GS_STATE_MAIN_MENU"; frames(H, 1)
@@ -1461,8 +1464,28 @@ test("a_list_that_arrives_in_pieces_is_waited_for_and_a_late_packet_is_out_waite
 	eq(W.picks, 2, "picked again while the netgame names another mission")
 	eq(W.close_calls, nil, "never committed while it named another")
 	W.netgame_mission = "M-01.fs2"
-	frames(H, 30)
+	frames(H, 110)
 	eq(W.committed_mission, "M-01.fs2", "committed ours")
+end)
+
+test("no_commit_while_a_player_is_still_joining_and_a_refused_commit_is_made_again", function(W)
+	-- the engine refuses a commit while another player is joining (multi_create_accept_hit),
+	-- and the game takes nobody once it has left forming
+	local H = hosting(W)
+	W.server_confirms = 0
+	W.net_players = { "Ready To Enter Mission", "Joining" }
+	on_host_setup(W, H, 150)
+	eq(W.close_calls, nil, "held while a player is joining")
+	eq(H.switch_status.multi_mission, "picking", "still picking")
+	W.net_players = { "Ready To Enter Mission", "Joined" }
+	W.commit_refused = true                         -- the first commit is refused all the same
+	frames(H, 1)
+	eq(W.close_calls, 1, "committed once nobody was joining")
+	frames(H, 110)
+	eq(W.close_calls, 2, "made again after HOST_RECOMMIT_SEC while host setup stays up")
+	W.commit_refused = nil
+	frames(H, 110)
+	eq(W.close_calls, 3, "and again"); eq(H.switch_status.multi_mission, "done", "then taken")
 end)
 
 test("a_mission_the_game_does_not_list_fails_by_name_after_the_wait", function(W)
@@ -1500,7 +1523,7 @@ test("a_refused_setmission_fails_at_once", function(W)
 end)
 
 test("a_commit_the_engine_refuses_is_not_done_and_is_never_repeated_inside_its_popup", function(W)
-	local H = hosting(W)
+	local H = hosting(W, { dismiss_popups = true })
 	H.HOST_COMMIT_WAIT_SEC = 0.2
 	W.server_confirms = 0
 	W.commit_refused = true
@@ -1508,13 +1531,40 @@ test("a_commit_the_engine_refuses_is_not_done_and_is_never_repeated_inside_its_p
 		W.popup_text = "Please wait until all clients have finished joining"
 		frames(H, 3, true)
 	end
-	on_host_setup(W, H, 30)
+	on_host_setup(W, H, 102)                        -- the lists settle (2 s), then the commit
 	eq(W.close_calls, 1, "the commit is not called again from the popup's frames")
 	eq(H.switch_status.multi_mission, "committing", "not done while host setup is still up")
 	frames(H, 15)
 	has(H.switch_status.multi_mission, "failed: the engine did not take the commit of M-01.fs2: host "
-		.. "setup is still up after 0.2 s", "says so")
+		.. "setup is still up after 0.2 s and 1 commits (popups since: Please wait until all clients "
+		.. "have finished joining", "says so, with the popup it answered")
 	eq(W.close_calls, 1, "and never committed twice")
+end)
+
+test("a_refusal_with_no_popup_is_said_as_such", function(W)
+	local H = hosting(W)
+	H.HOST_COMMIT_WAIT_SEC = 0.2
+	W.server_confirms = 0
+	W.commit_refused = true
+	on_host_setup(W, H, 130)
+	has(H.switch_status.multi_mission, "(no popup: the engine's checks refused it silently)", "said")
+end)
+
+test("a_timer_added_while_a_popup_runs_inside_a_tick_is_kept", function(W)
+	-- the popup's loop runs dialog frames, and so the timer pass, inside the commit (QA FR-4)
+	local H = hosting(W)
+	W.server_confirms = 0
+	W.commit_refused = true
+	W.on_close = function()
+		frames(H, 1, true)                          -- a nested pass, if one ran, replaced H.timers
+		H.timers[#H.timers + 1] = { tick = function() W.added_ticks = (W.added_ticks or 0) + 1 end }
+		frames(H, 1, true)
+	end
+	on_host_setup(W, H, 105)
+	eq(W.close_calls, 1, "one commit")
+	frames(H, 5)
+	truthy((W.added_ticks or 0) >= 5, "the timer added during the popup is still ticking")
+	eq(H.in_dialog, false, "and the frame is not left marked as a dialog frame")
 end)
 
 test("a_commit_that_starts_another_mission_fails_by_name", function(W)
@@ -1522,18 +1572,23 @@ test("a_commit_that_starts_another_mission_fails_by_name", function(W)
 	local H = hosting(W)
 	W.server_confirms = 0
 	W.commit_starts = "Coop-1.fs2"
-	on_host_setup(W, H, 40)
+	on_host_setup(W, H, 110)
 	has(H.switch_status.multi_mission, "failed: committed M-01.fs2, but the game is starting Coop-1.fs2",
 		"says which")
 end)
 
 test("no_pick_or_commit_happens_on_a_dialog_frame", function(W)
 	local H = hosting(W)
-	W.state = "GS_STATE_MULTI_HOST_SETUP"
+	W.net_missions = {}
+	on_host_setup(W, H, 1)                          -- the hook has run and its timer waits
+	W.net_missions = { "M-01.fs2" }
 	frames(H, 5, true)
 	eq(W.mission_set, nil, "nothing under a popup")
 	frames(H, 1)
 	eq(W.mission_set, "M-01.fs2", "picked on the first ordinary frame")
+	W.netgame_mission = "M-01.fs2"
+	frames(H, 150, true)
+	eq(W.close_calls, nil, "nor committed under one")
 end)
 
 test("leaving_host_setup_before_the_commit_fails_by_name_and_does_not_retry", function(W)
@@ -1608,6 +1663,13 @@ test("a_standalone_that_is_not_the_master_is_an_error_and_a_host_client_is_not",
 	W.mp_status = "MULTIPLAYER_HOST"
 	frames(H, 1)
 	has(H.last_error, "launched as the match's standalone", "standalone")
+end)
+
+test("a_host_session_that_is_not_the_master_is_an_error", function(W)
+	local H = boot(W, { multi_role = "host" })
+	W.mp_status = "MULTIPLAYER_CLIENT"
+	frames(H, 1)
+	has(H.last_error, "launched as the match's host", "host")
 end)
 
 test("a_client_that_hosts_the_standalones_game_is_not_an_error", function(W)

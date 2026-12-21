@@ -918,6 +918,15 @@ matches):
   Mission" (the real Launch button's condition); the host turns ready only on the standalone's
   player-settings packet, which the standalone sends from that screen. Three runs in three
   then reached gameplay, as did M-01 with the standalone's multi.log saying "Entering mission".
+- **Two clients (2026-12-21, the 2026-12-20 build, retail M-01).** The mission list did arrive
+  in pieces: the carrier's bridge saw 81 missions, picked, then saw 84 and picked again (a later
+  packet had re-selected item 0). A second client launched 1 s after the carrier joined before
+  the commit, and both reached the briefing, where `commitToMission` answered
+  COMMIT_MULTI_PLAYERS_NO_SHIPS on both: the second player had no ship, and nothing assigns one
+  (team select is not automated). A second client launched 4 s later arrived after the commit
+  and stayed on the join screen: a game no longer forming takes no one
+  (`multi_eval_join_request`, JOIN_DENY_JR_STATE, multiutil.cpp). So a standalone game with more than one
+  player does not reach gameplay unattended yet.
 
 From the source, not run:
 - **Messages by machine.** A builtin message is queued on a machine only when it is for everyone
