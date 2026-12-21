@@ -171,3 +171,14 @@ def test_a_launch_that_cannot_name_its_build_files_nothing(engine, monkeypatch):
     with pytest.raises(HarnessError) as e:
         docs.api_docs(engine["exe"], [])
     assert "could not hash the engine file" in e.value.message           # QA FR3-3
+
+
+def test_what_api_docs_files_is_what_the_launch_reads_hooks_from(engine):
+    # the writer and the reader joined: a reference made by api_docs (engine faked, files as
+    # the engine shapes them) answers reference_hooks under the hash of the engine file
+    doc = {"version": 2, "actions": [{"name": "On Ship Arrive"}, {"name": "On Frame"}],
+           "elements": []}
+    engine["on_launch"]["scripting.json"] = json.dumps(doc, indent=2).encode()
+    docs.api_docs(engine["exe"], [])
+    assert docs.reference_hooks(features.file_sha12(Path(engine["exe"]))) == {
+        "On Ship Arrive", "On Frame"}

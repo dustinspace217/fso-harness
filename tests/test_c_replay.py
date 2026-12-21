@@ -1,6 +1,7 @@
 """Replay skips actions that did not run and never leaks the session it launched (QA SL-11, SL-9,
 TA-8). launcher.launch / launcher.stop are stubbed: these are unit tests of replay's own logic."""
 import os
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -440,3 +441,52 @@ def test_a_silent_replay_of_a_sound_recording_says_so_and_an_empty_journal_launc
     r = record.replay(s.id, sound=False)
     assert r["sound"] is None and seen[-1].runtime_sec == 1800
     assert any("replayed silent" in w for w in r["warnings"])
+
+
+def test_replay_says_when_it_was_handed_other_hooks_than_the_recording(src):
+    # the hook list also depends on whether api_docs has made the build's reference since: a
+    # replay can then write kinds of record the recording could not (review of the hook-scan
+    # fix)
+    def hand(sess, hooks):
+        sess.switches["hooks"] = hooks
+        session.save(sess)
+    hand(src["src"], ["On Ship Arrive"])
+    hand(src["new"], ["On Ship Arrive", "On Message Received", "On State End"])
+    r = record.replay(src["src"].id, speed=1000)
+    assert r["warnings"][-1] == ("the recording and this replay were not handed the same engine "
+                                 "hooks (On Message Received, On State End in one only): their "
+                                 "event records differ in kind")
+    # a recording whose list holds something that is no name (a damaged record) is compared by
+    # its names, and the replay still returns (QA HW-8)
+    hand(src["src"], ["On Ship Arrive", ["x"], 5])
+    assert "On Message Received, On State End" in record.replay(
+        src["src"].id, speed=1000)["warnings"][-1]
+    hand(src["src"], ["On Ship Arrive"])
+    hand(src["new"], ["On Ship Arrive"])
+    assert record.replay(src["src"].id, speed=1000)["warnings"] == ["software"]
+    # a recording from before the list was kept has nothing to compare
+    hand(src["src"], None)
+    assert record.replay(src["src"].id, speed=1000)["warnings"] == ["software"]
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_replay_does_not_need_the_recording_once_it_has_launched(src, monkeypatch, silent):
+    # QA HF-1: a launch cleans up finished sessions older than a day, and the recording can be
+    # one of them. Replay read the recording's record again after the run, so a replay that had
+    # finished ended in "no session <source>" with its engine left running.
+    source, new = src["src"], src["new"]
+    source.sound = True
+    source.switches["hooks"] = ["On Ship Arrive"]
+    session.save(source)
+    new.switches["hooks"] = ["On Ship Arrive", "On State End"]
+    session.save(new)
+
+    def launch(req):
+        shutil.rmtree(session.run_dir(source))           # what the launch's own cleanup does
+        return {"id": new.id, "warnings": []}
+    monkeypatch.setattr(launcher, "launch", launch)
+    r = record.replay(source.id, speed=1000, sound=False if silent else None)
+    assert r["id"] == new.id and src["stopped"] == []
+    said = " | ".join(r["warnings"])
+    assert "On State End in one only" in said                      # still compared
+    assert ("recorded with --sound" in said) is silent

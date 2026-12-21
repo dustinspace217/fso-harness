@@ -602,8 +602,10 @@ def advance(id: str, seconds: float | None = None, until_kind: str | None = None
 
 @mcp.tool()
 def bridge_info(id: str) -> str:
-    """The loaded bridge: its version and, per engine hook, installed, "not in this build", or why
-    it failed. Read it when deaths, arrivals or damage never show up in events."""
+    """The loaded bridge: its version and, per engine hook, installed, "not in this build" (the
+    engine's own list), "not found in this build's file" (a scan, which can miss a name; the
+    launch reply says what settles it), "not listed" (a file that could not be scanned), or why
+    it failed. Read it when deaths, arrivals, messages or damage never show up in events."""
     return _ctl("bridge_info", *_pos(id), timeout=30)
 
 

@@ -811,6 +811,41 @@ a NUL-delimited string). Measured with `features._scan_file` on three builds (tw
 The packed AppImage itself is not readable (the engine sits in compressed squashfs), so a launch
 of the packed file is let through; so is a wrapper script.
 
+**A name the scan cannot find (2026-12-21).** Release builds made with GCC on Fedora 45 (26.1.0,
+and FSO master of 2026-12-20) do not hold "On Message Received" as one string: `strings` shows
+its first 16 bytes ("On Message Recei") and no more, because the optimizer builds the
+19-character name inline. A debug build of the same source has the whole NUL-delimited string.
+`features._scan_file` finds 8 and 9 of the ten hook names on the two release builds and all ten
+on the debug build, so the "8 of the hook names" above was one short, and no `message` record
+was written on those builds. The engine's own list of its hooks is in the reference `api_docs`
+writes (`scripting.json`, "actions": 94 names for the 26.1 build): the dump and `addHook` read
+one registry (`scripting.cpp`: OutputDocumentation and scripting_string_to_action both walk
+`scripting::getHooks()`). Any mod list's reference serves: every hook is a constant of the
+engine's own code that adds itself to that registry when it is constructed, before main()
+(`hook_api.cpp`, HookBase's constructor), so no table can add or remove one. (The dump itself
+is written in `script_init`, after the ship and weapon tables and before the scripting
+tables: `freespace.cpp`, `scripting.cpp`.) A launch now completes the scan's list from a cached reference of the
+build (`docs.reference_hooks`), only for a file the scan read as an engine; the bridge says
+"not found in this build's file" for a scanned list and "not in this build" for the engine's
+own. The bridge cannot try a name instead: `engine.addHook` with a name the build lacks is a
+LuaError (`scripting/api/libs/engine.cpp`), which ends a `-noninteractive` session. The same
+call refuses a deprecated hook when its deprecation is at error level, or at warning level and
+the mod targets the deprecating version or later (a warning otherwise), and the dump carries
+no deprecation data: a gap the scan shares. Two hooks are deprecated today, since 23.2, both
+at warning level for a plain `addHook` (On Splash Screen, whose override is at error level,
+and On Death; `global_hooks.cpp`); the bridge uses neither.
+Flags and Lua API names are not exposed to this: the engine keeps a pointer to each
+(`cmdline_parm`'s `const char *name`, `ade.h`), so the literal is in the file whole.
+
+Run on the 2026-12-20 release build, retail SM1-01, twice in a row (one build, Linux: two
+cells of what the change promises; a script, a packed AppImage, a debug build and Windows were
+not run). With no reference cached:
+the list came from the scan, 9 hooks were handed to the bridge, it said "not found in this
+build's file" for On Message Received, and 4 s after the first frames the log held 2 `hud`
+records and no `message` record. Then `api_docs` for the build and MediaVPs 4.7.3 (53 s). The
+next launch took the list from the reference: 10 hooks, On Message Received "installed", and
+the log held the mission's first message ("Convoy Visual", from Alpha 2) beside the same 2 `hud`
+records.
 
 ## 32. Which machine is told of ship damage in multiplayer (2026-12-21, issue #83)
 

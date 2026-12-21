@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import compare, features, launcher, record, session
+from fsoctl import compare, docs, features, launcher, record, session
 from fsoctl.errors import EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
 
@@ -147,7 +147,8 @@ def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
     # a stamp the launch really stores (QA TA-2: a pinned None let a mutant switch #51 off)
     monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
     sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
-    assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "poll_events": True,
+    assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "hooks_from": "scan",
+                  "hooks_mismatch": [], "hooks_unread": None, "poll_events": True,
                   "observe": launcher.OBSERVE_LEVEL, "engine_file": [1, 2, 3, 4],
                   "engine_hash": "abc",
                   "features": {"flags": {"-seed": True}, "hooks": ["On Ship Damage"],
@@ -164,6 +165,73 @@ def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
     assert sw["seed"] == 3 and sw["hooks"] is None
     # no seed asked for: none passed, since an unscanned engine may predate -seed (FR7-6)
     assert launcher._repeat_switches(LaunchRequest(binary="x"))["seed"] is None
+
+
+SHA = "0123456789ab"
+
+
+def _feats(hooks, **more):
+    """A scan result as features.of returns one for a file it could read as an engine."""
+    return {"flags": {"-seed": True}, "hooks": list(hooks), "scanned": True, "sha12": SHA, **more}
+
+
+def test_the_builds_own_reference_adds_the_hooks_a_scan_missed(tmp_runtime, monkeypatch):
+    # GCC release builds store "On Message Received" in pieces, so the scan misses it (26.1.0
+    # and master of 2026-12-20, probe-results section 31); the reference api_docs made for the
+    # build is the engine's own list
+    monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
+    monkeypatch.setattr(features, "of", lambda b: _feats(["On Ship Arrive", "On State End"]))
+    asked = []
+    monkeypatch.setattr(docs, "reference_for", lambda sha: (asked.append(sha), None))  # none
+    sw = launcher._repeat_switches(LaunchRequest(binary="x"))
+    assert (sw["hooks"], sw["hooks_from"], asked) == (["On Ship Arrive", "On State End"], "scan",
+                                                      [SHA])
+    monkeypatch.setattr(docs, "reference_for", lambda sha: ({
+        "On Message Received", "On Ship Arrive", "On State End", "On Frame"} if sha == SHA
+        else None, None))
+    sw = launcher._repeat_switches(LaunchRequest(binary="x"))
+    # in features.HOOKS order, only names the bridge has a function for
+    assert (sw["hooks"], sw["hooks_from"]) == (
+        ["On Ship Arrive", "On Message Received", "On State End"], "reference")
+    assert sw["hooks_mismatch"] == []
+    # the scan as recorded stays what the scan found
+    assert sw["features"]["hooks"] == ["On Ship Arrive", "On State End"]
+
+
+def test_a_reference_is_used_only_for_an_engine_the_scan_read(tmp_runtime, monkeypatch):
+    # A file the scan cannot read as an engine still has a hash: a wrapper script that picks
+    # between engines, a packed AppImage. A reference filed under a script's hash describes
+    # whichever engine the script started when api_docs ran, and a hook of another engine ends
+    # the session (QA: four seats). Such a launch gets no list, as before.
+    monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
+    monkeypatch.setattr(docs, "reference_for", lambda sha: ({"On Ship Damage"}, None))
+    monkeypatch.setattr(features, "of", lambda b: {
+        "flags": dict.fromkeys(features.FLAGS, False), "hooks": [], "scanned": False,
+        "sha12": SHA})
+    sw = launcher._repeat_switches(LaunchRequest(binary="x"))
+    assert (sw["hooks"], sw["hooks_from"]) == (None, None)
+    # a scan entry with no usable hash (a damaged cache file) asks for nothing
+    asked = []
+    monkeypatch.setattr(docs, "reference_for", lambda sha: (asked.append(sha), None))
+    for bad in (None, 42, ["x"]):
+        monkeypatch.setattr(features, "of", lambda b, bad=bad: _feats(["On Ship Arrive"],
+                                                                      sha12=bad))
+        sw = launcher._repeat_switches(LaunchRequest(binary="x"))
+        assert (sw["hooks"], sw["hooks_from"]) == (["On Ship Arrive"], "scan")
+    assert asked == []
+
+
+def test_a_reference_that_lacks_a_hook_the_scan_found_is_not_believed(tmp_runtime, monkeypatch):
+    # each of the names is in the engine only where its hook is registered, so a scan that
+    # found one a reference does not list means the reference is not this binary's (or its
+    # format changed): the scan's list stands, and the launch says so
+    monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
+    monkeypatch.setattr(features, "of", lambda b: _feats(["On Ship Arrive", "On State End"]))
+    monkeypatch.setattr(docs, "reference_for", lambda sha: ({"On Ship Arrive",
+                                                             "On Message Received"}, None))
+    sw = launcher._repeat_switches(LaunchRequest(binary="x"))
+    assert (sw["hooks"], sw["hooks_from"]) == (["On Ship Arrive", "On State End"], "scan")
+    assert sw["hooks_mismatch"] == ["On State End"]
 
 
 def test_a_build_whose_strings_are_hidden_is_reported_as_unscanned():
@@ -346,3 +414,107 @@ def test_an_in_place_rewrite_before_the_start_is_not_the_launched_file(tmp_runti
     s = _sess(tmp_runtime, binary=str(exe), switches={"engine_file": [*stamp[:3], stamp[3] + 1]})
     s.engine_pid = os.getpid()
     assert launcher.runs_launched_file(s) is False
+
+
+# ---- what a launch says about a hook list that is a scan's ---------------------------------------
+def _hooked(tmp_runtime, hooks, source, mismatch=(), **kw):
+    sw = {"seed": 99, "hooks": hooks, "hooks_from": source, "hooks_mismatch": list(mismatch),
+          "features": {"flags": dict.fromkeys(features.FLAGS, True), "hooks": hooks or [],
+                       "scanned": hooks is not None}}
+    return _sess(tmp_runtime, switches=sw, **kw)
+
+
+def test_a_launch_says_when_a_scan_found_fewer_hooks_than_the_bridge_can_use(tmp_runtime):
+    most = [h for h in features.HOOKS if h not in ("On Message Received", "On Ship Damage")]
+    note = launcher._hook_note(_hooked(tmp_runtime, most, "scan"))
+    assert note.startswith("a scan of the engine file found no On Ship Damage, On Message "
+                           "Received: the build lacks them or stores the name in pieces")
+    assert note.endswith("run `api_docs` for this build once and later launches use the "
+                         "engine's own list")
+    # a sandboxed session is never pointed at api_docs, which runs a build outside the sandbox
+    boxed = launcher._hook_note(_hooked(tmp_runtime, most, "scan", network="sandbox"))
+    assert boxed.startswith("a scan of the engine file found no On Ship Damage, On Message ")
+    assert "run `api_docs`" not in boxed and boxed.endswith(
+        "its API reference would settle it, but api_docs runs a build outside the sandbox")
+    # nothing to say: every hook found; the engine's own list; no list at all; not a game
+    assert launcher._hook_note(_hooked(tmp_runtime, list(features.HOOKS), "scan")) is None
+    assert launcher._hook_note(_hooked(tmp_runtime, most, "reference")) is None
+    assert launcher._hook_note(_hooked(tmp_runtime, None, None)) is None
+    assert launcher._hook_note(_hooked(tmp_runtime, [], "scan", kind="qtfred")) is None
+    assert launcher._hook_note(_sess(tmp_runtime)) is None           # a record from before
+
+
+def test_a_launch_says_when_a_cached_reference_was_not_believed(tmp_runtime):
+    every = list(features.HOOKS)
+    note = launcher._hook_note(_hooked(tmp_runtime, every, "scan", ["On State End"]))
+    assert note == ("the cached API reference of this build does not list On State End, which a "
+                    "scan of the engine file found, so it was not believed and the hook list is "
+                    "the scan's; `api_docs --refresh` remakes the reference")
+    boxed = launcher._hook_note(_hooked(tmp_runtime, every, "scan", ["On State End"],
+                                        network="sandbox"))
+    assert "api_docs" not in boxed and boxed.endswith("the hook list is the scan's")
+
+
+def test_the_repeatability_note_names_the_hooks_a_session_was_not_handed(tmp_runtime):
+    most = [h for h in features.HOOKS if h != "On Message Received"]
+    assert launcher._repeatability(_hooked(tmp_runtime, most, "scan"))["hooks_off"] == [
+        "On Message Received"]
+    assert launcher._repeatability(_hooked(tmp_runtime, list(features.HOOKS), "reference"))[
+        "hooks_off"] == []
+    # no list (a file the scan could not read; a record from before): nothing claimed
+    assert "hooks_off" not in launcher._repeatability(_hooked(tmp_runtime, None, None))
+    assert "hooks_off" not in launcher._repeatability(_sess(tmp_runtime))
+
+
+def test_a_launch_names_a_remedy_that_can_work(tmp_runtime):
+    # QA HF-4: a reference that is cached and unusable makes plain api_docs answer "cached"
+    most = [h for h in features.HOOKS if h != "On Message Received"]
+    head = ("a scan of the engine file found no On Message Received: the build lacks them or "
+            "stores the name in pieces, and no record that needs them is written; ")
+
+    def note(unread, **kw):
+        s = _hooked(tmp_runtime, most, "scan", **kw)
+        s.switches["hooks_unread"] = unread
+        return launcher._hook_note(s)
+    assert note(None) == head + launcher._HOOK_REMEDY[None]
+    assert note("unusable") == head + (
+        "an API reference of this build is cached but could not be used for the list (damaged, "
+        "or a format this harness does not read): `api_docs --refresh` remakes it, and if this "
+        "warning stays after that, the format is the cause")
+    # the folder named is the one a launch looks at, wherever XDG_CACHE_HOME puts it (QA HW-4)
+    assert note("cut").startswith(head + f"the API reference cache ({docs._cache_root()}) "
+                                  "holds more entries than a launch looks at")
+    # with no home folder to name, the text still says which folder is meant
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(docs, "_cache_root", no_home)
+        assert note("cut").startswith(head + "the API reference cache (fso-harness/docs in the "
+                                      "user's cache folder) holds more entries")
+    # a sandboxed session is told no tool, whatever the cache holds
+    for unread in (None, "unusable", "cut"):
+        assert note(unread, network="sandbox") == head + launcher._HOOK_REMEDY["sandbox"]
+    # a disbelieved reference AND hooks the scan missed: both are said (QA HF-13)
+    s = _hooked(tmp_runtime, most, "scan", ["On State End", "On Ship Arrive"])
+    said = launcher._hook_note(s)
+    assert said.startswith("the cached API reference of this build does not list On State End, "
+                           "On Ship Arrive, which a scan")
+    assert said.endswith("; a scan of the engine file found no On Message Received: the build "
+                         "lacks them or stores the name in pieces, and no record that needs "
+                         "them is written")
+
+
+def test_the_launch_keeps_why_a_cached_reference_gave_no_list(tmp_runtime, monkeypatch):
+    # one look at the cache answers both "which hooks" and "why none" (QA HW-4: a second
+    # listing could disagree with the first while api_docs was publishing)
+    monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
+    asked = []
+    monkeypatch.setattr(docs, "reference_for", lambda sha: (asked.append(sha), "unusable"))
+    monkeypatch.setattr(features, "of", lambda b: _feats(["On Ship Arrive"]))
+    sw = launcher._repeat_switches(LaunchRequest(binary="x"))
+    assert (sw["hooks_from"], sw["hooks_unread"], asked) == ("scan", "unusable", [SHA])
+    # a record that holds some other word (a damaged record) still gets the plain remedy
+    s = _hooked(tmp_runtime, ["On Ship Arrive"], "scan")
+    s.switches["hooks_unread"] = "something else"
+    assert launcher._hook_note(s).endswith(launcher._HOOK_REMEDY[None])

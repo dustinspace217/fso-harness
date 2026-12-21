@@ -121,8 +121,9 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   standalone runs no bridge frames, so it answers no command. Its event log does hold the
   damage (and deaths, arrivals, HUD lines and the mission's end; no goals or events):
   `events` reads it once the standalone's session has stopped. Before a session's first
-  mission the role is not known yet, and the ledger answers by the hook alone. A damage `wait_for` is refused on a client in a mission for the
-  same reason; one sent before the mission is refused when the mission starts.
+  mission the role is not known yet, and the ledger answers by the hook alone. A damage
+  `wait_for` is refused on a client in a mission for the same reason; one sent before the
+  mission is refused when the mission starts.
   To wait for a hit: `wait_for` kind `damage`, value `any` or comma-separated
   `target=SHIP`, `attacker=SHIP`, `lethal=1|0` (a name containing a comma cannot be given);
   met by the first matching hit after the call,
@@ -132,7 +133,16 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
 
 Deaths, arrivals, departures, subsystems, messages and damage come from engine hooks the build
 must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, "not in this
-build", "not listed by the harness", or why it failed. A release build is run unpacked
+build", "not found in this build's file", "not listed by the harness", or why it failed. The
+launch gets the hook list from a scan of the engine file for the names, which misses a name an
+optimized build stores in pieces (measured: On Message Received in two GCC release builds, so
+no `message` record there), and completes it from the build's own API reference once `api_docs`
+has made one. "Not found in this build's file" is the scan speaking, and the launch's
+`warnings` name the hooks it did not find: run `api_docs` for that build once (any mod list
+will do; with `--refresh` when the warning says a cached reference could not be used) and
+launch again. Only for a build you trust: `api_docs` runs it outside the sandbox, so a
+sandboxed session's warning does not say so. A packed AppImage, or a script that is not an
+`AppRun` naming one engine, gets no list either way ("not listed by the harness"). A release build is run unpacked
 (`--appimage-extract`): give its `AppRun` as the binary, and the harness starts the engine that
 script names, with the release's own libraries. A changed copy of it, or one under a path with
 `=`, `:` or `;` in it, is run as it is, and the launch's `warnings` say what that costs. Any other
@@ -263,7 +273,9 @@ A check file is a JSON list of checks:
   status), `mp` (this machine's part in the game, as the engine names it) and `poll_events`.
   Not seen, and `inconclusive` with the reason:
   - a kind whose hook is not installed (arrive, death, depart, subsystem, message, hud, damage,
-    player_lethal_hit, mission_end);
+    player_lethal_hit, mission_end). On the release builds measured, the scan of the engine
+    file does not find On Message Received, so every `message` check is inconclusive there
+    until the build has an API reference (the launch's `warnings` say so; `bridge_info`);
   - `damage` and `player_lethal_hit` anywhere but single player and the machine that runs a
     multiplayer game (`mp` MULTIPLAYER_MASTER; a client's hook is never called);
   - a `message` in a multiplayer game, unless the matcher says `"builtin": false`: a machine

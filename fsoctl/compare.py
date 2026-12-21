@@ -410,6 +410,14 @@ def _repeat_pair(a: dict, b: dict) -> dict:
     elif unscanned(ra) != unscanned(rb):
         out["repeatability_warning"] = ("one build could not be scanned, so its engine hooks were "
                                         "off: its events and Lua seeding differ from the other's")
+    elif (isinstance(ra.get("hooks_off"), list) and isinstance(rb.get("hooks_off"), list)
+          and set(ra["hooks_off"]) != set(rb["hooks_off"])):
+        only = sorted(set(ra["hooks_off"]) ^ set(rb["hooks_off"]))
+        out["repeatability_warning"] = ("the runs were not handed the same engine hooks ("
+                                        + ", ".join(only) + " in one run only), so their event "
+                                        "records differ in kind: a build that lacks the hook, "
+                                        "or only a scan that missed it in one run (each run's "
+                                        "hooks_off, and its launch warnings, say which)")
     return out
 
 

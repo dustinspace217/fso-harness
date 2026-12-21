@@ -1261,11 +1261,109 @@ def resolve_seed(req: LaunchRequest) -> int | None:
     return req.seed
 
 
+def _hooks_for(feats: dict, scanned: bool) -> tuple[list[str] | None, str | None, list[str],
+                                                   str | None]:
+    """Return (the optional hooks to hand the bridge, where the list is from, the names of a
+    disbelieved reference, why a cached reference gave no list: docs.reference_seen), for a
+    scan result `feats`.
+
+    A file the scan could not read as an engine gets no list (None, None), as before: its hooks
+    stay off. Otherwise the list is the scan's ("scan"), and, when api_docs has made a
+    reference for this build, the engine's own list of its hooks ("reference"): a scan misses a
+    name that an optimized build does not store as one string (probe-results section 31).
+
+    WHY only for a scanned file: any file has a hash, and a script's hash says nothing of the
+    engine it starts. A reference filed under a wrapper's hash describes whichever engine the
+    wrapper ran when api_docs was called, and a hook of another engine ends the session
+    (release.engine_of's QA FR-1 is the same hazard).
+    WHY a reference that lacks a name the scan found is not believed: in the engine source
+    each of these ten names is a string literal in one place, its hook's registration (read
+    2026-12-21), so the scan's find is evidence the build has the hook. A reference without it
+    is not this binary's, or its format changed: the scan's list stands and the launch says so
+    (_hook_note).
+    """
+    if not scanned:
+        return None, None, [], None
+    hooks, sha = list(feats["hooks"]), feats.get("sha12")
+    if not isinstance(sha, str):
+        return hooks, "scan", [], None
+    from . import docs  # noqa: PLC0415 - docs imports this module
+    offered, unread = docs.reference_for(sha)
+    if offered is None:
+        return hooks, "scan", [], unread
+    mismatch = [h for h in hooks if h not in offered]
+    if mismatch:
+        return hooks, "scan", mismatch, None
+    return [h for h in features.HOOKS if h in offered], "reference", [], None
+
+
+# What a launch says can settle a scan's miss, by why no reference gave the list
+# (docs.reference_seen; "sandbox" for a sandboxed session, whatever the cache holds).
+_HOOK_REMEDY = {
+    None: "run `api_docs` for this build once and later launches use the engine's own list",
+    "sandbox": "its API reference would settle it, but api_docs runs a build outside the sandbox",
+    "unusable": ("an API reference of this build is cached but could not be used for the list "
+                 "(damaged, or a format this harness does not read): `api_docs --refresh` "
+                 "remakes it, and if this warning stays after that, the format is the cause"),
+    "cut": ("the API reference cache ({root}) holds more entries than a launch looks at, so a "
+            "reference of this build may be there unread: clear old folders out of it")}
+
+
+def _hook_remedy(sess: session.Session) -> str:
+    """Return the remedy line for this session's scan miss (_HOOK_REMEDY); a word in the record
+    that is none of its keys (a damaged record) gets the plain one."""
+    key = "sandbox" if sess.network == "sandbox" else sess.switches.get("hooks_unread")
+    text = _HOOK_REMEDY.get(key if isinstance(key, str) else None, _HOOK_REMEDY[None])
+    if "{root}" not in text:
+        return text
+    from . import docs  # noqa: PLC0415 - docs imports this module
+    try:
+        root = str(docs._cache_root())       # the folder a launch looks at, wherever it is
+    except RuntimeError:                     # no home folder to look under
+        root = "fso-harness/docs in the user's cache folder"
+    return text.format(root=root)
+
+
+def _hook_note(sess: session.Session) -> str | None:
+    """Return a launch warning when this session's hook list is a scan's and lacks some of the
+    hooks the bridge can use, else None. A scan's miss is not proof: the build may store the
+    name in pieces, and then no record of that kind is written; only bridge_info says why, to
+    an agent that thinks to ask it.
+
+    Alarm cost: one line in the launch reply, at every launch of such a build until a reference
+    for it exists (then the list is the engine's own and there is nothing to warn of). The
+    remedy named is api_docs, except for a sandboxed session: api_docs runs the build outside
+    the sandbox (issue #49), so there the note only says what would settle it. Where a
+    reference IS cached and could not be used, the note says that and names --refresh, since
+    plain api_docs would answer from its cache and change nothing (QA HF-4).
+    """
+    sw = sess.switches
+    if sess.kind != "game" or sw.get("hooks_from") != "scan":
+        return None
+    listed = sw.get("hooks") or []
+    off = [h for h in features.HOOKS if h not in listed]
+    mismatch = sw.get("hooks_mismatch") or []
+    if not off and not mismatch:
+        return None
+    sandboxed = sess.network == "sandbox"
+    missing = ("a scan of the engine file found no " + ", ".join(off) + ": the build lacks "
+               "them or stores the name in pieces, and no record that needs them is written")
+    if mismatch:
+        return ("the cached API reference of this build does not list " + ", ".join(mismatch)
+                + ", which a scan of the engine file found, so it was not believed and the "
+                "hook list is the scan's" + ("" if sandboxed else
+                                             "; `api_docs --refresh` remakes the reference")
+                + ("; " + missing if off else ""))
+    return missing + "; " + _hook_remedy(sess)
+
+
 def _repeat_switches(req: LaunchRequest) -> dict:
     """The switches that carry the seed and the build's optional hooks to the bridge.
 
-    "hooks" lists the hooks this build has (features.of); the bridge subscribes only to those,
-    because engine.addHook with a name the build lacks ends a -noninteractive session.
+    "hooks" lists the optional hooks the bridge may subscribe to, and it subscribes to no
+    other: engine.addHook with a name the build lacks ends a -noninteractive session. The list
+    is the scan's (features.of), completed from the build's own reference when api_docs has
+    made one (docs.reference_hooks); "hooks_from" says which, and is None when there is no list.
     """
     if req.kind != "game":
         return {"seed": None, "hooks": [], "poll_events": False, "observe": 0}
@@ -1273,14 +1371,18 @@ def _repeat_switches(req: LaunchRequest) -> dict:
     # -seed goes only to a build whose scan found it: an engine shows a dialog for a flag it does
     # not know (cmdline.cpp os_validate_parms; WP-11). A build that could not be scanned gets it
     # only when the caller asked for one, since it may be an engine without -seed (QA FR7-6); its
-    # hook list is left out, so the bridge says "not listed by the harness" instead of "not in
-    # this build".
+    # hook list is left out (_hooks_for), so the bridge says "not listed by the harness".
     scanned = feats.get("scanned", True)
     if feats["flags"].get("-seed") or (not scanned and req.seed is not None):
         seed = resolve_seed(req)
     else:
         seed = None
-    return {"seed": seed, "hooks": feats["hooks"] if scanned else None,
+    hooks, source, mismatch, unread = _hooks_for(feats, scanned)
+    return {"seed": seed, "hooks": hooks, "hooks_from": source,
+            # names the scan found that a cached reference does not list (the reference was
+            # not believed), and why a cached reference gave no list at all; empty and None in
+            # every ordinary launch, and both kept off the bridge's file
+            "hooks_mismatch": mismatch, "hooks_unread": unread,
             # The engine file as it was at launch (issue #51): answers about this session worked
             # out later from the file (the lua check's API reference, the repeatability note)
             # compare against it, because a rebuild or a newer nightly can replace the file under
@@ -1345,7 +1447,8 @@ def runs_launched_file(sess: session.Session) -> bool | None:
 
 # Kept in the session record for fsoctl only: the bridge never reads them, and bridge_info would
 # echo a nanosecond time it cannot hold exactly (QA CR-9/TA-10).
-_HOST_ONLY_SWITCHES = ("engine_file", "features", "engine_hash", "engine", "lib_dir")
+_HOST_ONLY_SWITCHES = ("engine_file", "features", "engine_hash", "engine", "lib_dir",
+                       "hooks_mismatch", "hooks_unread")
 
 
 def _bridge_switches(switches: dict) -> dict:
@@ -1874,7 +1977,7 @@ def launch(req: LaunchRequest) -> dict:
             routing = sound.verify_routing(sess.engine_pid or 0, sess.id)
         warnings = _warnings(req, found) + _run_by_its_script(sess)
         warnings += [n for n in (_campaign_save_note(req, sess), live_source,
-                                 _dropped_seed(req, sess.switches)) if n]
+                                 _dropped_seed(req, sess.switches), _hook_note(sess)) if n]
         _check_game_port(sess, warnings)
         if primed:
             warnings.append(primed)
@@ -1923,6 +2026,12 @@ def _repeatability(sess: session.Session) -> dict | None:
         feats = features.of(sess.engine)
     out = features.repeatability(sess.switches.get("seed"), sess.extra_args, feats,
                                  multiplayer=sess.role is not None)
+    # The optional hooks this session was NOT handed, when its record holds a list: two runs
+    # with different lists differ in which kinds of event record they can write, whatever the
+    # builds do (a scan's miss in one, the build's reference in the other): compare warns.
+    listed = sess.switches.get("hooks")
+    if isinstance(listed, list):
+        out["hooks_off"] = [h for h in features.HOOKS if h not in listed]
     if engine_file_changed(sess):
         out["notes"].append("the engine file changed since this session started; this note is "
                             "from the scan made at its launch")

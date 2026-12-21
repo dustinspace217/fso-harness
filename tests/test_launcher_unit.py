@@ -332,8 +332,10 @@ def test_prepare_writes_multi_cfg_and_switches(tmp_runtime, monkeypatch):
     sw = json.loads((paths.channel_dir(session.prefs_dir(sess)) / "switches.txt").read_text())
     assert sw["pilot_multi"] is True and sw["multi_role"] == "client"
     # fsoctl's own record of the build stays out of the bridge's file (issue #51 QA FR-6)
-    assert not {"engine_file", "engine_hash", "features", "engine", "lib_dir"} & set(sw)
-    assert "hooks" in sw
+    assert not {"engine_file", "engine_hash", "features", "engine", "lib_dir",
+                "hooks_mismatch", "hooks_unread"} & set(sw)
+    # the list and where it is from reach the bridge together (/bin/true is no engine: no list)
+    assert "hooks" in sw and sw["hooks_from"] is None and sw["hooks"] is None
     assert sess.port == 7809 and sess.connect == "127.0.0.1:7808"     # the live standalone
     cfg = (session.prefs_dir(sess) / "data" / "multi.cfg").read_text()  # every role (QA SA-8)
     assert "+pxo" not in cfg

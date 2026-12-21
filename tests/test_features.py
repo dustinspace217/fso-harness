@@ -114,3 +114,26 @@ def test_an_unsearchable_bin_reads_as_the_script_not_a_traceback(tmp_runtime, tm
         assert features.of(str(apprun))["scanned"] is False
     finally:
         (root / "bin").chmod(0o755)
+
+
+@pytest.mark.parametrize("damage", [
+    {"hooks": [["On Ship Damage"]]}, {"hooks": [5]}, {"hooks": ["Not A Hook"]},
+    {"scanned": None}, {"scanned": "yes"}, {"sha12": 5}, {"sha12": ["0123456789ab"]},
+    {"sha12": None}, {"stamp": 5}, {"stamp": [1, 2, 3]}, {"stamp": [1, 2, 3, "x"]},
+    {"stamp": None}])
+def test_a_cached_answer_with_a_field_of_the_wrong_shape_is_scanned_again(tmp_runtime, tmp_path,
+                                                                          damage):
+    """QA HF-3: the launch now decides on "hooks" (its elements), "scanned" and "sha12" of a
+    cached answer; one that is damaged must be scanned again, not handed on (a list in "hooks"
+    raised TypeError at every launch of that file; a missing "scanned" read as scanned)."""
+    exe = tmp_path / "fs2_open"
+    exe.write_bytes(b"\0-seed\0On Ship Damage\0AllowedInCampaign\0")
+    fresh = features.of(str(exe))
+    assert fresh["hooks"] == ["On Ship Damage"] and fresh["scanned"] is True
+    cache = features.paths.runtime_root() / features._CACHE
+    entry = {**fresh, **damage}
+    for key, value in damage.items():
+        if value is None:                # None stands for "the field is missing"
+            del entry[key]
+    features._store(cache, {features._key(exe): entry})
+    assert features.of(str(exe)) == fresh

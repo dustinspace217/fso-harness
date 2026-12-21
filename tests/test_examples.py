@@ -39,9 +39,12 @@ def test_example_lua_parses(path, tmp_path):
 
 
 def _cached_api() -> Path | None:
-    """The newest cached scripting.json from api_docs, or None (tests then skip)."""
-    found = sorted((Path.home() / ".cache" / "fso-harness" / "docs").glob("*/scripting.json"),
-                   key=lambda p: p.stat().st_mtime)
+    """The newest cached scripting.json from api_docs, or None (tests then skip). Files under
+    100 kB are passed over: a real one is over a megabyte, and test fixtures a few bytes long
+    have landed in this folder (a mutation run whose mutant of the cache's path sent the
+    tests' made-up references to the real cache, 2026-12-21)."""
+    found = sorted((p for p in (Path.home() / ".cache" / "fso-harness" / "docs").glob(
+        "*/scripting.json") if p.stat().st_size > 100_000), key=lambda p: p.stat().st_mtime)
     return found[-1] if found else None
 
 

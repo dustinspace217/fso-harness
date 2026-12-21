@@ -137,6 +137,9 @@ def no_real_runtime(monkeypatch, request, tmp_path):
         return
     for var in ("RUNTIME", "STATE", "SANDBOX_ROOT"):
         monkeypatch.setenv(f"FSO_HARNESS_{var}", str(tmp_path / f"unasked-{var.lower()}"))
+    # and out of the user's real cache: a launch looks there for the build's API reference
+    # (docs.reference_hooks), so a unit test would behave by what the developer has cached
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "unasked-cache"))
 
 
 @pytest.fixture

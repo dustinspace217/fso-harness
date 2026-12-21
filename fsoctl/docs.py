@@ -22,6 +22,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import time
 from pathlib import Path
 
@@ -33,6 +34,17 @@ from .launcher import LaunchRequest
 FILES = ("sexps.html", "scripting.lua", "scripting.json")
 MANIFEST = "manifest.json"
 _WAIT_SEC = 120.0
+# reference_hooks, which runs at every game launch: the folders of one build it opens at most,
+# the entries of the cache root it looks at to find them (one folder per build and mod list;
+# nothing prunes the cache), the most it reads of a manifest and of scripting.json (about 1.3 MB
+# in each reference cached on the machine this was written on), and the "version" of
+# scripting.json its reading of "actions" was checked against (doc_json.cpp writes 2 today; a
+# file with another number is a format nobody has compared with this reading).
+_REFERENCES_READ = 8
+_REFERENCE_ENTRIES = 20_000
+_MANIFEST_CAP = 64 * 1024
+_JSON_CAP = 32 * 1024 * 1024
+_ACTIONS_VERSION = 2
 _LOCK_WAIT_SEC = 600.0   # longest wait for another caller generating the same key
 _FINGERPRINT_MAX = 50_000   # files per api_docs call; bounds the walk of the mods
 _SETTLE_SEC = 1.0   # sizes count as stable when two reads this far apart agree
@@ -102,13 +114,23 @@ def cache_dir(binary: str, mods: list[str], fs2: Path | None = None,
     fs2 = fs2 or paths.fs2path()
     key = json.dumps([str(fs2), mods, _mod_fingerprint(fs2, mods)])
     mods_hash = hashlib.sha256(key.encode()).hexdigest()[:8]
-    base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     if engine_hash is None:
         engine_hash = _file_hash(Path(release.engine_of(binary)[0] or binary))
     elif not _SHA_RE.fullmatch(engine_hash):  # it becomes a folder name (QA FR-10, FR2-6)
         raise HarnessError(EXIT_USAGE, f"not a build hash: {engine_hash!r}",
                            "the session record's engine_hash is damaged")
-    return base / "fso-harness" / "docs" / f"{engine_hash}-{mods_hash}"
+    return _cache_root() / f"{engine_hash}-{mods_hash}"
+
+
+def _cache_root() -> Path:
+    """The folder that holds every build's reference, one subfolder per engine and mod list.
+    An empty XDG_CACHE_HOME counts as unset (the XDG rule, as platform/linux_dirs.py reads it):
+    read as a path it would be the current folder, which can be a checkout under test."""
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    # a relative value is ignored too (the XDG rule): it would be a folder under the current
+    # one, where a checkout under test can hold a made-up reference (QA HW-5)
+    home = Path(xdg) if xdg and os.path.isabs(xdg) else Path.home() / ".cache"
+    return home / "fso-harness" / "docs"
 
 
 def _json_reason(text: str) -> str | None:
@@ -207,6 +229,16 @@ def _generate(exe: str, mods: list[str], dest: Path) -> None:
             raise HarnessError(EXIT_ENGINE, "the launch could not hash the engine file, so its "
                                "reference cannot be named", "check that the file is readable")
         runs = launcher.runs_launched_file(gen)
+        if platform.PROC_EXE and gen.engine != gen.binary and runs is not True:
+            # A script names the engine (an AppRun), and the scan and the reference's name are
+            # of that named file. Where the running image can be read, "it is another file"
+            # must not pass as "cannot be compared": a script that started a different engine
+            # would file that engine's hooks under the named one's hash, and every launch of
+            # the named engine reads them from there (QA HW-1).
+            raise HarnessError(EXIT_ENGINE, "the engine that ran is not the engine the "
+                               "launched script names, so its API reference cannot be filed "
+                               "under that engine's name",
+                               "give the engine file itself as the binary")
         if (not dest.name.startswith(f"{ran}-") or runs is False
                 or (runs is None and launcher.engine_file_changed(gen))):
             raise HarnessError(EXIT_ENGINE, "the engine file changed while its API reference "
@@ -252,10 +284,133 @@ def _key_lock(dest: Path):
 def _cache_valid(dest: Path) -> bool:
     """True when dest holds every file at exactly the size its manifest recorded."""
     try:
-        sizes = json.loads((dest / MANIFEST).read_text(encoding="utf-8"))["files"]
+        manifest = _read_capped(dest / MANIFEST, _MANIFEST_CAP)
+        if manifest is None:
+            return False
+        sizes = json.loads(manifest)["files"]
         return all((dest / n).stat().st_size == sizes[n] for n in FILES)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
+
+
+def _read_capped(path: Path, cap: int) -> bytes | None:
+    """Return the bytes of the regular file at `path` if it holds at most `cap` of them, else
+    None (also for a folder, a FIFO, a device, and anything that cannot be read). A FIFO or
+    device is not waited on, and where the system has the flag (Linux and macOS; not Windows)
+    a link as the last part of the path is not followed. Nothing past the cap is read: this
+    runs at every game launch, and a cache folder that went wrong must not hang or fill one."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        regular = stat.S_ISREG(info.st_mode) and info.st_size <= cap
+    except OSError:
+        regular = False
+    if not regular:
+        # closed by hand: a folder opens read-only without error on Linux, and wrapping its
+        # descriptor in a file object raises (QA HF-2)
+        os.close(fd)
+        return None
+    with open(fd, "rb") as f:
+        try:
+            data = f.read(cap + 1)
+        except OSError:
+            return None
+    return data if len(data) <= cap else None
+
+
+def _reference_folders(engine_hash: str) -> tuple[list[Path], bool]:
+    """Return (the reference folders of the build with this hash, newest first and at most
+    _REFERENCES_READ; whether the listing was cut short). A folder counts when it is a real
+    folder named <hash>-<mod list hash> (a link is not one where the system can tell); the
+    listing looks at no more than _REFERENCE_ENTRIES entries of the cache root and says so when
+    there were more. Newest first, so a reference api_docs has just made is the one read
+    whatever older folders hold. An entry that goes away while it is looked at (api_docs
+    --refresh moves a folder aside) costs only itself."""
+    root = _cache_root()
+    found, cut = [], False
+    with os.scandir(root) as entries:
+        for n, entry in enumerate(entries):
+            if n >= _REFERENCE_ENTRIES:
+                cut = True
+                break
+            try:
+                if entry.name.startswith(engine_hash + "-") and entry.is_dir(
+                        follow_symlinks=False):
+                    found.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.name))
+            except OSError:
+                continue
+    return [root / name for _, name in sorted(found, reverse=True)[:_REFERENCES_READ]], cut
+
+
+def _actions_of(dest: Path) -> set[str] | None:
+    """Return the hook names in the reference at `dest`, or None when it cannot be taken as the
+    engine's whole list: scripting.json must be a regular file of the size its manifest
+    recorded (a generation that was cut off left no manifest), in the format this reading was
+    checked against (_ACTIONS_VERSION), and every action must carry a name (one without means
+    the list is not whole, and a list that is not whole must not stand for the engine's)."""
+    manifest = _read_capped(dest / MANIFEST, _MANIFEST_CAP)
+    body = _read_capped(dest / "scripting.json", _JSON_CAP)
+    if manifest is None or body is None:
+        return None
+    try:
+        if json.loads(manifest)["files"]["scripting.json"] != len(body):
+            return None
+        doc = json.loads(body)
+        if doc["version"] != _ACTIONS_VERSION:
+            return None
+        names = {a["name"] for a in doc["actions"]}
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return names if names and all(isinstance(n, str) and n for n in names) else None
+
+
+def _is_hash(engine_hash) -> bool:
+    """True when `engine_hash` has the shape of a build's hash: it becomes part of a folder name."""
+    return isinstance(engine_hash, str) and _SHA_RE.fullmatch(engine_hash) is not None
+
+
+def reference_for(engine_hash: str | None) -> tuple[set[str] | None, str | None]:
+    """Return (the name of every hook the engine with this hash registers, None), from a
+    reference that api_docs made for it (scripting.json's "actions": the engine writes that
+    list from the same registry engine.addHook looks a name up in, scripting.cpp); or (None,
+    why) when the cache gave no list: "unusable" (a folder of this build is cached and none
+    could be used: damaged, or a format this reading was not checked against), "cut" (the
+    cache folder holds more entries than are looked at, so one may be there), None (none is
+    cached). One look at the cache answers both, so the two cannot disagree while api_docs
+    publishes (QA HW-4). Never generates a reference: that starts the engine, outside any
+    sandbox. Never raises: it runs at every game launch.
+
+    WHY: the launch tells the bridge which optional hooks to subscribe to, and a scan of the
+    binary for the names misses one that an optimized build does not store as one string
+    (probe-results section 31). Any mod list's reference will do: every hook is a constant of
+    the engine's own code, registered before main() runs (hook_api.cpp: HookBase's constructor
+    adds itself to the registry), so no mod's table can add or remove one. A deprecated hook is
+    still on the list, as its name is still in the binary for the scan (none of the bridge's
+    is deprecated). WHY the reason: the launch's warning must not send an agent to api_docs
+    when api_docs would answer "cached" (QA HF-4). The caller must pass the hash of an ENGINE
+    file: any file has a hash, and one filed under a script's says nothing of the engine the
+    script starts (launcher._hooks_for).
+    """
+    if not _is_hash(engine_hash):
+        return None, None
+    try:
+        folders, cut = _reference_folders(engine_hash)
+        for dest in folders:
+            names = _actions_of(dest)
+            if names:
+                return names, None
+    except (OSError, RuntimeError):    # no cache yet, not listable, or no home to look under
+        return None, None
+    return None, "unusable" if folders else ("cut" if cut else None)
+
+
+def reference_hooks(engine_hash: str | None) -> set[str] | None:
+    """reference_for()'s list alone: the hook names, or None when the cache gave none."""
+    return reference_for(engine_hash)[0]
 
 
 def cached_reference(binary: str, mods: list[str], fs2: Path | None = None,

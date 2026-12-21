@@ -491,7 +491,11 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,  # no
     check_align(align)
     entries, skipped, uncertain = _runnable(load(source_sid))
     plan = offsets(entries, speed)
-    req = launch_request_for(session.load(source_sid), binary, renderer, sound)
+    # The recording's record is read HERE and never again: the launch below cleans up finished
+    # sessions older than a day, and the recording can be one of them (QA HF-1: a replay that
+    # had run ended in "no session <source>" with its engine left running).
+    source = session.load(source_sid)
+    req = launch_request_for(source, binary, renderer, sound)
     if plan:
         # the deadline covers what this replay will take, plus slack, and never less than the
         # recording's own (G88-1). Under align time or frame, held entries wait for their
@@ -528,10 +532,18 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,  # no
         if err is e:
             raise
         raise err from e
-    if sound is False and session.load(source_sid).sound:
+    if sound is False and source.sound:
         # the run being repeated had sound and this one has none: say so (W88-1)
         launched["warnings"] = [*(launched.get("warnings") or []), "recorded with --sound, "
                                 "replayed silent (--no-sound): audio timing differs"]
+    was, now = _hook_names(source), _hook_names(sess)
+    if was is not None and now is not None and was != now:
+        # the hook list also depends on whether api_docs has made the build's reference: a
+        # replay after that can write kinds of record the recording could not (and the reverse)
+        launched["warnings"] = [*(launched.get("warnings") or []), "the recording and this "
+                                "replay were not handed the same engine hooks ("
+                                + ", ".join(sorted(was ^ now)) + " in one only): "
+                                "their event records differ in kind"]
     return {"id": new, "replayed": len(entries), "held": held_n, "align": align,
             "sound": launched.get("sound"),
             "skipped": skipped, "uncertain": uncertain,
@@ -561,6 +573,15 @@ def require_seed(source_sid: str, binary: str | None = None) -> None:
                            "whether it took its seed is unknown (--require-seed)",
                            "record again on an unpacked build")
     launcher.check_takes_seed(binary or sess.binary)
+
+
+def _hook_names(sess: session.Session) -> set | None:
+    """Return the names of the optional hooks a session was handed, or None when its record
+    holds no list (a record from before the list was kept, a file that could not be scanned).
+    Only names count: this runs after the replay, outside the block that stops its session on
+    an error, so a damaged record must not raise here (QA HW-8)."""
+    hooks = sess.switches.get("hooks")
+    return {h for h in hooks if isinstance(h, str)} if isinstance(hooks, list) else None
 
 
 def _released_late(sid: str) -> list:

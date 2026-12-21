@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from fsoctl import checks, features, game, launcher, observe, session
+from fsoctl import checks, docs, features, game, launcher, observe, session
 from tests.engine_helpers import launch_in_mission
 
 pytestmark = pytest.mark.engine
@@ -78,6 +78,42 @@ def test_a_stop_from_unpaused_compressed_play_keeps_every_checkpoint(engine_env,
         launcher.stop(sid)
     assert taken > 10, taken
     assert len(observe.read_trace(sid)) >= taken, (len(observe.read_trace(sid)), taken)
+
+
+def test_the_hook_list_is_the_scans_until_the_build_has_a_reference(engine_env, tmp_runtime,
+                                                                    tmp_path, monkeypatch):
+    # Both cells on a real engine, with a cache folder of its own (the developer's may or may
+    # not hold a reference for this build, and the test above then takes either path). The
+    # reference is made with NO mods and used by a launch with the test's mods: hooks are the
+    # engine's. On a GCC release build the scan misses On Message Received and the reference
+    # adds it; on any build, every name handed over must install (a wrong one ends the session)
+    # and every other name is "not in this build" by the engine's own list.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    _, fso = engine_env
+    scanned = features.of(str(fso))["hooks"]
+
+    def launched():
+        sid = launch_in_mission(fso)
+        try:
+            return session.load(sid).switches, launcher.bridge_info(sid)["hooks"]
+        finally:
+            launcher.stop(sid)
+    sw, status = launched()
+    assert (sw["hooks_from"], sw["hooks"]) == ("scan", scanned)
+    for hook in features.HOOKS:
+        if hook in scanned:
+            assert status[hook] == "installed", (hook, status)
+        else:
+            assert status[hook].startswith("not found in this build's file"), (hook, status)
+    docs.api_docs(str(fso), [])
+    listed = docs.reference_hooks(features.of(str(fso))["sha12"])
+    assert listed and set(scanned) <= listed, (scanned, listed)
+    sw, status = launched()
+    handed = [h for h in features.HOOKS if h in listed]
+    assert (sw["hooks_from"], sw["hooks"], sw["hooks_mismatch"]) == ("reference", handed, [])
+    for hook in features.HOOKS:
+        assert status[hook] == ("installed" if hook in handed else "not in this build"), (
+            hook, status)
 
 
 def test_a_real_run_says_what_it_could_record_and_its_end_leaves_the_last_look(
