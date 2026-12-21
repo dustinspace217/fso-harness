@@ -818,14 +818,22 @@ its first 16 bytes ("On Message Recei") and no more, because the optimizer build
 `features._scan_file` finds 8 and 9 of the ten hook names on the two release builds and all ten
 on the debug build, so the "8 of the hook names" above was one short, and no `message` record
 was written on those builds. The engine's own list of its hooks is in the reference `api_docs`
-writes (`scripting.json`, "actions": 94 names for the 26.1 build), so a launch now takes the
-hook list from a cached reference of the build (`docs.reference_hooks`) and scans only when
-there is none; the bridge says "not found in this build's file" for a scanned list and "not in
-this build" for the engine's own. The bridge cannot try a name instead: `engine.addHook` with a
-name the build lacks is a LuaError (`scripting/api/libs/engine.cpp`), which ends a
-`-noninteractive` session.
+writes (`scripting.json`, "actions": 94 names for the 26.1 build): the dump and `addHook` read
+one registry (`scripting.cpp`: OutputDocumentation and scripting_string_to_action both walk
+`scripting::getHooks()`), and it is written before any mod's tables are parsed, so any mod
+list's reference serves. A launch now completes the scan's list from a cached reference of the
+build (`docs.reference_hooks`), only for a file the scan read as an engine; the bridge says
+"not found in this build's file" for a scanned list and "not in this build" for the engine's
+own. The bridge cannot try a name instead: `engine.addHook` with a name the build lacks is a
+LuaError (`scripting/api/libs/engine.cpp`), which ends a `-noninteractive` session. The same
+call refuses a hook the engine has deprecated to an error, and the dump does not say which
+are (today On Splash Screen and On Death, neither used by the bridge): a gap the scan shares.
+Flags and Lua API names are not exposed to this: the engine keeps a pointer to each
+(`cmdline_parm`'s `const char *name`, `ade.h`), so the literal is in the file whole.
 
-Run on the 2026-12-20 release build, retail SM1-01, twice in a row. With no reference cached:
+Run on the 2026-12-20 release build, retail SM1-01, twice in a row (one build, Linux: two
+cells of what the change promises; a script, a packed AppImage, a debug build and Windows were
+not run). With no reference cached:
 the list came from the scan, 9 hooks were handed to the bridge, it said "not found in this
 build's file" for On Message Received, and 4 s after the first frames the log held 2 `hud`
 records and no `message` record. Then `api_docs` for the build and MediaVPs 4.7.3 (53 s). The

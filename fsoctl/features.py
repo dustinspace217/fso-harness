@@ -4,15 +4,22 @@ the Lua API names a launch option needs (LUA_NAMES).
 WHY read the binary: the bridge must never ask the engine for a hook the build lacks.
 engine.addHook with an unknown name is not a false return; it raises LuaError (engine.cpp
 addHook, "Invalid hook name"), which shows the Lua error dialog and, under -noninteractive,
-ends the session. Hook and flag names are string literals in the engine (global_hooks.cpp
-Factory("On Ship Damage", ...), cmdline.cpp cmdline_parm("-seed", ...)), so a build that has
-one holds the exact name as a NUL-terminated string. A name is counted only when it stands
-alone between two NULs, so the same words inside a longer string (a hook's help text) never
-count; a compiler that merged the name into the tail of a longer string would make it read as
-absent. For a flag or hook that only costs a feature; for a LUA_NAMES entry it refuses the launch
-option that needs it (issue #74: `--campaign` without AllowedInCampaign), and the refusal says it
-comes from this scan. No other FSO string ends in "AllowedInCampaign" today (QA CR-6, checked in
-the engine source 2026-12-19).
+ends the session. Flag and Lua API names are literals the engine keeps a pointer to
+(cmdline.cpp cmdline_parm("-seed", ...); ade.h's entries), so a build that has one holds the
+exact name as a NUL-terminated string. A name is counted only when it stands alone between two
+NULs, so the same words inside a longer string (a hook's help text) never count; a compiler
+that merged the name into the tail of a longer string would make it read as absent. For a flag
+that only costs a feature; for a LUA_NAMES entry it refuses the launch option that needs it
+(issue #74: `--campaign` without AllowedInCampaign), and the refusal says it comes from this
+scan. No other FSO string ends in "AllowedInCampaign" today (QA CR-6, checked in the engine
+source 2026-12-19).
+
+Hook names are different: a hook is registered with its name as a string object
+(Hook<>::Factory("On Ship Damage", ...) in global_hooks.cpp, missionmessage.cpp and
+hudmessage.cpp), which an optimizing compiler may build in pieces with no literal left in the
+file. So for hooks a find is evidence and a miss is not ("On Message Received" in two GCC
+release builds, probe-results section 31): the launch completes the scan's list from the
+build's own reference when there is one (launcher._hooks_for, docs.reference_hooks).
 
 The scan reads the file once per (path, inode, size, modification and change time) and keeps
 the answer in <runtime root>/engine-features.json, so a known build's image is not scanned

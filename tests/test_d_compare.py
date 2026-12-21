@@ -410,6 +410,20 @@ def test_compare_reports_both_runs_repeatability_and_warns_when_they_differ(fake
     other = features.repeatability(7, [], {**feats, "flags": no_headless})
     assert "repeatability_warning" not in compare._repeat_pair({"repeatability": seeded},
                                                                {"repeatability": other})
+    # the same level, but one run was handed a hook the other was not (a scan's miss in one,
+    # the build's reference in the other): their event records differ in kind whatever the
+    # builds do, and that is said
+    with_ref = {**seeded, "hooks_off": []}
+    by_scan = {**seeded, "hooks_off": ["On Message Received"]}
+    warned = compare._repeat_pair({"repeatability": with_ref}, {"repeatability": by_scan})
+    assert warned["repeatability_warning"].startswith(
+        "the runs were not handed the same engine hooks (On Message Received in one run only)")
+    for same in (by_scan, with_ref):
+        assert "repeatability_warning" not in compare._repeat_pair(
+            {"repeatability": same}, {"repeatability": dict(same)})
+    # a record from before the list was kept has nothing to compare
+    assert "repeatability_warning" not in compare._repeat_pair({"repeatability": seeded},
+                                                               {"repeatability": by_scan})
 
 
 def test_an_unread_part_is_named_as_not_compared_not_as_a_difference():

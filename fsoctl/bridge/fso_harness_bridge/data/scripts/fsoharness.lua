@@ -2386,7 +2386,7 @@ H.HOOK_FNS = {
 	["On State End"] = function() H.final_look() end,
 }
 
--- hook name -> "installed" | "not in this build" | "not found in this build's file ..." |
+-- hook name -> "installed" | "not in this build" | "not found in this build's file (...)" |
 -- "not listed by the harness ..." | "failed: ..." (bridge_info shows it)
 H.hooks_status = setmetatable({}, { __jsontype = "object" })
 
@@ -2394,8 +2394,11 @@ H.hooks_status = setmetatable({}, { __jsontype = "object" })
 -- is never passed to addHook (see the section comment). switches.hooks_from says where the
 -- harness got the list: "reference", the engine's own list of its hooks (api_docs made the
 -- build's reference), or a scan of the binary for the names, which misses a name that an
--- optimized build does not store as one string ("On Message Received" in release builds). So a
--- name off a scanned list is "not found", not "not in this build".
+-- optimized build does not store as one string (measured: "On Message Received" in two GCC
+-- release builds). So a name off a scanned list is "not found", not "not in this build". The
+-- text names no remedy: what settles it is the build's reference, and whether making one is
+-- safe depends on the session (api_docs runs a build outside the sandbox); the launch reply
+-- says it for this session (launcher._hook_note).
 function H.install_hooks()
 	local have = {}
 	for _, name in ipairs(type(H.switches.hooks) == "table" and H.switches.hooks or {}) do
@@ -2408,7 +2411,7 @@ function H.install_hooks()
 			H.hooks_status[name] = (not listed
 					and "not listed by the harness (a build it could not scan, e.g. an AppImage)")
 				or (H.switches.hooks_from == "reference" and "not in this build")
-				or "not found in this build's file (api_docs lists what the build has)"
+				or "not found in this build's file (a scan, which can miss a name)"
 		-- the engine's `engine` library is userdata, not a table (probed on a 26.3 build); its
 		-- addHook is asked for through H.lib_has, as reading a missing name is fatal (issue #63)
 		elseif engine == nil or not H.lib_has(engine, "addHook") then

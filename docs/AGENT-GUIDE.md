@@ -123,10 +123,14 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
 Deaths, arrivals, departures, subsystems, messages and damage come from engine hooks the build
 must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, "not in this
 build", "not found in this build's file", "not listed by the harness", or why it failed. The
-launch takes the hook list from the build's own reference when `api_docs` has made one, and
-otherwise from a scan of the engine file for the names, which misses a name an optimized build
-stores in pieces (On Message Received in release builds: no `message` record there). "Not found
-in this build's file" is that scan speaking: run `api_docs` for the build once and launch again. A release build is run unpacked
+launch gets the hook list from a scan of the engine file for the names, which misses a name an
+optimized build stores in pieces (measured: On Message Received in two GCC release builds, so
+no `message` record there), and completes it from the build's own API reference once `api_docs`
+has made one. "Not found in this build's file" is the scan speaking, and the launch's
+`warnings` name the hooks it did not find: run `api_docs` for that build once (any mod list
+will do) and launch again. Only for a build you trust: `api_docs` runs it outside the sandbox,
+so a sandboxed session's warning does not say so. A wrapper script or packed AppImage gets no
+list either way ("not listed by the harness"). A release build is run unpacked
 (`--appimage-extract`): give its `AppRun` as the binary, and the harness starts the engine that
 script names, with the release's own libraries. A changed copy of it, or one under a path with
 `=`, `:` or `;` in it, is run as it is, and the launch's `warnings` say what that costs. Any other

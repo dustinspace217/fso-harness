@@ -532,6 +532,15 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,  # no
         # the run being repeated had sound and this one has none: say so (W88-1)
         launched["warnings"] = [*(launched.get("warnings") or []), "recorded with --sound, "
                                 "replayed silent (--no-sound): audio timing differs"]
+    was, now = session.load(source_sid).switches.get("hooks"), session.load(new).switches.get(
+        "hooks")
+    if isinstance(was, list) and isinstance(now, list) and set(was) != set(now):
+        # the hook list also depends on whether api_docs has made the build's reference: a
+        # replay after that can write kinds of record the recording could not (and the reverse)
+        launched["warnings"] = [*(launched.get("warnings") or []), "the recording and this "
+                                "replay were not handed the same engine hooks ("
+                                + ", ".join(sorted(set(was) ^ set(now))) + " in one only): "
+                                "their event records differ in kind"]
     return {"id": new, "replayed": len(entries), "held": held_n, "align": align,
             "sound": launched.get("sound"),
             "skipped": skipped, "uncertain": uncertain,

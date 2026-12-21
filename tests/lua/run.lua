@@ -1598,8 +1598,20 @@ test("hooks_are_subscribed_only_when_the_build_has_them", function(W)
 	local r = call(W, H, 1, "bridge_info")
 	eq(r.result.hooks["On Ship Damage"], "installed", "status")
 	-- the list came from a scan of the binary (no hooks_from: the same), which can miss a name
-	has(r.result.hooks["On Ship Depart"], "not found in this build's file", "a scan's miss is not a verdict")
-	has(r.result.hooks["On Ship Depart"], "api_docs", "and says where the exact list comes from")
+	eq(r.result.hooks["On Ship Depart"], "not found in this build's file (a scan, which can miss a name)",
+		"a scan's miss is not a verdict")
+	-- no tool is named: this text reaches sandboxed sessions, where api_docs must not be advised
+	truthy(not string.find(r.result.hooks["On Ship Depart"], "api_docs", 1, true), "it names no remedy")
+	-- the launcher's own word for a scanned list reads the same as none
+	W.hooks_added = {}
+	local Hs = boot(W, { hooks = { "On Ship Arrive" }, hooks_from = "scan" })
+	eq(Hs.hooks_status["On Ship Arrive"], "installed", "scan: what is on the list is subscribed")
+	has(Hs.hooks_status["On Ship Depart"], "not found in this build's file", "scan: off the list is a miss")
+	-- no list at all (a file the scan could not read), whatever hooks_from says
+	W.hooks_added = {}
+	local Hn = boot(W, { hooks_from = "scan" })
+	has(Hn.hooks_status["On Ship Depart"], "not listed by the harness", "no list is neither")
+	eq(next(W.hooks_added), nil, "and nothing is subscribed")
 	-- the build's own list (api_docs made its reference): a name not on it is not in the build
 	W.hooks_added = {}
 	local H3 = boot(W, { hooks = { "On Ship Arrive" }, hooks_from = "reference" })

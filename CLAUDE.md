@@ -225,11 +225,19 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
     verb, because a posted move reaches the engine but read back at the window centre in issue
     #61's probe, and posted keys did not reach it at all on a hidden desktop (probe-results
     section 29).
-- **Optional engine hooks only by name from the binary** (2026-12-05): `engine.addHook` with a
-  name the build lacks raises LuaError, which ends a `-noninteractive` session. fsoctl/features.py
-  finds each hook name (and each flag) as a NUL-delimited string in the engine binary, caches it
-  by path+size+mtime, and the launch passes the list in `switches.hooks`; the bridge's
+- **Optional engine hooks only by name from the launch's list** (2026-12-05; the list's source
+  widened 2026-12-21): `engine.addHook` with a name the build lacks raises LuaError, which ends
+  a `-noninteractive` session. The launch passes the list in `switches.hooks`, and the bridge's
   `H.install_hooks` subscribes to nothing else. Never call addHook with a name not in that list.
+  The list is a scan of the engine binary for each name as a NUL-delimited string
+  (fsoctl/features.py), completed from the build's own API reference when `api_docs` has made
+  one (`docs.reference_hooks`: `scripting.json`'s "actions", the registry addHook itself looks
+  a name up in). WHY both: an optimized build can store a hook name in pieces, which the scan
+  misses (GCC release builds and "On Message Received", probe-results section 31), and a
+  reference exists only once somebody has run `api_docs` for the build. Never use a reference
+  for a file the scan could not read as an engine: any file has a hash, and a wrapper script's
+  says nothing of the engine it starts. Never generate the reference at launch: that runs the
+  build outside any sandbox. A scan's miss is "not found", never "not in this build".
 - **Seeds:** a single-player game launch passes `-seed` (random 1..2^31-1 unless `--seed`;
   `--seed 0` for none; never for multiplayer, which seeds from the netgame, nor for qtFRED) to a
   build whose scan found the flag. A build scanned without it runs unseeded whatever is asked; one

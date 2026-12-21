@@ -1,0 +1,166 @@
+"""docs.reference_hooks: the engine's own list of its hooks, read from a reference api_docs made.
+
+It runs at every game launch, on every system, so these tests are collected everywhere (the
+tests of api_docs itself are in a file the Windows job does not collect). The cache folder is a
+temp one: conftest keeps every unit test out of the user's real cache.
+"""
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from fsoctl import docs
+
+SHA = "0123456789ab"
+
+
+def _cache(tmp_path, monkeypatch) -> Path:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    root = tmp_path / "cache" / "fso-harness" / "docs"
+    root.mkdir(parents=True)
+    return root
+
+
+def _reference(root: Path, folder: str, body, manifest=True, mtime=None) -> Path:
+    """Write a reference folder as far as reference_hooks reads one: scripting.json and the
+    manifest that records its size. `body`: the actions list, or raw bytes for the file."""
+    dest = root / folder
+    dest.mkdir()
+    raw = body if isinstance(body, bytes) else json.dumps({"version": 2, "actions": body,
+                                                          "elements": []}).encode()
+    (dest / "scripting.json").write_bytes(raw)
+    if manifest:
+        (dest / docs.MANIFEST).write_text(json.dumps({"files": {"scripting.json": len(raw)}}),
+                                          encoding="utf-8")
+    if mtime is not None:
+        os.utime(dest, (mtime, mtime))
+    return dest
+
+
+def test_the_reference_names_the_hooks_a_build_registers(tmp_path, monkeypatch):
+    root = _cache(tmp_path, monkeypatch)
+    assert docs.reference_hooks(SHA) is None                    # no reference for this build
+    _reference(root, f"{SHA}-11111111", [{"name": "On Message Received"}, {"name": "On Frame"}])
+    assert docs.reference_hooks(SHA) == {"On Message Received", "On Frame"}
+    assert docs.reference_hooks("ba9876543210") is None         # another build's is not this one's
+
+
+@pytest.mark.parametrize("bad", [None, "", "*", "0123456789a", "0123456789ab-1",
+                                 "../0123456789ab", "0123456789AB", 42, ["0123456789ab"]])
+def test_what_is_not_a_build_hash_is_never_looked_up(monkeypatch, bad):
+    # it would become part of a folder name; a number comes from a damaged scan cache
+    def looked():
+        raise AssertionError("the cache was looked at")
+    monkeypatch.setattr(docs, "_cache_root", looked)
+    assert docs.reference_hooks(bad) is None
+
+
+@pytest.mark.parametrize("body", [
+    b"not json", b"[]", b"{}", b'{"version": 2}', b'{"version": 2, "actions": 5}',
+    b'{"version": 2, "actions": [5]}', b'{"version": 2, "actions": [{}]}',
+    b'{"version": 2, "actions": [{"name": 5}]}', b'{"version": 2, "actions": [{"name": ""}]}',
+    b'{"version": 2, "actions": [{"name": ["x"]}]}', b'{"version": 2, "actions": []}',
+    # one action without a name: the list is not whole, and must not stand for the engine's
+    b'{"version": 2, "actions": [{"name": "On Frame"}, {"name": 5}]}',
+    b'{"version": 2, "actions": [{"name": "On Frame"}, {}]}',
+    # another format: the reading of "actions" was checked against version 2 only
+    b'{"version": 3, "actions": [{"name": "On Frame"}]}',
+    b'{"actions": [{"name": "On Frame"}]}',
+    # deep nesting raises RecursionError in the parser, not ValueError
+    b"[" * 100_000 + b"]" * 100_000,
+])
+def test_a_reference_that_cannot_be_taken_whole_names_nothing(tmp_path, monkeypatch, body):
+    root = _cache(tmp_path, monkeypatch)
+    _reference(root, f"{SHA}-11111111", body)
+    assert docs.reference_hooks(SHA) is None
+    # one good reference of the build is enough: hooks belong to the engine, not the mod list
+    _reference(root, f"{SHA}-22222222", [{"name": "On Ship Arrive"}])
+    assert docs.reference_hooks(SHA) == {"On Ship Arrive"}
+
+
+def test_a_reference_without_its_manifest_or_of_another_size_is_not_one(tmp_path, monkeypatch):
+    root = _cache(tmp_path, monkeypatch)
+    half = _reference(root, f"{SHA}-11111111", [{"name": "On Frame"}], manifest=False)
+    assert docs.reference_hooks(SHA) is None                    # generation was cut off
+    for manifest in ('{"files": {"scripting.json": 1}}', '{"files": {}}', "{}", "[]", "x",
+                     "[" * 100_000):
+        (half / docs.MANIFEST).write_text(manifest, encoding="utf-8")
+        assert docs.reference_hooks(SHA) is None, manifest
+
+
+def test_the_newest_reference_is_read_first_and_only_so_many(tmp_path, monkeypatch):
+    # a build tried with many mod lists has many folders; damaged ones must not hide the one
+    # api_docs has just made, and the work per launch stays bounded
+    root = _cache(tmp_path, monkeypatch)
+    cap = docs._REFERENCES_READ
+    for i in range(cap + 3):
+        _reference(root, f"{SHA}-{i:08d}", b"broken", mtime=1_000 + i)
+    assert docs.reference_hooks(SHA) is None
+    good = _reference(root, f"{SHA}-99999999", [{"name": "On Ship Arrive"}], mtime=5_000)
+    assert docs.reference_hooks(SHA) == {"On Ship Arrive"}       # the newest, whatever its name
+    os.utime(good, (10, 10))                                     # now the oldest of cap + 4
+    opened = []
+    real = docs._actions_of
+    monkeypatch.setattr(docs, "_actions_of", lambda dest: opened.append(dest) or real(dest))
+    assert docs.reference_hooks(SHA) is None
+    assert len(opened) == cap                                    # no more folders than the cap
+    # and of the cache root no more entries than its own bound are looked at
+    monkeypatch.setattr(docs, "_REFERENCE_ENTRIES", 0)
+    assert docs.reference_hooks(SHA) is None
+
+
+def test_a_file_named_like_a_folder_and_a_cache_that_is_not_there(tmp_path, monkeypatch):
+    root = _cache(tmp_path, monkeypatch)
+    (root / f"{SHA}-11111111").write_text("a file", encoding="utf-8")
+    assert docs.reference_hooks(SHA) is None
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "nowhere"))
+    assert docs.reference_hooks(SHA) is None
+
+
+def test_a_reference_too_big_to_read_is_not_read(tmp_path, monkeypatch):
+    root = _cache(tmp_path, monkeypatch)
+    _reference(root, f"{SHA}-11111111", [{"name": "On Ship Arrive"}])
+    assert docs.reference_hooks(SHA) == {"On Ship Arrive"}
+    monkeypatch.setattr(docs, "_JSON_CAP", 10)
+    assert docs.reference_hooks(SHA) is None
+    monkeypatch.setattr(docs, "_JSON_CAP", 1 << 20)
+    monkeypatch.setattr(docs, "_MANIFEST_CAP", 5)
+    assert docs.reference_hooks(SHA) is None
+
+
+@pytest.mark.symlinks
+def test_links_are_not_followed(tmp_path, monkeypatch):
+    # a folder that is a link to another build's reference would pass every size check
+    root = _cache(tmp_path, monkeypatch)
+    other = _reference(root, "ba9876543210-11111111", [{"name": "On Ship Damage"}])
+    (root / f"{SHA}-11111111").symlink_to(other, target_is_directory=True)
+    assert docs.reference_hooks(SHA) is None
+    real = _reference(root, f"{SHA}-22222222", [{"name": "On Frame"}])
+    (real / "scripting.json").unlink()
+    (real / "scripting.json").symlink_to(other / "scripting.json")
+    assert docs.reference_hooks(SHA) is None
+
+
+@pytest.mark.linux
+def test_a_fifo_in_the_cache_does_not_hold_a_launch(tmp_path, monkeypatch):
+    root = _cache(tmp_path, monkeypatch)
+    dest = _reference(root, f"{SHA}-11111111", [{"name": "On Frame"}])
+    (dest / docs.MANIFEST).unlink()
+    os.mkfifo(dest / docs.MANIFEST)
+    assert docs.reference_hooks(SHA) is None                    # returns: nothing is waited on
+
+
+def test_an_empty_cache_variable_means_the_home_folder_not_this_one(tmp_path, monkeypatch):
+    # XDG: empty counts as unset. Read as a path it is the current folder, which can be a
+    # checkout under test.
+    monkeypatch.setenv("XDG_CACHE_HOME", "")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    assert docs._cache_root() == tmp_path / "home" / ".cache" / "fso-harness" / "docs"
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    assert docs._cache_root() == tmp_path / "home" / ".cache" / "fso-harness" / "docs"
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+    monkeypatch.setattr(Path, "home", no_home)
+    assert docs.reference_hooks(SHA) is None                    # a launch goes on with the scan

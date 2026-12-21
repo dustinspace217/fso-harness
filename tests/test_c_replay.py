@@ -440,3 +440,23 @@ def test_a_silent_replay_of_a_sound_recording_says_so_and_an_empty_journal_launc
     r = record.replay(s.id, sound=False)
     assert r["sound"] is None and seen[-1].runtime_sec == 1800
     assert any("replayed silent" in w for w in r["warnings"])
+
+
+def test_replay_says_when_it_was_handed_other_hooks_than_the_recording(src):
+    # the hook list also depends on whether api_docs has made the build's reference since: a
+    # replay can then write kinds of record the recording could not (review of the hook-scan
+    # fix)
+    def hand(sess, hooks):
+        sess.switches["hooks"] = hooks
+        session.save(sess)
+    hand(src["src"], ["On Ship Arrive"])
+    hand(src["new"], ["On Ship Arrive", "On Message Received"])
+    r = record.replay(src["src"].id, speed=1000)
+    assert r["warnings"][-1] == ("the recording and this replay were not handed the same engine "
+                                 "hooks (On Message Received in one only): their event records "
+                                 "differ in kind")
+    hand(src["new"], ["On Ship Arrive"])
+    assert record.replay(src["src"].id, speed=1000)["warnings"] == ["software"]
+    # a recording from before the list was kept has nothing to compare
+    hand(src["src"], None)
+    assert record.replay(src["src"].id, speed=1000)["warnings"] == ["software"]

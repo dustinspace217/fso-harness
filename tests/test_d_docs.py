@@ -173,52 +173,12 @@ def test_a_launch_that_cannot_name_its_build_files_nothing(engine, monkeypatch):
     assert "could not hash the engine file" in e.value.message           # QA FR3-3
 
 
-# ---- the build's own hook list (a scan of the binary can miss a name) --------------------------
-def _reference(cache: Path, folder: str, actions, manifest=True) -> Path:
-    """Write a reference folder as api_docs leaves one: the three files and their sizes."""
-    dest = cache / "fso-harness" / "docs" / folder
-    dest.mkdir(parents=True)
-    files = {**GOOD, "scripting.json": json.dumps({"version": 2, "actions": actions}).encode()}
-    for name, data in files.items():
-        (dest / name).write_bytes(data)
-    if manifest:
-        sizes = {name: len(data) for name, data in files.items()}
-        (dest / docs.MANIFEST).write_text(json.dumps({"files": sizes}), encoding="utf-8")
-    return dest
-
-
-def test_the_reference_names_the_hooks_a_build_has(tmp_path, monkeypatch):
-    cache = tmp_path / "cache"
-    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
-    sha = "0123456789ab"
-    assert docs.reference_hooks(sha) is None                    # no reference for this build
-    _reference(cache, f"{sha}-11111111", [{"name": "On Message Received"}, {"name": "On Frame"}])
-    assert docs.reference_hooks(sha) == {"On Message Received", "On Frame"}
-    assert docs.reference_hooks("ba9876543210") is None         # another build's is not this one's
-    # what could become a path or a pattern is never looked up
-    for bad in (None, "", "*", "0123456789a", "0123456789ab-1", "../0123456789ab", "0123456789AB"):
-        assert docs.reference_hooks(bad) is None, bad
-
-
-def test_a_reference_that_is_incomplete_or_damaged_names_nothing(tmp_path, monkeypatch):
-    cache = tmp_path / "cache"
-    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
-    sha = "0123456789ab"
-    half = _reference(cache, f"{sha}-11111111", [{"name": "On Frame"}], manifest=False)
-    assert docs.reference_hooks(sha) is None                    # no manifest: generation cut off
-    (half / docs.MANIFEST).write_text(json.dumps({"files": {n: 1 for n in docs.FILES}}),
-                                      encoding="utf-8")
-    assert docs.reference_hooks(sha) is None                    # sizes do not match
-    for i, body in enumerate((b"not json", b"[]", b'{"actions": 5}', b'{"actions": [5]}',
-                              b'{"actions": [{"name": 5}]}', b'{"actions": []}')):
-        dest = cache / "fso-harness" / "docs" / f"{sha}-2222222{i}"
-        dest.mkdir()
-        files = {**GOOD, "scripting.json": body}
-        for name, data in files.items():
-            (dest / name).write_bytes(data)
-        (dest / docs.MANIFEST).write_text(
-            json.dumps({"files": {n: len(d) for n, d in files.items()}}), encoding="utf-8")
-    assert docs.reference_hooks(sha) is None                    # none of them names a hook
-    # one good reference among them is enough: hooks belong to the engine, not to the mod list
-    _reference(cache, f"{sha}-33333333", [{"name": "On Ship Arrive"}])
-    assert docs.reference_hooks(sha) == {"On Ship Arrive"}
+def test_what_api_docs_files_is_what_the_launch_reads_hooks_from(engine):
+    # the writer and the reader joined: a reference made by api_docs (engine faked, files as
+    # the engine shapes them) answers reference_hooks under the hash of the engine file
+    doc = {"version": 2, "actions": [{"name": "On Ship Arrive"}, {"name": "On Frame"}],
+           "elements": []}
+    engine["on_launch"]["scripting.json"] = json.dumps(doc, indent=2).encode()
+    docs.api_docs(engine["exe"], [])
+    assert docs.reference_hooks(features.file_sha12(Path(engine["exe"]))) == {
+        "On Ship Arrive", "On Frame"}

@@ -612,7 +612,8 @@ def _cfg_bridge_info(p: argparse.ArgumentParser) -> None:
           _cfg_bridge_info)
 def _cli_bridge_info(args: argparse.Namespace) -> dict:
     """CLI wrapper for launcher.bridge_info(); the hooks map says, per hook, installed, "not in
-    this build", or why it failed."""
+    this build" (the engine's own list), "not found in this build's file" (a scan's miss), "not
+    listed by the harness", or why it failed."""
     return launcher.bridge_info(args.id)
 
 
