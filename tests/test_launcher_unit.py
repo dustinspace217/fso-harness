@@ -1016,6 +1016,7 @@ def test_wait_for_players_reaches_the_bridge(tmp_runtime, monkeypatch, role, mos
     assert "-almission" not in launcher.build_argv(sess)
 
 
+@pytest.mark.linux                     # Windows refuses a match before the launch is asked for
 def test_cli_wait_for_players_reaches_the_request(monkeypatch):
     # through cli.main and _cli_launch, not only the parser: dropped there, a host starts alone
     got = {}
