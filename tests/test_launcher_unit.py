@@ -958,3 +958,56 @@ def test_a_host_may_follow_a_client_that_carries_no_mission(tmp_runtime, monkeyp
     _sess(role="client", match="m0a1b2c3d", port=7809, mission=None, extra_args=[])
     launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="host",
                                      pilot_mode="create"))
+
+
+# ---- issues #90 and #108: wait for players -------------------------------------------------------
+def test_a_waiting_host_picks_its_mission_itself(tmp_runtime, monkeypatch):
+    # -almission starts the mission at once and a mission in progress takes no one: a host that
+    # waits gets -startgame alone, and its bridge picks the mission on host setup
+    _match_alive(monkeypatch)
+    req = LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="host", mission="M-01",
+                        wait_for_players=2)
+    assert (req.multi_mission, req.multi_players, req.multi_launch) == ("M-01.fs2", 2, True)
+    s = _sess(mission="M-01", role="host", match="m0a1b2c3d", port=7808, extra_args=[],
+              switches={"multi_mission": req.multi_mission})
+    argv = launcher.build_argv(s)
+    assert "-startgame" in argv and "-almission" not in argv
+    alone = LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="host", mission="M-01")
+    assert (alone.multi_mission, alone.multi_players) == (None, None)
+
+
+@pytest.mark.linux
+@pytest.mark.parametrize("kw, said", [
+    ({"role": "standalone"}, "needs --mission on the session that starts the game"),
+    ({"role": "client", "pilot_mode": "create"}, "needs --mission"),
+    ({"role": "host", "pilot_mode": "create"}, "needs --mission"),
+    ({"role": "host", "pilot_mode": "create", "mission": "M-01", "wait_for_players": 1},
+     "--wait-for-players 1 is outside 2..12"),
+    ({"role": "host", "pilot_mode": "create", "mission": "M-01", "wait_for_players": 13},
+     "--wait-for-players 13 is outside 2..12"),
+    ({"match": None}, "--wait-for-players need --match")])
+def test_wait_for_players_is_refused_where_it_means_nothing(tmp_runtime, monkeypatch, kw, said):
+    _match_alive(monkeypatch)
+    with pytest.raises(HarnessError) as e:
+        launcher._validate(LaunchRequest(**{"binary": BINARY, "match": "m0a1b2c3d",
+                                            "wait_for_players": 2, **kw}))
+    assert e.value.code == EXIT_USAGE and said in e.value.message, e.value.message
+
+
+@pytest.mark.linux
+@pytest.mark.parametrize("role", ["host", "client"])
+def test_wait_for_players_reaches_the_bridge(tmp_runtime, monkeypatch, role):
+    _match_alive(monkeypatch)
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2: {"updated": False})
+    game = tmp_runtime.parent / "FS2"
+    game.mkdir()
+    monkeypatch.setenv("FS2PATH", str(game))
+    for n in (2, 12):
+        launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role=role,
+                                         pilot_mode="create", mission="M-01", wait_for_players=n))
+    sess, _ = launcher._prepare(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role=role,
+                                              pilot_mode="create", mission="M-01",
+                                              wait_for_players=3))
+    sw = json.loads((paths.channel_dir(session.prefs_dir(sess)) / "switches.txt").read_text())
+    assert (sw["multi_players"], sw["multi_mission"], sw["multi_launch"]) == (3, "M-01.fs2", True)
+    assert "-almission" not in launcher.build_argv(sess)

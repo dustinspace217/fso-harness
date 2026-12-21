@@ -602,20 +602,20 @@ live server; `status` shows `match_network: alive|dead` (`network` is `real|priv
 `status` and `list` show status `dead-network` for a dead match (a private match whose holder
 died, or an empty real match ended a day after creation). One server and
 one mission-carrying session per match; give the mission to the first client of a standalone
-game (a host given a mission starts it at once, before anyone can join). That client joins,
-becomes the game's host (`mp` MULTIPLAYER_HOST in its `mission` record; the standalone is the
-master), picks the mission on host setup and launches it: its `multi_mission` switch says
-`done` once the game is on the sync screen with that mission, or why not (the engine refusing
-the commit, a mission the game does not list, a server that never confirmed the pick). Launch
-the carrier as the first client and wait until its `multi_mission` switch reads `picking`
-before launching the others: the standalone makes the first player IN the host (launch order is
-not join order), and a second client given `--mission` is refused. Other clients must have joined before the commit:
-the bridge waits for any client still joining, but one that arrives after the commit is turned
-away by the engine (a game no longer forming takes no one), and nothing holds host setup open
-for clients not yet launched (issue #90). With a second player the briefing's commit is refused
-(COMMIT_MULTI_PLAYERS_NO_SHIPS: nothing assigns that player a ship), so an unattended
-standalone game runs with one player today. A client cannot carry the mission into a
-player-hosted match. The bridge presses Launch once every player reads "Ready To Enter
+game, or to the player who hosts. That client joins, becomes the game's host (`mp`
+MULTIPLAYER_HOST in its `mission` record; the standalone is the master), picks the mission on
+host setup and launches it: its `multi_mission` switch says `done` once the game is on the sync
+screen with that mission, or why not (the engine refusing the commit, a mission the game does
+not list, a server that never confirmed the pick). Launch the carrier as the first client and
+wait until its `multi_mission` switch reads `picking` before launching the others: the
+standalone makes the first player IN the host (launch order is not join order), and a second
+client given `--mission` is refused. For more than one player give the session that carries the
+mission `wait_for_players=N` (this player included, the standalone not): it holds host setup
+until N players are in, up to 5 minutes, then starts. Without it the mission starts within
+seconds, and the engine turns away whoever comes later. With two players or more the ships must
+be locked before anyone can commit the briefing: `skip_briefing` does that on the host, and on
+the other clients waits for it, so give it to every session. A client cannot carry the mission
+into a player-hosted match. The bridge presses Launch once every player reads "Ready To Enter
 Mission"; if one never does, a host that is not the master leaves it unpressed and says so in
 the heartbeat's errors (a press the standalone drops cannot be repeated). Host and client need
 `pilot: "create:<name>"`. The `dismiss_popups` switch leaves the "Joining netgame" box alone

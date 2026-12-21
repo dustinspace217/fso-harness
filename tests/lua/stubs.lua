@@ -212,6 +212,7 @@ function M.install()
 
 	FLIGHT_CONTROL_NORMAL, FLIGHT_CONTROL_LUA_FULL = "NORMAL", "FULL"
 	COMMIT_SUCCESS, COMMIT_FAIL = "COMMIT_SUCCESS", "COMMIT_FAIL"
+	COMMIT_MULTI_PLAYERS_NO_SHIPS = "COMMIT_MULTI_PLAYERS_NO_SHIPS"
 
 	ba = {
 		-- the engine's text by id; the stub's strings.tbl is the English text itself
@@ -332,7 +333,13 @@ function M.install()
 			end,
 			WarningCount = 0, ErrorCount = 0,
 		},
-		Briefing = { commitToMission = function() W.committed = true return COMMIT_SUCCESS end },
+		-- with two players or more the engine refuses until the ships are locked, with a popup
+		Briefing = { commitToMission = function()
+			W.commit_calls = (W.commit_calls or 0) + 1
+			if #(W.net_players or {}) > 1 and not W.locked then return COMMIT_MULTI_PLAYERS_NO_SHIPS end
+			W.committed = true
+			return COMMIT_SUCCESS
+		end },
 		MultiSync = { startCountdown = function() W.countdowns = (W.countdowns or 0) + 1 end },
 		-- Host setup (issue #89): the mission list as net_mission handles, and the commit.
 		-- The engine's behaviour the stub keeps: the netgame names a pick only when the test says
@@ -379,6 +386,14 @@ function M.install()
 				end,
 			}, { __index = function(_, k)
 				if k == "MissionFilename" then return W.netgame_mission or "" end
+				if k == "Locked" then return W.locked == true end
+			end,
+			-- Locked is the Lock button (multi_ts_lock_pressed): it does nothing from a player who
+			-- may not press it (W.may_lock false), and cannot unlock
+			__newindex = function(_, k, v)
+				if k ~= "Locked" then W.fatal = "wrote netgame." .. tostring(k) return end
+				W.lock_presses = (W.lock_presses or 0) + 1
+				if v and W.may_lock ~= false then W.locked = true end
 			end })
 		end,
 		},

@@ -923,7 +923,9 @@ matches):
   in pieces: the carrier's bridge saw 81 missions, picked, then saw 84 and picked again (a later
   packet had re-selected item 0). A second client launched 1 s after the carrier joined before
   the commit, and both reached the briefing, where `commitToMission` answered
-  COMMIT_MULTI_PLAYERS_NO_SHIPS on both: the second player had no ship, and nothing assigns one
+  COMMIT_MULTI_PLAYERS_NO_SHIPS on both. (Corrected the same day: the engine had given both
+  players ships; the code means the host has not locked them. See "Two players play" below.)
+  At the time this was read as: the second player had no ship, and nothing assigns one
   (team select is not automated). A second client launched 4 s later arrived after the commit
   and stayed on the join screen: a game no longer forming takes no one
   (`multi_eval_join_request`, JOIN_DENY_JR_STATE, multiutil.cpp). So a standalone game with more than one
@@ -939,6 +941,18 @@ matches):
   `mission_goal_fail_incomplete`, which writes the status directly and runs no hook. A traitor's
   `mission_goal_fail_all` is single-player only. Both GCC release builds hold the hook's name as
   one string, so the scan finds it.
+
+- **Two players play (2026-12-21, issues #90 and #108, the 2026-12-20 build, retail M-01).** The
+  engine gives every player a ship before the briefing (`multi_ts_assign_players_all`). With
+  more than one player it refuses each commit until the game's host has pressed Lock
+  (`multi_ts_commit_pressed`, multiteamselect.cpp), and answers COMMIT_MULTI_PLAYERS_NO_SHIPS.
+  Lua presses it with `ui.MultiGeneral.getNetGame().Locked = true` (`multi_ts_lock_pressed`: no
+  effect from a player who may not); the others read `Locked` true once the host's packet
+  arrives. The flag is cleared only at the mission's load, so a player who reaches the
+  briefing after the lock still sees it. A player host started with `-startgame` and no
+  `-almission` lands on host setup and stays there, as MULTIPLAYER_MASTER, so the bridge can wait
+  for players and pick the mission there, as it does for a standalone's host. A second client
+  launched 15 s after the first then joined, and both played, in both topologies.
 
 From the source, not run:
 - **Messages by machine.** A builtin message is queued on a machine only when it is for everyone

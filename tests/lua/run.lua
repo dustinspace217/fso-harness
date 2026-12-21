@@ -1553,6 +1553,125 @@ test("a_commit_the_engine_refuses_is_not_done_and_is_never_repeated_inside_its_p
 	eq(W.close_calls, 1, "and never committed twice")
 end)
 
+-- Issues #90 and #108: hold host setup until the players are in, then lock the ships.
+test("the_commit_waits_for_the_players_the_launch_asked_for", function(W)
+	local H = hosting(W, { multi_players = 3 })
+	W.server_confirms = 0
+	W.net_players = { "Host Setup" }
+	on_host_setup(W, H, 4000)                       -- 80 s: past the wait for list and server
+	eq(H.switch_status.multi_mission, "picking", "still waiting"); eq(W.close_calls, nil, "held")
+	W.net_players = { "Host Setup", "Joined" }
+	frames(H, 200)
+	eq(W.close_calls, nil, "two are not three")
+	W.net_players = { "Host Setup", "Joined", "Joining" }
+	frames(H, 200)
+	eq(W.close_calls, nil, "the third is in but still joining")
+	W.net_players[3] = "Joined"
+	frames(H, 2)
+	eq(W.close_calls, 1, "committed once all three are in")
+	frames(H, 110)
+	eq(H.switch_status.multi_mission, "done", "done")
+	has(table.concat(H.events, "\n"), "multi mission: 2 of 3 players are in", "each arrival is said")
+end)
+
+test("players_who_never_come_end_the_wait_by_name", function(W)
+	local H = hosting(W, { multi_players = 2 })
+	H.HOST_PLAYERS_WAIT_SEC = 0.5
+	W.server_confirms = 0
+	W.net_players = { "Host Setup" }
+	on_host_setup(W, H, 40)
+	eq(H.switch_status.multi_mission, "failed: only 1 of 2 players joined in 0.5 s; nothing was "
+		.. "committed", "said"); eq(W.close_calls, nil, "no commit")
+end)
+
+test("a_build_without_the_player_list_refuses_to_wait_and_picks_when_not_asked_to", function(W)
+	for _, n in ipairs({ 2, false }) do
+		W.mission_set = nil
+		local H = hosting(W, { multi_players = n or nil })
+		ui.MultiGeneral.NetPlayers = nil
+		on_host_setup(W, H, 5)
+		if n then
+			has(H.switch_status.multi_mission, "has no ui.MultiGeneral.NetPlayers", "said at once")
+			eq(W.mission_set, nil, "nothing picked")
+		else
+			eq(H.switch_status.multi_mission, "picking", "no wait asked for: it goes on")
+		end
+	end
+end)
+
+test("a_pick_lost_after_a_long_wait_for_players_is_made_again", function(W)
+	local H = hosting(W, { multi_players = 2 })
+	W.server_confirms = 0
+	W.net_players = { "Host Setup" }
+	on_host_setup(W, H, 4000)                       -- 80 s of waiting
+	W.netgame_mission = "Coop-1.fs2"
+	frames(H, 2)
+	eq(W.netgame_mission, "M-01.fs2", "picked again, not failed as late")
+	eq(H.switch_status.multi_mission, "picking", "still waiting for the player")
+end)
+
+test("a_player_host_picks_the_mission_too_when_it_waits_and_must_be_the_master", function(W)
+	local H = hosting(W, { multi_role = "host", multi_players = 2 })
+	W.mp_status = "MULTIPLAYER_MASTER"
+	W.server_confirms = 0
+	W.net_players = { "Host Setup", "Joined" }
+	on_host_setup(W, H, 220)
+	eq(W.committed_mission, "M-01.fs2", "committed"); eq(H.switch_status.multi_mission, "done", "done")
+end)
+
+test("a_player_host_that_is_not_the_master_does_not_pick", function(W)
+	local H = hosting(W, { multi_role = "host" })   -- the stub's part is MULTIPLAYER_HOST
+	on_host_setup(W, H, 5)
+	has(H.switch_status.multi_mission, "is not the game's host (MULTIPLAYER_HOST)", "said")
+	eq(W.mission_set, nil, "nothing picked")
+end)
+
+local function briefing(W, players, status)
+	W.state = "GS_STATE_MAIN_MENU"
+	W.mp_status = status or "MULTIPLAYER_HOST"
+	W.net_players = players
+	local H = boot(W, { multi_role = "client", skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	return H
+end
+
+test("with_two_players_the_ships_are_locked_before_the_commit", function(W)
+	local H = briefing(W, { "Briefing", "Briefing" })
+	frames(H, 10)
+	eq(W.lock_presses, 1, "locked once"); eq(W.commit_calls, 1, "one commit")
+	eq(H.switch_status.skip_briefing, "done", "and it was taken")
+end)
+
+test("a_player_who_may_not_lock_waits_for_the_host_and_then_commits", function(W)
+	local H = briefing(W, { "Briefing", "Briefing" }, "MULTIPLAYER_CLIENT")
+	W.may_lock = false
+	frames(H, 200)
+	eq(W.commit_calls, nil, "no commit before the lock")
+	truthy(W.lock_presses <= 5, "pressed at most once a second")
+	W.locked = true                                 -- the host's packet
+	frames(H, 1)
+	eq(W.commit_calls, 1, "commits"); eq(H.switch_status.skip_briefing, "done", "done")
+end)
+
+test("a_lock_that_never_comes_ends_in_the_engines_own_refusal", function(W)
+	local H = briefing(W, { "Briefing", "Briefing" }, "MULTIPLAYER_CLIENT")
+	H.BRIEFING_LOCK_SEC = 0.5
+	W.may_lock = false
+	frames(H, 60)
+	eq(W.commit_calls, 1, "tried once")
+	eq(H.switch_status.skip_briefing, "failed: commitToMission -> " .. tostring(
+		COMMIT_MULTI_PLAYERS_NO_SHIPS), "says which")
+end)
+
+test("one_player_and_single_player_never_touch_the_lock", function(W)
+	local H = briefing(W, { "Briefing" })
+	frames(H, 10)
+	eq(W.lock_presses, nil, "alone"); eq(H.switch_status.skip_briefing, "done", "committed")
+	W.mp_status = "SINGLEPLAYER"; W.net_players = { "Briefing", "Briefing" }
+	W.state = "GS_STATE_MAIN_MENU"; frames(H, 1); W.state = "GS_STATE_BRIEFING"; frames(H, 10)
+	eq(W.lock_presses, nil, "nor in single player"); eq(W.commit_calls, 2, "committed again")
+end)
+
 test("a_player_stuck_joining_ends_the_wait_by_name", function(W)
 	local H = hosting(W)
 	H.HOST_SETUP_WAIT_SEC = 0.5

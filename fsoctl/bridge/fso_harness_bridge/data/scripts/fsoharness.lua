@@ -1919,7 +1919,8 @@ local function a_player_is_joining()
 end
 
 -- Whether as many players are in as the launch asked to wait for (switches.multi_players;
--- issues #90, #108). Once the mission is committed the game takes no one else.
+-- issues #90, #108). Once the mission is committed the game takes no one else. Asked only on a
+-- build with the player list (the host-setup hook refuses the others by name).
 local function enough_players(P)
 	local want = tonumber(H.switches.multi_players)
 	if not want then return true end
@@ -2067,6 +2068,11 @@ H.on_state("GS_STATE_MULTI_HOST_SETUP", function()
 				.. " (FSO 2024-04); pick the mission on host setup yourself")
 			return
 		end
+	end
+	if H.switches.multi_players and not H.player_states() then
+		H.set_switch("multi_mission", "failed: this engine has no ui.MultiGeneral.NetPlayers (FSO "
+			.. "2024-04), so the players cannot be counted; launch without --wait-for-players")
+		return
 	end
 	H.switch_status.multi_mission = "picking"       -- once: a re-entry does not start a second
 	local P = { want = want, start = H.now_real(), picks = 0, lengths = "", count_at = H.now_real() }
