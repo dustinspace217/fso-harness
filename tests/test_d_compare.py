@@ -249,7 +249,7 @@ def test_compare_runs_default_to_xvfb(monkeypatch):
     monkeypatch.setattr(compare.launcher, "stop", lambda sid: None)
     assert compare._run_once("/a", {}, [], "opengl") == {
         "id": "s1", "renderer": "opengl", "display_server": "xvfb", "repeatability": None,
-        "warnings": ["w"], "snapshots": {"t": "snap"}}
+        "warnings": ["w"], "snapshots": {"t": "snap"}, "step_outcome": None}
     compare._run_once("/a", {"display": "auto"}, [], "opengl")
     monkeypatch.setattr(compare.platform, "NAME", "windows")     # QA XFA-1/XFK-1
     compare._run_once("/a", {}, [], "opengl")
@@ -492,3 +492,126 @@ def test_a_launch_that_is_not_an_object_is_a_usage_error():
         compare._launch_object("[]")
     assert e.value.code == compare.EXIT_USAGE
     assert compare._launch_object('{"mission": "x"}') == {"mission": "x"}
+
+
+def test_a_step_that_ends_otherwise_is_a_finding_of_its_run_not_a_failure(monkeypatch):
+    # issue #85 review C85-1: a pilot step that collides in one run is what compare is for;
+    # the run keeps its snapshots so far, is stopped, and the other run still goes ahead
+    stopped = []
+    monkeypatch.setattr(compare.launcher, "launch",
+                        lambda req: {"id": "s1", "renderer": "opengl", "warnings": []})
+    monkeypatch.setattr(compare.launcher, "stop", stopped.append)
+    reply = {"stopped_because": "collision"}
+
+    def run(sid, steps):
+        raise HarnessError(9, "scenario step 2 (pilot) stopped "
+                           "because 'collision', not 'time': the steps after it did not run",
+                           details={"step": 2, "reply": reply, "outcome": True,
+                                    "snapshots": {"t0": "snap"}})
+    monkeypatch.setattr(compare.scenario, "run", run)
+    r = compare._run_once("/a", {}, [], "opengl")
+    assert r["snapshots"] == {"t0": "snap"} and stopped == ["s1"]
+    assert r["step_outcome"] == {"step": 2, "reply": reply, "message": "scenario step 2 (pilot) "
+                                 "stopped because 'collision', not 'time': the steps after it "
+                                 "did not run"}
+    v = compare._verdict({**r, "display_server": "x"}, {**_run("b", t0=_state()),
+                         "display_server": "x"}, {}, compare._DEFAULT_TOL)
+    assert v["identical_within_tolerance"] is False
+    assert v["not_identical_because"][0].startswith("run a: scenario step 2 (pilot) stopped")
+
+
+def test_any_other_step_error_still_ends_the_comparison(monkeypatch):
+    monkeypatch.setattr(compare.launcher, "launch",
+                        lambda req: {"id": "s1", "renderer": "opengl", "warnings": []})
+    monkeypatch.setattr(compare.launcher, "stop", lambda sid: None)
+
+    def run(sid, steps):
+        raise HarnessError(7, "advance pauses the game", details={"step": 0, "snapshots": {}})
+    monkeypatch.setattr(compare.scenario, "run", run)
+    with pytest.raises(HarnessError) as e:
+        compare._run_once("/a", {}, [], "opengl")
+    assert e.value.code == 7 and e.value.details["step"] == 0
+
+
+def _outcome(step, why="collision"):
+    return {"step": step, "message": f"scenario step {step} (pilot) stopped because {why!r}, "
+            "not 'time': the steps after it did not run", "reply": {"stopped_because": why}}
+
+
+def test_compare_reports_both_runs_step_outcomes(fake_runs, monkeypatch):
+    # G85-10 a/b: the reply carries both runs' outcomes and the verdict names run b's
+    once = compare._run_once
+    monkeypatch.setattr(compare, "_run_once",
+                        lambda *a: {**once(*a), "step_outcome": _outcome(1) if a[0] == "/b"
+                                    else None})
+    fake_runs({"t": _state()}, {"t": _state()})
+    r = _compare()
+    assert r["step_outcomes"] == {"a": None, "b": _outcome(1)}
+    assert r["not_identical_because"] == [f"run b: {_outcome(1)['message']} (step_outcomes)"]
+
+
+def test_the_same_ending_in_both_runs_is_one_line_and_no_snapshot_is_explained():
+    # G85-6
+    a = {**_run("sa000000"), "display_server": "x", "step_outcome": _outcome(2)}
+    b = {**_run("sb000000"), "display_server": "x", "step_outcome": _outcome(2)}
+    why = compare._verdict(a, b, {}, compare._DEFAULT_TOL)["not_identical_because"]
+    assert why == [f"both runs: {_outcome(2)['message']} (step_outcomes)",
+                   "no snapshot was taken by both runs; a step ended the run before its "
+                   "snapshots (step_outcomes)"]
+    b["step_outcome"] = _outcome(2, "player_dead")
+    why = compare._verdict(a, b, {}, compare._DEFAULT_TOL)["not_identical_because"]
+    assert why[:2] == [f"run a: {_outcome(2)['message']} (step_outcomes)",
+                       f"run b: {_outcome(2, 'player_dead')['message']} (step_outcomes)"]
+
+
+def test_renderer_compare_warns_of_a_step_outcome(tmp_runtime, monkeypatch):
+    sb = session.new_session(kind="game", binary="/bin/true", fs2path="/tmp", mods=[],
+                             mission=None, renderer="vulkan", width=1, height=1, switches={},
+                             allow_eval=False, extra_args=[])
+    runs = [{**_run("sa000000", t=_state()), "display_server": "x", "warnings": []},
+            {**_run(sb.id, t=_state()), "display_server": "x", "warnings": [],
+             "step_outcome": _outcome(0)}]
+    monkeypatch.setattr(compare, "_run_once", lambda *a: runs.pop(0))
+    monkeypatch.setattr(compare.programs, "find", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(compare, "diff_images", lambda a, b, out: {"mean_abs_diff": 0.0,
+                                                                   "diff_image": out})
+    r = compare.renderer_compare("/a", {}, [{"snapshot": "t"}])
+    assert r["step_outcomes"] == {"opengl": None, "vulkan": _outcome(0)}
+    assert r["warnings"] == [f"vulkan: {_outcome(0)['message']}"]
+
+
+def test_a_finished_runs_outcome_survives_the_other_runs_error(monkeypatch):
+    # G85-7
+    runs = iter([{**_run("sa000000"), "warnings": [], "step_outcome": _outcome(1)}])
+
+    def run_once(binary, launch, steps, renderer):
+        r = next(runs, None)
+        if r is None:
+            raise HarnessError(EXIT_ENGINE, "engine gone")
+        return r
+    monkeypatch.setattr(compare, "_run_once", run_once)
+    with pytest.raises(HarnessError) as e:
+        compare._run_both({"a": ("/a", "opengl"), "b": ("/b", "opengl")}, {}, [],
+                          compare._DEFAULT_TOL)
+    assert e.value.details["run"] == "b" and e.value.details["step_outcomes"] == {"a": _outcome(1)}
+
+
+def test_a_step_outcome_survives_a_stop_that_fails(monkeypatch):
+    # W85-4: the run ended with a step outcome, then launcher.stop raised
+    monkeypatch.setattr(compare.launcher, "launch",
+                        lambda req: {"id": "s1", "renderer": "opengl", "warnings": []})
+
+    def stop(sid):
+        raise HarnessError(EXIT_ENGINE, "stop failed")
+    monkeypatch.setattr(compare.launcher, "stop", stop)
+
+    def run(sid, steps):
+        raise HarnessError(9, _outcome(3)["message"],
+                           details={"step": 3, "reply": {"stopped_because": "collision"},
+                                    "outcome": True, "snapshots": {}})
+    monkeypatch.setattr(compare.scenario, "run", run)
+    with pytest.raises(HarnessError) as e:
+        compare._run_both({"a": ("/a", "opengl"), "b": ("/b", "opengl")}, {}, [],
+                          compare._DEFAULT_TOL)
+    assert e.value.message == "stop failed" and e.value.details["run"] == "a"
+    assert e.value.details["step_outcomes"]["a"]["step"] == 3

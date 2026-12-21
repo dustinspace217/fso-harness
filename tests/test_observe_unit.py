@@ -284,6 +284,20 @@ def test_read_verbs_refuse_bad_ranges(obs, call):
     assert e.value.code == EXIT_USAGE and sent == []
 
 
+def test_the_budget_advance_picks_is_always_one_it_would_accept(obs):
+    # the cap on an explicit timeout and the default budget come from one function: whatever
+    # advance() sends for the longest run, check_advance takes as an explicit timeout. As two
+    # copies of the formula, a changed default left the cap behind (review of PR #101, RA-1).
+    s, sent, _, _ = obs
+    observe.advance(s.id, observe.Advance(seconds=observe._ADVANCE_MAX_SEC))
+    budget = sent[-1][2]
+    assert budget == observe._ADVANCE_TIMEOUT_MAX
+    longest = observe.Advance(seconds=observe._ADVANCE_MAX_SEC, timeout=budget)
+    assert observe.check_advance(longest) is None
+    with pytest.raises(HarnessError):
+        observe.check_advance(observe.Advance(seconds=observe._ADVANCE_MAX_SEC, timeout=budget + 1))
+
+
 def test_advance_sends_its_request_with_a_matching_timeout(obs):
     s, sent, _, _ = obs
     observe.advance(s.id, observe.Advance(seconds=5, interrupts=["death:Alpha 2", "player_hit"],
