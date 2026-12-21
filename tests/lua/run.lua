@@ -1574,13 +1574,32 @@ test("the_commit_waits_for_the_players_the_launch_asked_for", function(W)
 	has(table.concat(H.events, "\n"), "multi mission: 2 of 3 players are in", "each arrival is said")
 end)
 
+test("a_commit_sent_late_in_the_wait_still_gets_its_answer", function(W)
+	for _, taken in ipairs({ true, false }) do
+		W.close_calls = nil
+		local H = hosting(W, { wait_for_players = 2 })
+		H.HOST_PLAYERS_WAIT_SEC, H.HOST_COMMIT_WAIT_SEC = 3, 6
+		W.server_confirms, W.commit_refused = 0, true
+		W.net_players = { "Host Setup", "Joined" }
+		on_host_setup(W, H, 110)
+		eq(W.close_calls, 1, "committed")
+		W.net_players[2] = nil
+		frames(H, 200)                              -- past the wait, within the commit's own time
+		eq(H.switch_status.multi_mission, "picking", "not failed yet")
+		if taken then W.state = "GS_STATE_MULTI_MISSION_SYNC" end
+		frames(H, 300)
+		eq(H.switch_status.multi_mission, taken and "done" or "failed: only 1 of 2 players are in "
+			.. "after 3 s; an earlier commit was not taken", "as it went")
+	end
+end)
+
 test("players_who_never_come_end_the_wait_by_name", function(W)
 	local H = hosting(W, { wait_for_players = 2 })
 	H.HOST_PLAYERS_WAIT_SEC = 0.5
 	W.server_confirms = 0
 	W.net_players = { "Host Setup" }
 	on_host_setup(W, H, 40)
-	eq(H.switch_status.multi_mission, "failed: only 1 of 2 players joined in 0.5 s; nothing was "
+	eq(H.switch_status.multi_mission, "failed: only 1 of 2 players are in after 0.5 s; nothing was "
 		.. "committed", "said"); eq(W.close_calls, nil, "no commit")
 end)
 
@@ -1642,6 +1661,7 @@ test("a_player_who_leaves_as_the_commit_is_taken_does_not_make_it_a_failure", fu
 		W.net_players[2] = nil; frames(H, wait)
 		W.state = "GS_STATE_MULTI_MISSION_SYNC"; frames(H, 110)
 		eq(H.switch_status.multi_mission, "done", "the mission is starting, and it says so: " .. wait)
+		has(H.last_error, "multi mission: the game started with 1 of the 2 players", "short: " .. wait)
 		eq(W.close_calls, 1, "once")
 	end
 end)
@@ -1811,6 +1831,26 @@ test("an_observer_whose_state_is_never_updated_only_delays_the_lock", function(W
 	eq(W.lock_presses, nil, "the observer gets its grace")
 	frames(H, 20)
 	eq(W.lock_presses, 1, "then the ships are locked"); eq(H.switch_status.skip_briefing, "done", "ok")
+	has(table.concat(H.events, "\n"), "locked the ships (an observer is in the game", "and says so")
+end)
+
+test("the_observers_time_is_not_reported_as_a_missing_lock", function(W)
+	W.observers = { [3] = true }
+	local H = briefing(W, { "Briefing", "Slot Ack", "Slot Ack" })
+	H.OBSERVER_GRACE_SEC, H.BRIEFING_LOCK_SEC = 2, 1
+	frames(H, 30)                                   -- 0.6 s
+	W.net_players[2] = "Briefing"
+	frames(H, 60)                                   -- past the report's time, within the grace
+	eq(H.last_error, nil, "nothing is wrong"); eq(W.lock_presses, nil, "still its time")
+	frames(H, 60)
+	eq(H.switch_status.skip_briefing, "done", "then locked and committed")
+end)
+
+test("a_briefing_left_while_waiting_for_the_lock_says_so", function(W)
+	local H = briefing(W, { "Briefing", "Slot Ack" })
+	frames(H, 20)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"; frames(H, 1)
+	has(H.switch_status.skip_briefing, "left before the ships were locked", "not 'not shown'")
 end)
 
 test("an_engine_from_before_the_multiplayer_commit_never_has_its_lock_read", function(W)

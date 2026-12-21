@@ -1024,3 +1024,11 @@ def test_cli_wait_for_players_reaches_the_request(monkeypatch):
     cli.main(["launch", "--match", "m0a1b2c3d", "--role", "host", "--mission", "M-01",
               "--wait-for-players", "3"])
     assert got["req"].wait_for_players == 3
+
+
+@pytest.mark.parametrize("port, ok", [(launcher.PORT_MIN - 1, False), (launcher.PORT_MIN, True),
+                                      (launcher.PORT_MAX, True), (launcher.PORT_MAX + 1, False)])
+def test_the_port_limits_are_themselves_allowed(port, ok):
+    req = LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="host", port=port)
+    with contextlib.nullcontext() if ok else pytest.raises(HarnessError, match="is outside"):
+        launcher._check_multi_values(req)

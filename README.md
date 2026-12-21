@@ -673,9 +673,10 @@ sandbox. Rules in your own WirePlumber or pipewire-pulse configuration (`stream.
 after the sound had played, and nothing catches it for capture.
 
 Limits of this version: one server (standalone or host) and one mission-carrying session per
-match. A client must be in before the mission starts: after that the engine turns it away, and
-joining a mission already running is not supported (tried once: the client never got in). So with
-more than one player give the session that carries the mission `--wait-for-players N`: it holds
+match. A client must be in before the mission's commit: from there until the mission runs the engine
+refuses joins, and joining a running one is not supported (the engine takes the client, but the
+one time it was tried it never got past the join screen). So with more than one player give the
+session that carries the mission `--wait-for-players N`: it holds
 host setup until N are in, then starts; the standalone's web panel (basic auth on its `/api/1/...`
 paths) never runs with the engine's `admin`/`admin` default or its empty document root (with no
 `+webui_root` the engine serves the whole filesystem unguarded; each standalone gets an empty

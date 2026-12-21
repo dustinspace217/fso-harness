@@ -614,18 +614,19 @@ standalone makes the first player IN the host (launch order is not join order), 
 client given `--mission` is refused. `wait_for_players=N` (this player included; a standalone
 and observers not) holds host setup until N players are in, up to 5 minutes, then starts, or
 fails by name (at once when the mission has fewer seats). Without it the mission starts within
-seconds, and whoever comes later does not get in, not even once it runs. N is at most 12, 11 on
-a standalone; the harness's own cap is 3 sessions at a time (`FSO_HARNESS_MAX_SESSIONS`), and a
-standalone is one of them. A `role="host"` that waits plays with the lower of its own and the
-mission's respawn limits (one that does not gets 99, which `-almission` sets). With two players
-or more the ships must be locked before a briefing can be committed: `skip_briefing` does that
-on the host (in team-versus-team, on each team's captain) once every player is on a briefing
-screen, and on the others waits for it (after 2 minutes the heartbeat's errors say what for),
-so give it to every player. Do not press Lock earlier yourself (`getNetGame().Locked = true`):
-a machine that gets it before its own briefing screen is up crashes. A client cannot carry the
-mission into a player-hosted match. The bridge presses Launch once every player reads "Ready To
-Enter Mission"; when one is not after 60 s it says so in the heartbeat's errors and keeps
-waiting. Host and client need
+seconds, and a client that comes later is refused, or (once it runs) stuck on the join screen.
+N is at most 12, 11 on a standalone; the harness's own cap is 3 sessions at a time
+(`FSO_HARNESS_MAX_SESSIONS`), and a standalone is one of them. A `role="host"` that waits plays
+with the lower of its own and the mission's respawn limits (one that does not gets 99, which
+`-almission` sets). With two players or more the ships must be locked before a briefing can be
+committed: `skip_briefing` does that on the host (in team-versus-team, on each team's captain)
+once every player is on a briefing screen (an observer's screen cannot be known: with one in
+the game it waits ten seconds more), and on the others waits for it (after 2 minutes the
+heartbeat's errors say what for), so give it to every player. Do not press Lock earlier
+yourself (`getNetGame().Locked = true`): a machine that gets it before its own briefing screen
+is up crashes. A client cannot carry the mission into a player-hosted match. The bridge presses
+Launch once every player reads "Ready To Enter Mission"; when one is not after 60 s it says so
+in the heartbeat's errors and keeps waiting. Host and client need
 `pilot: "create:<name>"`. The `dismiss_popups` switch leaves the "Joining netgame" box alone
 (its only button is Cancel) and a cancelled join is final. Hostnames still resolve inside a
 private match (the host's resolver answers over a local socket) but nothing can be sent to the

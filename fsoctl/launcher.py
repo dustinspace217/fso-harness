@@ -1152,7 +1152,7 @@ def _check_multi_values(req: LaunchRequest) -> None:
                            "the engine silently remaps ports below 1024 and wraps larger ones; "
                            "leave --port unset to take the next free one")
     if req.wait_for_players is not None:
-        if req.role == "standalone" or not req.mission:
+        if not req.mission:                 # so never a standalone: _check_role refuses it one
             raise HarnessError(EXIT_USAGE, "--wait-for-players needs --mission on the session that "
                                "starts the game", "give both to the host, or to the first client "
                                "of a standalone game")

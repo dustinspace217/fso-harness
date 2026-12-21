@@ -351,7 +351,7 @@ def _all_play(engine_env, m, first: str, players: int = 2, **opts) -> dict:
         assert out["hb"][0]["switches"]["multi_mission"] == "done", out["hb"][0]
         assert _pressed_when_ready(ids[0])
         if slow:
-            assert game.lua(ids[-1], "return FSOH_STALLED")["value"] is True      # it did stall
+            assert game.lua(ids[-1], "return FSOH_STALLED")["value"] == "true"    # it did stall
         return out
     finally:
         for i in reversed(ids):

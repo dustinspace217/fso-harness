@@ -1749,7 +1749,7 @@ end
 
 -- The state text of every player the game lists, this one included and a standalone left out
 -- (net_player_h::isValid), then the same without the observers (the engine's own count of
--- players, multi_num_players, leaves those out); nil on a build without the list (FSO before
+-- players, multi_num_players, leaves the permanent ones out); nil on a build without the list (FSO before
 -- 2024-04-07). State and Observer came with the handle itself (2024-04-02).
 function H.player_states()
 	if not (H.lib_has(ui, "MultiGeneral") and H.lib_has(ui.MultiGeneral, "NetPlayers")) then
@@ -2006,6 +2006,11 @@ local function host_setup_committed(P, now)
 	P.synced_at = P.synced_at or now
 	if now - P.synced_at < H.HOST_SETUP_SETTLE_SEC then return false end
 	H.set_switch("multi_mission", "done")
+	local full = count_players(P)
+	if not full then                                -- one left as the commit was taken
+		H.note_error("multi mission: the game started with " .. P.players .. " of the "
+			.. H.switches.wait_for_players .. " players to wait for")
+	end
 	H.event("multi mission: " .. P.file .. " committed, and still named on " .. state)
 	return true
 end
@@ -2059,8 +2064,11 @@ local function host_setup_tick(P)
 	if not full then
 		P.full_at = nil                         -- whoever comes instead gets the whole joining wait
 		if now - P.confirmed_at < H.HOST_PLAYERS_WAIT_SEC then return false end
+		-- a commit already sent may still be answered by a standalone: give it its time
+		if P.commits and now - P.last_commit < H.HOST_COMMIT_WAIT_SEC then return false end
 		return host_setup_fail("only " .. P.players .. " of " .. H.switches.wait_for_players
-			.. " players joined in " .. H.HOST_PLAYERS_WAIT_SEC .. " s; nothing was committed")
+			.. " players are in after " .. H.HOST_PLAYERS_WAIT_SEC .. " s; " .. (P.commits
+				and "an earlier commit was not taken" or "nothing was committed"))
 	end
 	P.full_at = P.full_at or now
 	local settled, joining = now - P.count_at >= H.HOST_SETUP_SETTLE_SEC, a_player_is_joining()
@@ -2269,11 +2277,13 @@ local function lock_ships(P)
 		P.pressed = now
 		net.Locked = true
 		if net.Locked then                          -- else it is not this player's to press
-			H.event("skip briefing: locked the ships")
+			H.event("skip briefing: locked the ships" .. (grace > 0 and (" (an observer is in the "
+				.. "game: its screen is not known, so it was given " .. grace .. " s)") or ""))
 			return true
 		end
 	end
-	if not P.told and now - P.start >= H.BRIEFING_LOCK_SEC then
+	local waits = briefed and now - P.briefed_at < grace      -- only for the observer's time
+	if not P.told and not waits and now - P.start >= H.BRIEFING_LOCK_SEC then
 		P.told = true
 		H.note_error("skip briefing: the ships are not locked after " .. H.BRIEFING_LOCK_SEC
 			.. " s (" .. (briefed and "the game's host, or this team's captain, has not pressed Lock"
@@ -2287,7 +2297,13 @@ H.on_state("GS_STATE_BRIEFING", function()
 	local seen, lock = 0, {}
 	H.timers[#H.timers + 1] = {
 		tick = function()
-			if H.state_name() ~= "GS_STATE_BRIEFING" then return true end
+			if H.state_name() ~= "GS_STATE_BRIEFING" then
+				if lock.start and H.switch_status.skip_briefing == "pending" then
+					H.set_switch("skip_briefing", "left before the ships were locked: another "
+						.. "commit, or the game went elsewhere")
+				end
+				return true
+			end
 			-- Count only frames the briefing screen itself ran: on a dialog frame a popup is up over
 			-- it, and committing then would act underneath the popup (QA finding CR-11).
 			if H.in_dialog then return false end
