@@ -484,6 +484,14 @@ def test_a_launch_names_a_remedy_that_can_work(tmp_runtime):
     # the folder named is the one a launch looks at, wherever XDG_CACHE_HOME puts it (QA HW-4)
     assert note("cut").startswith(head + f"the API reference cache ({docs._cache_root()}) "
                                   "holds more entries than a launch looks at")
+    # with no home folder to name, the text still says which folder is meant
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(docs, "_cache_root", no_home)
+        assert note("cut").startswith(head + "the API reference cache (fso-harness/docs in the "
+                                      "user's cache folder) holds more entries")
     # a sandboxed session is told no tool, whatever the cache holds
     for unread in (None, "unusable", "cut"):
         assert note(unread, network="sandbox") == head + launcher._HOOK_REMEDY["sandbox"]
