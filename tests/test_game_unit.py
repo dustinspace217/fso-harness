@@ -57,6 +57,7 @@ def test_call_on_dead_engine_is_engine_error(tmp_runtime, monkeypatch):
     s.status, s.exit_info = "exited", {"returncode": -9, "signal": "SIGKILL", "at": 0}
     session.save(s)
     monkeypatch.setattr(game.launcher.scope, "is_active", lambda unit: False)
+    monkeypatch.setattr(game.launcher.scope, "is_gone", lambda unit: True)   # Windows asks (#87)
     with pytest.raises(HarnessError) as e:
         game.state(s.id)
     assert e.value.code == EXIT_ENGINE and "SIGKILL" in e.value.message

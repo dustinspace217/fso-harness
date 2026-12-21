@@ -236,6 +236,7 @@ def test_the_launch_records_the_engine_and_still_the_path_it_was_given(tmp_path,
     monkeypatch.setenv("FS2PATH", str(fs2))
     monkeypatch.setattr(launcher.bridge_install, "install", lambda path: {"updated": False})
     monkeypatch.setattr(launcher, "check_capacity", lambda: [])
+    monkeypatch.setattr(launcher.scope, "state", lambda unit: "inactive")       # issue #87
     binary = make(tmp_path / "r")
     sess = launcher._prepare(LaunchRequest(binary=binary))[0]
     sess = session.load(sess.id)
@@ -324,6 +325,7 @@ def test_a_release_launched_with_sound_is_checked_by_its_engine(tmp_path, tmp_ru
     monkeypatch.setenv("FS2PATH", str(fs2))
     monkeypatch.setattr(launcher.bridge_install, "install", lambda path: {"updated": False})
     monkeypatch.setattr(launcher, "check_capacity", lambda: [])
+    monkeypatch.setattr(launcher.scope, "state", lambda unit: "inactive")       # issue #87
     monkeypatch.setattr(sound, "create_sink", lambda sid: 1)
     asked = []
     monkeypatch.setattr(sound, "check_device_names", lambda *args: asked.append(args))

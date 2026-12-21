@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from fsoctl import cli, features, launcher, record, scope, session
+from fsoctl import cli, features, launcher, record, session
 from fsoctl.errors import EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
 
@@ -20,7 +20,7 @@ def fs2(tmp_path, monkeypatch):
     d = tmp_path / "FS2"
     d.mkdir()
     monkeypatch.setenv("FS2PATH", str(d))
-    monkeypatch.setattr(scope, "active_units", lambda: [])
+    monkeypatch.setattr(launcher.scope, "active_units", lambda: [])   # the platform's (issue #87)
     return d
 
 
