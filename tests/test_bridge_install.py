@@ -1,12 +1,13 @@
 import pytest
 
-from fsoctl import bridge_install, paths, scope
+from fsoctl import bridge_install, paths
 
 
 @pytest.fixture(autouse=True)
 def no_running_scopes(monkeypatch):
     """Unit tier: never ask the real systemd (an engine test elsewhere may be running)."""
-    monkeypatch.setattr(scope, "active_units", lambda: [])
+    # bridge_install.scope, not fsoctl.scope: on Windows the product uses win_scope (issue #87)
+    monkeypatch.setattr(bridge_install.scope, "active_units", lambda: [])
 
 
 def test_install_copies_and_stamps(tmp_runtime, tmp_path):

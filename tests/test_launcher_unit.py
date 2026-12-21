@@ -113,6 +113,7 @@ def test_stop_is_idempotent_on_a_dead_scope(tmp_runtime, monkeypatch):
     s.status = "running"
     session.save(s)
     monkeypatch.setattr(launcher.scope, "state", lambda unit: "inactive")
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: True)          # issue #87
     monkeypatch.setattr(launcher.scope, "stop", lambda unit, timeout=20: None)   # issue #87
     first = launcher.stop(s.id)
     second = launcher.stop(s.id)
@@ -124,6 +125,7 @@ def _stop_with_a_failing_last_write(monkeypatch, error):
     s.status = "running"
     session.save(s)
     monkeypatch.setattr(launcher.scope, "state", lambda unit: "inactive")
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: True)          # issue #87
     monkeypatch.setattr(launcher.scope, "stop", lambda unit, timeout=20: None)   # issue #87
 
     def fails(sid, change):
@@ -193,6 +195,7 @@ def test_stop_still_stops_the_group_when_its_marker_cannot_be_written(tmp_runtim
         return real(self, *arguments, **keywords)
     monkeypatch.setattr(pathlib.Path, "touch", touch)
     monkeypatch.setattr(launcher.scope, "stop", lambda unit, *a: stopped.append(unit))
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: True)          # issue #87
     out = launcher.stop(s.id)
     assert stopped == [s.scope] and out["status"] == "stopped"
     assert "stop marker could not be written" in out["note"]

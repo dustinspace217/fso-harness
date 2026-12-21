@@ -650,6 +650,7 @@ _SLOW_RUNNER = ("import signal, sys, time\n"
                 "signal.signal(signal.SIGTERM, bye)\nprint('ready', flush=True)\ntime.sleep(30)\n")
 
 
+@pytest.mark.real_scope    # signals or reads the group of its own child process (issue #87)
 def test_stop_ends_the_runner_before_stopping_the_scope(tmp_runtime, scopes, monkeypatch):
     # The stand-in runner takes 0.5 s to exit after SIGTERM (like a real one reaping its engine):
     # the scope stop must wait for it, and must not wait the whole 25 s either (QA TA-2, MU-5).
@@ -682,6 +683,7 @@ def test_stop_ends_the_runner_before_stopping_the_scope(tmp_runtime, scopes, mon
         proc.wait()
 
 
+@pytest.mark.real_scope    # signals or reads the group of its own child process (issue #87)
 def test_stop_leaves_a_pid_outside_the_scope_alone(tmp_runtime, scopes):
     # runner_pid is stored; after a reboot or a long gap the number can belong to anyone.
     proc = subprocess.Popen(["sleep", "30"])
@@ -697,6 +699,7 @@ def test_stop_leaves_a_pid_outside_the_scope_alone(tmp_runtime, scopes):
         proc.wait()
 
 
+@pytest.mark.real_scope    # signals or reads the group of its own child process (issue #87)
 def test_stop_waits_a_bounded_time_for_a_runner_that_ignores_sigterm(tmp_runtime, scopes,
                                                                        monkeypatch, capsys):
     code = ("import signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
@@ -730,6 +733,7 @@ def test_cgroup_scope_match_is_exact(text, expected):
 
 
 
+@pytest.mark.real_scope    # signals or reads the group of its own child process (issue #87)
 def test_stop_survives_a_runner_it_may_not_signal(tmp_runtime, scopes, monkeypatch):
     # QA TA-3: os.kill raising PermissionError must not keep the scope from being stopped.
     s = _mk(status="running")
@@ -760,6 +764,7 @@ def test_gone_reads_the_state_after_the_last_paren(tmp_path, monkeypatch, stat_t
     assert launcher.procs.gone(123) is gone
 
 
+@pytest.mark.real_scope    # signals or reads the group of its own child process (issue #87)
 def test_gone_and_in_scope_on_a_pid_that_does_not_exist():
     # QA MU-2/MU-4: a missing pid is gone, and never "in scope" (it must not be signalled).
     missing = 2 ** 22 + 7          # above the kernel's pid_max ceiling (4194304)
@@ -767,6 +772,7 @@ def test_gone_and_in_scope_on_a_pid_that_does_not_exist():
     assert launcher.procs.in_group(missing, "fso-harness-sab12") is False
 
 
+@pytest.mark.real_scope    # signals or reads the group of its own child process (issue #87)
 def test_in_scope_matches_this_process_in_its_own_scope():
     # QA MU-4: the positive path, on whatever cgroup this test runs in.
     last = Path("/proc/self/cgroup").read_text().splitlines()[-1].rsplit("/", 1)[-1]
@@ -782,6 +788,7 @@ def test_stop_timings_cover_the_runner_and_the_runtime_backstop():
     assert launcher.RUNTIME_BACKSTOP_SEC > 2 * runner._REAP_TIMEOUT
 
 
+@pytest.mark.real_scope    # signals or reads the group of its own child process (issue #87)
 def test_stop_stops_waiting_when_the_pid_leaves_the_scope(tmp_runtime, scopes, monkeypatch):
     # QA CR-7: once the pid no longer names a process in the scope (reaped and reused), the
     # runner is gone as far as stop is concerned; waiting out the full deadline would be wrong.
