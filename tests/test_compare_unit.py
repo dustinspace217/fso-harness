@@ -45,7 +45,7 @@ from fsoctl.errors import EXIT_FAILED, EXIT_USAGE, HarnessError
     ([{"time": {"pause": "false"}}], "step 0"),
     # W85-2: every wait is bounded (JSON allows Infinity)
     ([{"advance": {"seconds": 1, "timeout": float("inf")}}], "step 0"),
-    ([{"advance": {"seconds": 1, "timeout": 3601}}], "step 0"),
+    ([{"advance": {"seconds": 1, "timeout": 36031}}], "step 0"),
 ])
 def test_scenario_validation_names_the_bad_step(steps, where):
     with pytest.raises(HarnessError) as e:
@@ -369,3 +369,13 @@ def test_a_missing_or_unreadable_reply_is_not_a_pass(monkeypatch, reply):
     with pytest.raises(HarnessError) as e:
         scenario.run("s1", [{"pilot": {"seconds": 1}}])
     assert e.value.code == EXIT_FAILED and "unreadable reply" in e.value.message
+
+
+def test_an_explicit_advance_timeout_may_be_as_long_as_the_default_budget():
+    # a 1000 s advance defaults to a 10030 s budget; an explicit 4000 s was refused by a
+    # 3600 s cap (review of PR #101)
+    from fsoctl import observe  # noqa: PLC0415
+    assert observe.check_advance(observe.Advance(seconds=1000, timeout=4000)) is None
+    assert observe.check_advance(observe.Advance(seconds=3600, timeout=36030)) is None
+    with pytest.raises(HarnessError):
+        observe.check_advance(observe.Advance(seconds=3600, timeout=36031))

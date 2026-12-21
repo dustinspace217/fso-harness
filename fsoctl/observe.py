@@ -329,7 +329,9 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
     return HarnessError(EXIT_TIMEOUT, f"{err.message}; {note}", hint, details=details)
 
 
-_ADVANCE_TIMEOUT_MAX = 3600     # the longest wall-clock wait an advance may ask for (W85-2)
+# The longest wall-clock wait an advance may ask for: the budget advance() itself picks for the
+# longest run (seconds * 10 + 30). A lower cap refused timeouts smaller than the default.
+_ADVANCE_TIMEOUT_MAX = _ADVANCE_MAX_SEC * 10 + 30
 
 
 def check_advance(req: Advance) -> dict | None:
@@ -356,7 +358,7 @@ def check_advance(req: Advance) -> dict | None:
     # finite and capped: every wait is bounded (Power of Ten rule 2; JSON allows Infinity, W85-2)
     if req.timeout is not None and not (timeout_ok and 0 < req.timeout <= _ADVANCE_TIMEOUT_MAX):
         raise HarnessError(EXIT_USAGE, f"timeout must be a number of seconds in "
-                           f"(0, {_ADVANCE_TIMEOUT_MAX}]", f"got {req.timeout!r}")
+                           f"(0, {_ADVANCE_TIMEOUT_MAX:.0f}]", f"got {req.timeout!r}")
     return None if req.until_kind is None else _until(None, req.until_kind, req.until_value)
 
 
