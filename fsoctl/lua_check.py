@@ -63,12 +63,27 @@ _DECLARE = re.compile(r"(?<![\w.:])([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*=(?!=)
                       r"|\bfunction\s+([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)")
 # A loader's name as a name of its own (not a field such as ba.load or a method x:load), found in
 # the blanked text, so a mention in a comment or string is not a load (QA CR-6).
-_LOADER = re.compile(r"(?<![\w.:])(loadfile|dofile|loadstring|load|require)\b")
+# Right after "..", the concatenation operator, a name is a name too (QA CR-1's rule for
+# _LIB_USE; C86-2).
+_LOADER = re.compile(r"(?:(?<=\.\.)|(?<![\w.:]))(loadfile|dofile|loadstring|load|require)\b")
+# A loader reached by another name (C86-11): _G.dofile, a computed global (_G[...]), rawget,
+# getfenv, and package's loaders. Listed, never read.
+_OTHER_LOADER = re.compile(r"(?:(?<=\.\.)|(?<![\w.:]))(?:_G\s*\.\s*(?:loadfile|dofile|loadstring|"
+                           r"load|require)\b|_G\s*\[|rawget\s*\(\s*_G\b|getfenv\b|"
+                           r"package\s*\.\s*(?:loaders|loadlib|preload)\b)")
+# FSO's own ways to run sexp text, which can hold script-eval and so run Lua the check never
+# reads (a compile error in it aborts the engine, probe-results section on script-eval; C86-5).
+_SEXP_RUN = re.compile(r"(?<![\w.:])mn\s*\.\s*(evaluateSEXP|evaluateNumericSEXP|runSEXP)\s*(?=\()")
+# A loader's name being declared, not used (C86-3): `function load(`, `local function load(`,
+# an assignment target or table key (`load = 5`), or a parameter (`function f(require)`).
+_DECLARED_BEFORE = re.compile(r"function\s+$|function\s*[\w.:]*\s*\([^()]*$")
+_ASSIGNED_AFTER = re.compile(r"\s*=(?!=)")
+_UNCHECKED_MAX = 20      # loads listed as not checked; the rest are counted
 _FILE_LOADERS = ("loadfile", "dofile")       # take a path the check can read
 # A path literal right after the loader, read from the ORIGINAL text at the blanked text's
 # offsets: optional "(", then "..." / '...' (no escapes but a doubled backslash, see _path_of),
 # then ")" or "," when there was a "(", or nothing when the call has no parentheses.
-_QUOTED = re.compile(r"\s*(\(?)\s*([\"'])([^\"'\n]*)\2\s*")
+_QUOTED = re.compile(r"\s*(\(?)\s*([\"'])((?:(?!\2)[^\n])*)\2\s*")
 _LONG_ARG = re.compile(r"\s*(\(?)\s*\[(=*)\[")
 _FILE_MAX_BYTES = 1 << 20      # larger "scripts" are not checked (and not read beyond this)
 _FILES_MAX = 20                # loaded files checked per call
@@ -295,21 +310,19 @@ def _path_of(literal: str) -> str:
     return literal.replace("\\\\", "\\")
 
 
-def _line_of(code: str, offset: int) -> int:
-    """1-based line number of an offset."""
-    return code.count("\n", 0, offset) + 1
-
-
 def _literal_arg(code: str, at: int) -> str | None:
-    """Return the path literal passed to the loader whose name ends at `at`, or None when the
-    argument is anything else (a variable, a concatenation, a call, no argument at all)."""
+    r"""Return the literal passed to the call whose name ends at `at`, or None when the argument
+    is anything else (a variable, a concatenation, a call, no argument at all), or a quoted
+    literal with an escape other than a doubled backslash: Lua turns "C:\mods" into "C:mods",
+    so reading it as written would check another file than the engine opens (C86-10)."""
     # Without parentheses a Lua call takes exactly one literal (`dofile "x" .. y` is
     # `(dofile "x") .. y`), so that literal is the whole argument; inside parentheses the
     # literal must end the argument (`dofile("x" .. y)` is a path built at run time).
     q = _QUOTED.match(code, at)
     if q:
         closed = not q.group(1) or code[q.end():q.end() + 1] in "),"
-        return _path_of(q.group(3)) if closed else None
+        plain = "\\" not in q.group(3).replace("\\\\", "")
+        return _path_of(q.group(3)) if closed and plain else None
     m = _LONG_ARG.match(code, at)
     if not m:
         return None
@@ -319,19 +332,44 @@ def _literal_arg(code: str, at: int) -> str | None:
     text = code[m.end():close]
     # Lua drops a newline that comes right after the opening bracket
     text = text[1:] if text.startswith("\n") else text
-    after = code[close + len(m.group(2)) + 2:].lstrip()[:1]
+    after = code[close + len(m.group(2)) + 2:close + len(m.group(2)) + 200].lstrip()[:1]
     closed = not m.group(1) or after in "),"
     return text if closed and "\n" not in text else None
 
 
+def _declares(bare: str, m: re.Match) -> bool:
+    """True when the loader name at m is being declared (a function, a parameter, an assignment
+    target or table key), not used."""
+    before = bare[max(0, m.start() - 200):m.start()]
+    return bool(_DECLARED_BEFORE.search(before) or _ASSIGNED_AFTER.match(bare, m.end()))
+
+
 def _loads(code: str, bare: str) -> tuple[list[str], list[str]]:
-    """Return (paths, unread) for every loader the code names: paths are the literal paths
+    """Return (paths, unread) for every load the code names: paths are the literal paths
     loadfile/dofile are given, in order, de-duplicated; unread describes each load whose code
-    the check cannot read, with its line."""
+    the check cannot read, with its line (counted as the scan goes, not from the start each
+    time: C86-13)."""
     paths: list[str] = []
     unread: list[str] = []
-    for m in _LOADER.finditer(bare):
-        name, line = m.group(1), _line_of(code, m.start())
+    found = sorted([(m.start(), "loader", m) for m in _LOADER.finditer(bare)]
+                   + [(m.start(), "other", m) for m in _OTHER_LOADER.finditer(bare)]
+                   + [(m.start(), "sexp", m) for m in _SEXP_RUN.finditer(bare)],
+                   key=lambda t: t[0])
+    line, pos = 1, 0
+    for start, what, m in found:
+        line, pos = line + code.count("\n", pos, start), start
+        if what == "other":
+            unread.append(f"{m.group(0).strip()} at line {line} (a loader by another name)")
+            continue
+        if what == "sexp":
+            text = _literal_arg(code, m.end())
+            if text is None or "eval" in text.lower():
+                unread.append(f"mn.{m.group(1)} at line {line} (sexp text that can run Lua "
+                              "through script-eval)")
+            continue
+        name = m.group(1)
+        if _declares(bare, m):
+            continue
         path = _literal_arg(code, m.end()) if name in _FILE_LOADERS else None
         if path is not None:
             if path not in paths:
@@ -371,22 +409,29 @@ def _read_script(path: str) -> str | None:
 def check(code: str, scripting_json: Path) -> tuple[list[str], list[str]]:
     """Return (problems, unchecked) for `code` and the absolute-path files it loads (one level).
 
-    problems: at most _REPORT_MAX messages plus a count line. unchecked: loaded paths that were
-    not read (relative, missing, special, oversize, or past _FILES_MAX).
+    problems: at most _REPORT_MAX messages plus a count line. unchecked (at most _UNCHECKED_MAX
+    plus a count line): loaded paths that were not read (relative, missing, special, oversize,
+    or past _FILES_MAX), loads whose code is not a literal file, and what a read file loads.
     """
     api = json.loads(scripting_json.read_text(encoding="utf-8"))
     libs, names = library_members(api), api_names(api)
     bare = strip_comments_and_strings(code)
     texts, unchecked = [(code, bare, "")], []
-    for i, path in enumerate(_loaded_paths(code, bare)):
+    paths, unread = _loads(code, bare)
+    for i, path in enumerate(p for p in paths if _followed(p)):
         text = _read_script(path) if i < _FILES_MAX else None
         if text is None:
             unchecked.append(path)
-        else:
-            texts.append((text, strip_comments_and_strings(text), f"{path}: "))
-    paths, unread = _loads(code, bare)
+            continue
+        text_bare = strip_comments_and_strings(text)
+        texts.append((text, text_bare, f"{path}: "))
+        # one level deep: whatever a loaded file loads in turn is listed, never read (C86-1)
+        deeper, deeper_unread = _loads(text, text_bare)
+        unchecked += [f"{path}: {entry}" for entry in deeper + deeper_unread]
     unchecked += [p for p in paths if not _followed(p)]  # relative loads are never followed
     unchecked += unread
+    if len(unchecked) > _UNCHECKED_MAX:
+        unchecked = [*unchecked[:_UNCHECKED_MAX], f"... and {len(unchecked) - _UNCHECKED_MAX} more"]
     decl = declared([b for _, b, _ in texts])
     keys = declared_keys([b for _, b, _ in texts])
     roots = table_roots([b for _, b, _ in texts])

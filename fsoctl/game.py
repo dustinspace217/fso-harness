@@ -178,11 +178,13 @@ def lua(sid: str, code: str, require_checked: bool = False) -> dict:
                            + "; ".join(found), f"names checked against {ref}/scripting.json "
                            "(readable form: scripting.lua next to it)")
     if require_checked and (unchecked or not status.startswith("passed")):
-        what = f"not read: {', '.join(unchecked)}" if unchecked else status
+        # the hint names no tool when the check did not run: status already says why, and for
+        # a sandbox session api_docs would run the build outside the sandbox (C86-4)
+        what, hint = ((f"not read: {', '.join(unchecked)}", "load files by a literal absolute "
+                       "path, or send without --require-checked") if unchecked else
+                      (status, "see the reason above, or send without --require-checked"))
         raise HarnessError(EXIT_REFUSED, f"Lua refused before sending: --require-checked, and "
-                           f"the check could not read all of it ({what})",
-                           "load files by a literal absolute path, or run api_docs for this "
-                           "build; or send without --require-checked")
+                           f"the check could not read all of it ({what})", hint)
     reply = call(sid, "lua", {"code": code})
     reply["lua_check"] = status + (f" (not checked: {', '.join(unchecked)})" if unchecked else "")
     return reply

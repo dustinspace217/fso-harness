@@ -22,7 +22,8 @@ API = {"version": 2, "elements": [
      "children": [{"name": "print"}, {"name": "getControlInfo"}, {"name": "GameEvents",
                                                                   "shortName": ""}]},
     {"type": "library", "name": "Mission", "shortName": "mn",
-     "children": [{"name": "Ships"}, {"name": "getMissionTime"}]},
+     "children": [{"name": "Ships"}, {"name": "getMissionTime"}, {"name": "runSEXP"},
+                  {"name": "evaluateSEXP"}, {"name": "evaluateNumericSEXP"}]},
     {"type": "library", "name": "Controls", "shortName": "io", "children": [{"name": "getMouseX"}]},
     {"type": "library", "name": "Options", "shortName": "opt", "children": []},
     {"type": "library", "name": "HookVariables", "shortName": "hv", "children": []},
@@ -176,7 +177,9 @@ def test_check_follows_loadfile_one_level(tmp_path):
     deeper = _write(tmp_path / "deeper.lua", "ba.deep_nope()")
     inner = _write(tmp_path / "pilot.lua", f'ci:useButtonControl(-1, "X")\nloadfile("{deeper}")')
     found, unchecked = lua_check.check(f'local f = loadfile("{inner}"); f()', _api_file(tmp_path))
-    assert len(found) == 1 and str(inner) in found[0] and unchecked == []   # TA-4: not deeper
+    assert len(found) == 1 and str(inner) in found[0]                     # TA-4: not deeper
+    # ...but what the loaded file loads is listed, not silently passed (#86 review C86-1)
+    assert unchecked == [f"{inner}: {deeper}"]
 
 
 def test_dofile_is_followed(tmp_path):
@@ -308,6 +311,32 @@ def test_require_checked_refuses_code_with_a_load_it_could_not_read(evalsess, wi
     assert len(sent) == 1
 
 
+def test_a_loaded_files_own_loads_are_listed_and_the_list_is_capped(tmp_path):
+    # C86-1: one level deep is read; what that file loads is listed, so require_checked refuses
+    deeper = _write(tmp_path / "deeper.lua", "ba.nope()")
+    main = _write(tmp_path / "main.lua", f'dofile("{deeper}")\nrequire "m"')
+    found, unchecked = lua_check.check(f'dofile("{main}")', _api_file(tmp_path))
+    assert found == [] and unchecked == [f"{main}: {deeper}", f"{main}: require at line 2 "
+                                         "(code or module loaded at run time)"]
+    # C86-13: the list is capped like the problems are
+    _, unchecked = lua_check.check("\n".join(f"require 'm{n}'" for n in range(25)),
+                                   _api_file(tmp_path))
+    assert len(unchecked) == 21 and unchecked[-1] == "... and 5 more"
+    assert unchecked[19].startswith("require at line 20")
+
+
+def test_require_checked_passes_a_check_against_the_engine_as_launched(evalsess, with_cache,
+                                                                       monkeypatch):
+    # C86-7 e: "passed (against the engine as launched ...)" is a pass
+    s, sent = evalsess
+    s.switches["engine_hash"] = "abc"
+    monkeypatch.setattr(game.launcher, "runs_launched_file", lambda sess: True)
+    monkeypatch.setattr(game.launcher, "engine_file_changed", lambda sess: True)
+    reply = game.lua(s.id, "return mn.getMissionTime()", require_checked=True)
+    assert reply["lua_check"].startswith("passed (against the engine as launched")
+    assert len(sent) == 1
+
+
 def test_require_checked_refuses_when_the_check_could_not_run(evalsess, monkeypatch):
     s, sent = evalsess
     monkeypatch.setattr(docs, "cached_reference",
@@ -315,6 +344,7 @@ def test_require_checked_refuses_when_the_check_could_not_run(evalsess, monkeypa
     with pytest.raises(HarnessError) as e:
         game.lua(s.id, "return 1", require_checked=True)
     assert "no api_docs cache" in e.value.message and sent == []
+    assert "api_docs" not in e.value.hint                 # C86-4: no tool named in the hint
 
 
 def test_verb_without_cache_sends_and_says_skipped(evalsess, monkeypatch):
@@ -591,7 +621,11 @@ def test_relative_loads_are_listed_by_the_same_rule(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("form", ["dofile([[{p}]])", "dofile [=[{p}]=]", 'dofile "{p}"',
                                   "dofile '{p}'", 'loadfile ( "{p}" )', "dofile[[\n{p}]]",
-                                  'local f = loadfile("{p}", "t")'])
+                                  'local f = loadfile("{p}", "t")',
+                                  # C86-7 a: code after a call without parentheses
+                                  'dofile "{p}"; x = 1', "dofile [[{p}]]; x = 1",
+                                  # C86-2: right after "..", the concatenation operator
+                                  'x = "a"..dofile("{p}")'])
 def test_every_literal_load_form_is_read(tmp_path, form):
     # issue #86: a long-bracket string and a call without parentheses were neither read nor
     # listed (found 2026-11-17: a live check on Windows used [[...]] and the engine died of the
@@ -609,6 +643,14 @@ def test_every_literal_load_form_is_read(tmp_path, form):
     ("x = 1\nlocal g = loadstring(src)", "loadstring at line 2"),
     ("load(function() return nil end)", "load at line 1"),
     ('require "mymod"', "require at line 1"),
+    ("dofile([[{p}]] .. x)", "dofile at line 1"),                    # C86-7 b
+    ('s = "v="..require"m"', "require at line 1"),                   # C86-2
+    ("_G.dofile(p)", "_G.dofile at line 1"),                         # C86-11
+    ('_G["dofile"](p)', "_G[ at line 1"),
+    ("local r = rawget(_G, 'x')", "rawget(_G at line 1"),
+    ("package.loadlib(p, 'f')", "package.loadlib at line 1"),
+    ('mn.runSEXP("( script-eval \'x\' )")', "mn.runSEXP at line 1"),  # C86-5
+    ("mn.evaluateSEXP(s)", "mn.evaluateSEXP at line 1"),
 ])
 def test_every_other_load_is_listed_as_not_checked(tmp_path, code, listed):
     # issue #86: a path built at run time, code from loadstring/load and modules from require
@@ -618,9 +660,21 @@ def test_every_other_load_is_listed_as_not_checked(tmp_path, code, listed):
     assert found == [] and len(unchecked) == 1 and unchecked[0].startswith(listed), unchecked
 
 
-def test_a_loader_named_in_a_comment_a_string_or_as_a_field_is_not_a_load(tmp_path):
-    code = '-- dofile(x)\nlocal s = "require x"\nlocal t = {}\nt.load = 1\nt.require = 2'
-    assert lua_check.check(code, _api_file(tmp_path)) == ([], [])
+@pytest.mark.parametrize("code", [
+    '-- dofile(x)\nlocal s = "require x"\nlocal t = {}\nt.load = 1\nt.require = 2',
+    "local cfg = { load = 5, require = 2 }",                      # C86-3: table keys
+    "local function load(p) return p end",                        # a function's own name
+    "function require(m) end",
+    "local function f(require, load) return 1 end",               # parameters
+    "local load = 5",
+    "x = loaded or requirement or loadout",                       # C86-7 d: longer names
+    "t.load(1); t.dofile = nil",                                  # C86-7 c: fields
+    'mn.runSEXP("( send-message \'x\' )")',                        # sexp without eval
+    'local x = 1; mn.evaluateSEXP([[( true )]])',
+])
+def test_what_is_not_a_load_is_not_listed(tmp_path, code):
+    found, unchecked = lua_check.check(code, _api_file(tmp_path))
+    assert (found, unchecked) == ([], []), (found, unchecked)
 
 
 @pytest.mark.parametrize("literal, path", [
@@ -647,3 +701,20 @@ def test_only_a_path_that_starts_with_two_separators_is_left_unread(monkeypatch,
     # the edges of QA Plan B SA-9's rule: one character, exactly two, and two further in
     monkeypatch.setattr(lua_check, "_is_absolute", lambda p: p.startswith("/"))
     assert lua_check._followed(path) is read
+
+
+def test_a_quoted_path_is_read_only_when_its_text_is_what_the_engine_opens(tmp_path):
+    # C86-10: the other quote inside a literal is fine; a doubled backslash is one backslash;
+    # a lone backslash is an escape Lua drops ("C:\mods" opens "C:mods"), so it is listed
+    bad = _write(tmp_path / "it's.lua", "ba.nope()")
+    found, unchecked = lua_check.check('dofile("' + bad + '")', _api_file(tmp_path))
+    assert len(found) == 1 and unchecked == []
+    _, unchecked = lua_check.check('dofile("C:\\\\mods\\\\x.lua")', _api_file(tmp_path))
+    assert unchecked == ["C:\\mods\\x.lua"]            # relative here: listed by its path
+    _, unchecked = lua_check.check('dofile("C:\\mods\\x.lua")', _api_file(tmp_path))
+    assert unchecked == ["dofile at line 1 (a path built at run time, or not a call)"]
+
+
+def test_a_method_named_like_a_loader_is_not_a_load(tmp_path):
+    # C86-7 c (the method check may still refuse an unknown method; it is not a load)
+    assert lua_check.check("t:load(); t:require(1)", _api_file(tmp_path))[1] == []

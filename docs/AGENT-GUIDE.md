@@ -631,10 +631,11 @@ every limit and its reason):
 - `sexp` refuses outside a mission (in the menus the engine evaluated even `( true )` as
   false).
 - The `lua` pre-check reads a file loaded by `loadfile`/`dofile` with a literal absolute path
-  (quoted or `[[...]]`, with or without parentheses). Any other load (a path built at run time,
-  `loadstring`, `load`, `require`) is not read: the reply's `lua_check` lists it with its line,
-  and a bad name in it still ends the engine. `lua` with `require_checked` refuses such code
-  instead of sending it.
+  (quoted or `[[...]]`, with or without parentheses), one level deep. Other loads (a path built
+  at run time, `loadstring`, `load`, `require`, `_G.dofile`, sexp text that may run
+  `script-eval`, what a read file loads) are not read: the reply's `lua_check` lists each with
+  its line, and a bad name in them still ends the engine. `lua` with `require_checked` refuses
+  such code instead of sending it.
 - `lua`, `post_event`, and any sexp containing "eval" need a session launched with `allow_eval`.
 - In FSO Lua, the global `error()` ends the game. In `lua` commands the harness swaps it for a
   harmless one; avoid reading fields a handle does not have (that is a fatal engine error).
