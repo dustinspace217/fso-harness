@@ -953,6 +953,15 @@ def test_a_window_start_that_is_also_the_waiver_decides_nothing_when_it_may_not_
         r = _one({**check, key: hit}, run, stopped=True)
         assert r["verdict"] == "inconclusive" and r["why"].startswith("1 event(s)"), (key, r)
         assert r["at"] is None
+    # the same when that record is the run's very first (the notice may come anywhere)
+    first = [run[0], run[2], note, *run[3:]]
+    r = _one({**check, "forbid": hit}, first, stopped=True)
+    assert r["verdict"] == "inconclusive" and r["why"].startswith("1 event(s)"), r
+    # and a waiver of another kind as the run's first record, before the seen `after`
+    early = [run[0], _rec("depart", 30, ship="Iota 1", method="warp"), note, *run[2:]]
+    r = _one({**check, "unless_seen": {"kind": "depart", "ship": "Iota 1"}, "forbid": hit},
+             early, stopped=True)
+    assert r["verdict"] == "inconclusive" and r["why"].startswith("1 event(s)"), r
 
 
 def test_a_waiver_after_the_seen_window_start_waives_wherever_the_window_began():
