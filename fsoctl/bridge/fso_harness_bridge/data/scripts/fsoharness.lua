@@ -1177,7 +1177,8 @@ function H.damage_check(f)
 		H.raise("a damage condition cannot be met here: " .. blind,
 		        "see bridge_info for the hooks; damage is told only to a single-player session or "
 		        .. "the player who runs a multiplayer game (mp MULTIPLAYER_MASTER in the mission "
-		        .. "record); a standalone server's session records nothing")
+		        .. "record); in a game a standalone server runs, that is the standalone, whose "
+		        .. "log `events` reads once its session has stopped")
 	end
 	local since = tonumber(f.since) or 0
 	local first = math.max(since + 1, H.hit_seq - H.HIT_KEEP + 1)
@@ -2855,10 +2856,16 @@ H.handlers.closing_look = function()
 		and H.hooks_status["On Mission About To End"] == "installed" then
 		return { looked = false, why = "the engine's own final look runs on this stop" }
 	end
-	H.log_event("closing_look", { mission_time = mn.getMissionTime(), state = H.state_name() })
 	H.flush_damage()
 	local ok, err = pcall(poll_changes, "closing_look")
 	if not ok then H.note_error(err) end
+	-- The look's own record, after the look and only when it ran whole, as H.final_look does:
+	-- `checks` reads this record as "the run was looked at to its end", and a look that raised
+	-- part-way compared only some goals and events (QA WP-1). Before the write below, so the
+	-- record is on disk with what the look found.
+	if ok then
+		H.log_event("closing_look", { mission_time = mn.getMissionTime(), state = H.state_name() })
+	end
 	local eok, eerr = pcall(H.flush_evfile)     -- each in its own pcall (QA FR14-6)
 	if not eok then H.note_error(eerr) end
 	-- the trace's last checkpoints too, reported apart (issue #14 QA CR14-6, XFA-5)

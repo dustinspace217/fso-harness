@@ -1716,8 +1716,8 @@ def web_panel_up(sess: session.Session, wait: float = 0.0) -> bool:
 def _wait_listening(req: LaunchRequest, sid: str) -> None:
     """Block (bounded) until the standalone listens; EXIT_TIMEOUT / EXIT_ENGINE otherwise.
 
-    A standalone has no bridge (no window, no Lua UI), so the heartbeat cannot be its readiness;
-    the socket it binds is.
+    A standalone runs no bridge frames (no window, no Lua UI; its hooks still log, probe-results
+    section 32), so the heartbeat cannot be its readiness; the socket it binds is.
     """
     deadline = time.monotonic() + req.ready_timeout
     port = None
@@ -1736,7 +1736,7 @@ def _wait_listening(req: LaunchRequest, sid: str) -> None:
 
 def _wait_ready(req: LaunchRequest, sid: str) -> dict:
     """Block (bounded) until the session is ready; return the first heartbeat ({} for qtFRED and
-    for a standalone server, which has no bridge)."""
+    for a standalone server, whose bridge runs no frames)."""
     if req.role == "standalone":
         _wait_listening(req, sid)
         return {}

@@ -20,8 +20,9 @@ def _rec(k, t, **fields):
     return {"k": k, "t": t, **fields}
 
 
-# Every optional hook installed (issue #83). A real release build reports one of them as not
-# found until api_docs has run for it (probe-results section 31); these tests are about checks.
+# Every optional hook installed (issue #83). The release builds measured report one of them,
+# On Message Received, as missing though they have it (the scan of the binary does not find
+# the name: probe-results section 32); these tests are about checks.
 HOOKS = {h: "installed" for h in (
     "On Load Complete", "On Ship Damage", "On Ship Death Started", "On Ship Arrive",
     "On Ship Depart", "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
@@ -842,7 +843,8 @@ def test_a_run_whose_first_record_has_no_time_counts_its_window_from_zero():
 def test_the_reasons_are_given_whole():
     ended = [_mission(), _rec("mission_end", 60)]
     look = ("the mission ended and the log holds no record of the bridge's last look at goals "
-            "and events, so one decided in its last second may be missing")
+            "and events, so one decided after its last once-a-second pass (the mission's last "
+            "seconds; everything after the player's death) may be missing")
     assert _both("goal", ended)[0]["why"] == look
     # a record that does not name the hook, or whose hooks are not a table, adds nothing to it
     bare = {h: s for h, s in HOOKS.items() if h != "On State End"}
@@ -935,3 +937,75 @@ def test_the_count_of_unwatched_events_is_of_every_notice():
     # a count that is not a number is not added up
     odd = [recs[0], {**names, "count": "two"}, shared, *recs[3:]]
     assert _both("event", odd, status="true")[0]["why"].startswith("3 event(s)")
+
+
+# ---- fix round 3 (the second fix-round seat and the whole-change seat) ---------------------------
+def test_a_window_start_that_is_also_the_waiver_decides_nothing_when_it_may_not_be_the_first():
+    # FS-1: the seen `after` record itself matches `unless_seen`. An earlier `after` nobody saw
+    # (the second "Twin", never read) would open the window before it, and it would then waive.
+    note = _rec("events_unwatched", 0, count=1, name="Twin", names=["Twin"], reason="shares")
+    run = [_mission(), note, _rec("event", 45, name="Good", status="true", was="pending"),
+           _rec("death", 50, ship="Alpha 2"), _rec("mission_end", 60), _rec("final_look", 60)]
+    check = {"name": "c", "after": {"kind": "event", "status": "true"},
+             "unless_seen": {"kind": "event", "name": "Good"}}
+    hit = {"kind": "death", "ship": "Alpha 2"}
+    for key in ("forbid", "expect"):
+        r = _one({**check, key: hit}, run, stopped=True)
+        assert r["verdict"] == "inconclusive" and r["why"].startswith("1 event(s)"), (key, r)
+        assert r["at"] is None
+
+
+def test_a_waiver_after_the_seen_window_start_waives_wherever_the_window_began():
+    # FS-5: a waiver at 30 (before the seen `after`) and another at 47 (after it). The second
+    # is in the window wherever it starts, so the certain answer is the waiver, with its time.
+    note = _rec("events_unwatched", 0, count=1, name="Protect Iota", names=["Protect Iota"],
+                reason="shares its name")
+    run = [_mission(), note, _rec("depart", 30, ship="Iota 1", method="warp"),
+           _rec("event", 45, name="Protect Iota", status="true", was="pending"),
+           _rec("depart", 47, ship="Iota 1", method="warp"), _rec("death", 50, ship="Alpha 2"),
+           _rec("mission_end", 60), _rec("final_look", 60)]
+    check = {"name": "c", "after": {"kind": "event", "name": "Protect Iota", "status": "true"},
+             "unless_seen": {"kind": "depart", "ship": "Iota 1"},
+             "forbid": {"kind": "death", "ship": "Alpha 2"}}
+    r = _one(check, run, stopped=True)
+    assert (r["verdict"], r["why"], r["at"]) == ("inconclusive", '"unless_seen" happened', 47)
+    # only the one after it: the same answer (the search does not stop at the seen `after`)
+    r = _one(check, [x for x in run if x.get("t") != 30], stopped=True)
+    assert (r["verdict"], r["why"], r["at"]) == ("inconclusive", '"unless_seen" happened', 47)
+
+
+def test_a_missing_last_look_never_puts_a_seen_window_start_in_doubt():
+    # WP-2, FS-4: with a mission_end and no final_look record, what may be missing came after
+    # the bridge's last pass, so after every goal or event record that IS in the log. A seen
+    # `after` is then the first, and seen records decide as they did before this rule.
+    run = [_mission(), _rec("goal", 30, name="G", status="complete"),
+           _rec("death", 40, ship="B"), _rec("mission_end", 600)]
+    after = {"kind": "goal", "name": "G", "status": "complete"}
+    death = {"kind": "death", "ship": "B"}
+    r = _one({"name": "c", "after": after, "expect": death, "within": 30}, run, stopped=True)
+    assert (r["verdict"], r["why"], r["at"]) == ("passed", "seen", 40)
+    # no hit and no length: the death hook is installed, so "not seen" is an answer
+    quiet = [x for x in run if x.get("k") != "death"]
+    r = _one({"name": "c", "after": after, "expect": death}, quiet, stopped=True)
+    assert (r["verdict"], r["why"]) == ("failed", "not seen")
+    # a waiver recorded before the seen `after` is outside the window for certain
+    waived = [run[0], _rec("depart", 10, ship="Iota 1", method="warp"), *run[1:]]
+    r = _one({"name": "c", "after": after, "forbid": death,
+              "unless_seen": {"kind": "depart", "ship": "Iota 1"}}, waived, stopped=True)
+    assert (r["verdict"], r["why"]) == ("failed", "seen")
+    # nothing of the `after` seen: it may have been decided after the last pass
+    r = _one({"name": "c", "after": {"kind": "goal", "name": "H"}, "expect": death}, run,
+             stopped=True)
+    assert r["verdict"] == "inconclusive" and "last look" in r["why"], r
+    # and what the check itself asks about may still be missing at the end
+    r = _one({"name": "c", "after": after, "forbid": {"kind": "goal", "name": "H"}}, run,
+             stopped=True)
+    assert r["verdict"] == "inconclusive" and "last look" in r["why"], r
+
+
+def test_a_count_that_is_true_or_false_is_not_added_up():
+    # FS-6: Python counts True as 1
+    notes = [_rec("events_unwatched", 0, count=True, name="A", reason="r"),
+             _rec("events_unwatched", 0, count=2, name="B", names=["B"], reason="r")]
+    recs = [_quiet()[0], *notes, *_quiet()[1:]]
+    assert _both("event", recs, status="true")[0]["why"].startswith("2 event(s)")

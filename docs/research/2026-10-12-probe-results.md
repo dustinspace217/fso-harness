@@ -851,6 +851,17 @@ matches):
   ledger said `available: false` with the reason; `checks` on damage were inconclusive live
   and after the stop, while `forbid death` of a ship that is not there passed.
 
+- **The standalone's own log** (the standalone sessions of the client runs above, read after
+  they stopped; three of them had run the mission): each holds a `mission` record (M-01, `mp`
+  MULTIPLAYER_MASTER), then `arrive`, `hud`, `death`, `damage` (62, 76 and 68 records) and
+  `mission_end`. None holds a `goal`, `event` or `final_look` record, and no standalone wrote
+  `ready.json`: no bridge frame runs there, so no command is answered while it lives.
+  `events` read a log from the files once its session had stopped (tried on one); `checks`
+  refuses a standalone's session. A fourth standalone, which ran no mission, left no event
+  log at all. So in a game a standalone runs the damage is recorded, by the one session that
+  cannot be asked while it runs. This corrects "a standalone records nothing" (issue #89):
+  that was measured on a standalone that never ran a mission.
+
 From the source, not run:
 - **Messages by machine.** A builtin message is queued on a machine only when it is for everyone
   or for that machine's player, and the master sends on only four builtin kinds

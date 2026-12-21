@@ -3200,6 +3200,9 @@ test("closing_look_that_raises_says_failed", function(W)
 	H.goal_text = function() local t = nil; return t.boom end      -- a runtime error, not error()
 	local r = call(W, H, 5, "closing_look", {}).result
 	eq(r.looked, false, "not looked"); has(r.failed, "a nil value")
+	-- QA WP-1: `checks` takes a closing_look record as "looked at to the end", so a look that
+	-- raised must leave none
+	eq(#H.read_events(0, 100, { "closing_look" }).events, 0, "and no record that vouches for it")
 end)
 
 test("quit_still_quits_when_its_look_raises", function(W)
@@ -3267,7 +3270,9 @@ test("closing_look_compares_the_last_second_before_a_stop", function(W)
 	local e = H.read_events(0, 100, { "event" }).events
 	eq(#e, 1, "the change is logged"); eq(e[1].closing_look, true, "marked as the stop's look")
 	eq(e[1].final_look, nil, "not as the mission's end")
-	eq(#H.read_events(0, 100, { "closing_look" }).events, 1, "the look leaves its own record")
+	local all = H.read_events(0, 100).events
+	eq(all[#all].k, "closing_look", "the look's own record closes it, after what it found")
+	eq(#H.read_events(0, 100, { "closing_look" }).events, 1, "one record a look")
 	has(cache(W)["events-0000.txt"], '"k":"closing_look"', "on disk (QA SL-11, FR-4f)")
 	-- not latched (QA CR-1/SL-2): a stop that does not follow leaves the run's final look to run
 	eq(H.poll_mark.final, false, "the run's last look is still to come")
