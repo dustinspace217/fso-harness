@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from fsoctl import features, game, launcher, observe, session
+from fsoctl import checks, features, game, launcher, observe, session
 from tests.engine_helpers import launch_in_mission
 
 pytestmark = pytest.mark.engine
@@ -78,3 +78,61 @@ def test_a_stop_from_unpaused_compressed_play_keeps_every_checkpoint(engine_env,
         launcher.stop(sid)
     assert taken > 10, taken
     assert len(observe.read_trace(sid)) >= taken, (len(observe.read_trace(sid)), taken)
+
+
+def test_a_real_run_says_what_it_could_record_and_its_end_leaves_the_last_look(
+        engine_env, tmp_runtime, tmp_path):
+    # issue #83: the unit tests feed `checks` hand-made records and the bridge's tests read a
+    # stubbed engine; this is where the bridge's real "mission" record meets checks' reading
+    # of it, and where the final look's own record is seen after a mission that really ended
+    _, fso = engine_env
+    file = tmp_path / "checks.json"
+    file.write_text('[{"name": "nobody dies", "forbid": {"kind": "death", "ship": "Nobody 9"}},'
+                    ' {"name": "no such goal", "forbid": {"kind": "goal", "name": "Nobody 9"}}]',
+                    encoding="utf-8")
+    sid = launch_in_mission(fso)
+    try:
+        observe.advance(sid, observe.Advance(seconds=2, pause_after=False))
+        run = observe.events(sid, 0, 500, ["mission"])["events"][-1]
+        hooks = launcher.bridge_info(sid)["hooks"]
+        assert run["hooks"] == hooks and run["mp"] == "SINGLEPLAYER", run
+        assert run["poll_events"] is True and hooks["On Ship Death Started"] == "installed"
+        live = checks.run(sid, str(file))
+        assert [c["why"] for c in live["checks"]] == ["not seen yet; the window is still open"] * 2
+        game.sexp(sid, "( end-mission )", "run")
+        end = time.monotonic() + 60
+        kinds: list = []
+        while time.monotonic() < end and kinds != ["mission_end", "final_look"]:
+            time.sleep(0.5)
+            kinds = [e["k"] for e in observe.events(sid, 0, 500, ["mission_end", "final_look"])[
+                "events"]]
+        assert kinds == ["mission_end", "final_look"], kinds
+        done = checks.run(sid, str(file))
+        assert [(c["verdict"], c["why"]) for c in done["checks"]] == [("passed", "not seen")] * 2
+    finally:
+        launcher.stop(sid)
+
+
+def test_checks_decide_a_goal_after_an_ordinary_stop_from_gameplay(engine_env, tmp_runtime,
+                                                                  tmp_path):
+    # issue #83, the cell an agent meets most: play, stop, then ask. A stop from unpaused
+    # gameplay leaves the last look to the engine's own end of the mission (the bridge's
+    # closing look steps aside), so the stopped session's log must hold mission_end AND the
+    # final_look record, or every goal and event check on a stopped session would be
+    # inconclusive ("no record of the bridge's last look").
+    _, fso = engine_env
+    file = tmp_path / "checks.json"
+    file.write_text('[{"name": "no goal failed", "forbid": {"kind": "goal", "status": "failed"}},'
+                    ' {"name": "nobody dies", "forbid": {"kind": "death", "ship": "Nobody 9"}}]',
+                    encoding="utf-8")
+    sid = launch_in_mission(fso)
+    try:
+        observe.advance(sid, observe.Advance(seconds=2, pause_after=False))
+    finally:
+        stopped = launcher.stop(sid)
+    kinds = [e["k"] for e in observe.events(sid, 0, 500, ["mission_end", "final_look",
+                                                          "closing_look"])["events"]]
+    assert kinds == ["mission_end", "final_look"], (kinds, stopped)
+    done = checks.run(sid, str(file))
+    assert [(c["verdict"], c["why"]) for c in done["checks"]] == [("passed", "not seen")] * 2, done
+    assert done["final"] is True, done

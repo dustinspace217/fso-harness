@@ -112,7 +112,17 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
   events. Cheaper than `state` for a fighter's-eye view.
 - **Who hurt whom:** `damage` (optionally `target`), totals for this run of the mission.
-  `available: false` means the build has no On Ship Damage hook (FSO before 2026-11-07).
+  `available: false` means nothing feeds the ledger for this run, and `why` says which: the
+  build has no On Ship Damage hook (FSO before 2026-11-07), or the session is a multiplayer
+  client (the engine applies damage only in single player and on the machine that runs the
+  game). In a game a player hosts, that player's session has the ledger (`mp`
+  MULTIPLAYER_MASTER in its `mission` record). In a game a standalone server runs, no session
+  can be asked for it: the player the engine calls the host there is a client too, and the
+  standalone runs no bridge frames, so it answers no command. Its event log does hold the
+  damage (and deaths, arrivals, HUD lines and the mission's end; no goals or events):
+  `events` reads it once the standalone's session has stopped. Before a session's first
+  mission the role is not known yet, and the ledger answers by the hook alone. A damage `wait_for` is refused on a client in a mission for the
+  same reason; one sent before the mission is refused when the mission starts.
   To wait for a hit: `wait_for` kind `damage`, value `any` or comma-separated
   `target=SHIP`, `attacker=SHIP`, `lethal=1|0` (a name containing a comma cannot be given);
   met by the first matching hit after the call,
@@ -153,8 +163,9 @@ goes back (a restart). Without the hook the name alone starts a run. An
 was waiting for one. The final look needs the build's On State End and On Mission About To End
 hooks (`bridge_info`) and a mission the engine closed. A stop from gameplay closes the mission,
 so it gets one. A stop from the pause screen (or a screen over the paused mission) closes
-nothing, so `stop` asks the bridge for a look first: its records are marked `closing_look: true`
-after a `closing_look` record, and `stop`'s reply says whether it ran (`closing_look`). One
+nothing, so `stop` asks the bridge for a look first: its records are marked `closing_look: true`,
+a `closing_look` record follows them when the look ran whole, and `stop`'s reply says whether
+it ran (`closing_look`). One
 blind spot remains there: an event decided on the very frame the pause landed reads `pending`
 to it (the engine's event check waits one frame of game time, which a pause stops); and a stop
 sent while an advance is still running can land just as its pause does and get neither look
@@ -163,9 +174,11 @@ left from the pause screen without a close, or a session ended by its time limit
 gets no look. Not logged: a status that flips back between two looks. Not watched:
 all but the first of events sharing a name (ignoring case), and an event whose name cannot go
 into a sexp (empty, 32 bytes or longer, which the engine would cut short, or holding `!`, `"`,
-`(`, `)` or a control character). For the events with such names the event log carries one
-`events_unwatched` record per run (how many, the first such name, the reason); it is logged on a
-run's first look, so read `events` from 0 or with that kind to see it. To catch one event
+`(`, `)` or a control character). For each of the two the event log carries one
+`events_unwatched` record per run: how many events, the first such name, the reason, and for
+shared names `names` (each shared name once, the first 20; `more: true` when there are more).
+It is logged on a run's first look, so read `events` from 0 or with that kind to see it. The
+run's last look leaves a `final_look` record after the changes it found. To catch one event
 exactly, `advance` with `until_kind event_true` tests it every frame. The exception is an event
 that ends the mission (an `advance ... until` on it stops as `mission_end`, and a `wait_for
 event_true` on it runs to its timeout answering "not in mission"): the engine answers "not yet"
@@ -218,7 +231,7 @@ A check file is a JSON list of checks:
 [{"name": "cargo destroyed", "expect": {"kind": "goal", "name": "Destroy cargo", "status": "complete"}},
  {"name": "Alpha 1 survives", "forbid": {"kind": "death", "ship": "Alpha 1"}},
  {"name": "the wing jumps in soon after the message",
-  "after": {"kind": "message", "name": "Beta arrives"},
+  "after": {"kind": "message", "name": "Beta arrives", "builtin": false},
   "expect": {"kind": "arrive", "ship": "Beta 1"}, "within": 30,
   "unless_seen": {"kind": "death", "ship": "Alpha 1"}}]
 ```
@@ -235,14 +248,47 @@ A check file is a JSON list of checks:
   give `within` that slack. Records logged before a run's first record (the state changes into
   gameplay, a campaign's briefing record, `lua_seeded`) belong to the run before it. A
   multiplayer standalone runs no bridge frames and logs no goals or events: `checks` refuses it;
-  judge the host's or a client's session.
+  judge a player's session (for damage in a standalone's game no session can be judged: read
+  the standalone's log with `events` after it has stopped).
 - Each check is `passed`, `failed` or `inconclusive`: `after` never happened, `unless_seen`
-  happened, the window is still open, records after the run's start were lost, or the engine
+  happened, the window is still open, records after the run's start were lost, the session
+  could not have recorded what was not seen (next point), or the engine
   stopped before the run's end was logged other than through a clean `stop` (a crash: the disk
   copy can be up to a second short). The reply's
   `verdict` is `failed` if any check failed, else `inconclusive` if any was; `first_unmet`
   names the first check with that verdict; `run` names the run judged; `final` says the verdict
   can no longer change. A failed check is a finding: the command still exits 0.
+- Nothing is decided by the absence of a record the session could not have written. A run's
+  `mission` record says what the bridge had to go on: `hooks` (each optional engine hook's
+  status), `mp` (this machine's part in the game, as the engine names it) and `poll_events`.
+  Not seen, and `inconclusive` with the reason:
+  - a kind whose hook is not installed (arrive, death, depart, subsystem, message, hud, damage,
+    player_lethal_hit, mission_end);
+  - `damage` and `player_lethal_hit` anywhere but single player and the machine that runs a
+    multiplayer game (`mp` MULTIPLAYER_MASTER; a client's hook is never called);
+  - a `message` in a multiplayer game, unless the matcher says `"builtin": false`: a machine
+    is sent only some builtin messages, while what the mission sends goes to every machine of
+    a cooperative game;
+  - a goal or an event after a `mission_end` with no `final_look` record: what was decided
+    after the bridge's last once-a-second pass (the mission's last second or few, and
+    everything after the player's death) is logged only by that look (it needs On State End);
+  - an event whose name cannot go into a sexp or that more than one event has, or, with no
+    name given, any event when the run has an `events_unwatched` record.
+
+  The same holds for a check whose `unless_seen` names such a kind, whatever was seen (the
+  waiver may have happened unseen), and for one whose `after` does, unless an `after` and a
+  hit were both seen, the window has no `within`, and the only waivers recorded do not lie at
+  or before that `after` (a missing `final_look` alone never puts a seen `after` in doubt). A
+  record that was seen still decides. A
+  `mission` record without these fields (a session launched before this rule) decides nothing
+  by the absence of a hook's kind, of an event, or of a goal after the mission's end: launch
+  a new session. Not covered, and still decided: a status that flips and flips back between
+  two looks (issue #32); an event decided on the very frame a pause landed, which a stop from
+  the pause screen reads as pending (above); `depart` and `subsystem` records, and whether
+  goal and event records are complete, on a multiplayer client, none of which was measured;
+  a mission message given a team in a team-versus-team game, which the other team's machines
+  drop. A `mission` or `lua_seeded` matcher is refused: a run is judged from the
+  record after its own `mission` record, and `lua_seeded` is written at the load, before it.
 - Only the current run counts (records from its last `mission` record on); a log with no such
   record judges nothing. A run is over at its `mission_end` record or when the engine stops.
 
@@ -529,8 +575,10 @@ remove it.
    `GS_STATE_GAME_PLAY` with no human. A standalone takes no mission and no pilot.
 4. `wait_for(id, state="GS_STATE_MULTI_HOST_SETUP")` / `..._CLIENT_SETUP` / `GS_STATE_GAME_PLAY`;
    then `sexp`, `lua`, `state`, `pilot`, `screenshot` as usual on each client.
-5. Read both sides: `log(<client>)`; the standalone has no bridge, so read its
-   `<prefs>/<mod>/data/multi.log` and `event.log` from the run folder (`status` shows the paths).
+5. Read both sides: `log(<client>)`; the standalone answers no bridge command (it runs no
+   frames), so read its `<prefs>/<mod>/data/multi.log` and `event.log` from the run folder
+   (`status` shows the paths) and, once it has stopped, `events(<standalone>)`: its hooks
+   still log damage, deaths, arrivals and the mission's end.
 6. `match_remove(<id>)` stops every session in the match first, then the match.
 
 Facts: a session's port is in `launch`'s result and a client's default `connect` is the match's

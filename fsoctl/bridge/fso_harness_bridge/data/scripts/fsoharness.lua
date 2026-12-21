@@ -88,6 +88,32 @@ end
 -- be driven into multiplayer through the menus).
 function H.in_multiplayer() return ba.getCurrentMPStatus() ~= "SINGLEPLAYER" end
 
+-- nil, or why a machine has nothing to go on for ship damage (issue #83): the build's hook first
+-- (a newer engine fixes that), then its part in the game. `mp` is that part as
+-- ba.getCurrentMPStatus() names it, or nil when it is not to be judged. The engine applies
+-- damage, and so runs On Ship Damage, only in single player and on the machine that runs a
+-- multiplayer game (the hook's description in global_hooks.cpp; shiphit.cpp ship_do_damage:
+-- "multiplayer clients don't do damage"): on a client the hook is installed and never called.
+-- getCurrentMPStatus asks MASTER first (scripting/api/libs/base.cpp), so a host and a standalone
+-- server are MULTIPLAYER_MASTER, and a player hosting a game that a standalone runs is
+-- MULTIPLAYER_HOST: a client by this rule (measured on both, probe-results section 32).
+-- fsoctl/checks.py judges stopped logs by the same two names (_TOLD_AS; a test compares them).
+-- Two callers, two clocks:
+--   a damage condition asks about NOW, and only in a mission (H.damage_check): before one, a
+--     session that will run its own game still reads as a client (it becomes the master when
+--     it creates the game), and a refusal then would be wrong;
+--   the ledger asks about the run it describes (H.run_mark.mp, kept when the run is noticed),
+--     so its answer does not change when the mission is over.
+function H.damage_blind(mp)
+	local st = H.hooks_status["On Ship Damage"]
+	if st ~= "installed" then
+		return "the On Ship Damage hook is not installed here (" .. tostring(st) .. ")"
+	end
+	if mp == nil or mp == "SINGLEPLAYER" or mp == "MULTIPLAYER_MASTER" then return nil end
+	return "this session is a multiplayer client (" .. tostring(mp) .. "): the engine applies "
+		.. "damage, and tells scripts of it, only on the machine that runs the game"
+end
+
 -- Split an error value from pcall into (message, hint, kind). Errors from H.raise are "refused";
 -- H.raise_script and every plain Lua error (a bridge bug, or a runtime error in caller Lua) are
 -- "script_error".
@@ -1146,9 +1172,13 @@ end
 -- every damage condition is evaluated by this function, `wait` and `advance` evaluate theirs
 -- once before they start anything, and `check` never went through the claim (QA FR9-3; #20).
 function H.damage_check(f)
-	if H.hooks_status["On Ship Damage"] ~= "installed" then
-		H.raise("a damage condition needs the On Ship Damage hook, which is not installed here ("
-		        .. tostring(H.hooks_status["On Ship Damage"]) .. ")", "see bridge_info")
+	local blind = H.damage_blind(mn.isInMission() and ba.getCurrentMPStatus() or nil)
+	if blind then
+		H.raise("a damage condition cannot be met here: " .. blind,
+		        "see bridge_info for the hooks; damage is told only to a single-player session or "
+		        .. "the player who runs a multiplayer game (mp MULTIPLAYER_MASTER in the mission "
+		        .. "record); in a game a standalone server runs, that is the standalone, whose "
+		        .. "log `events` reads once its session has stopped")
 	end
 	local since = tonumber(f.since) or 0
 	local first = math.max(since + 1, H.hit_seq - H.HIT_KEEP + 1)
@@ -1284,6 +1314,10 @@ function H.track_run(on_frame)
 	local renamed = m ~= R.mission and (R.mission == nil or R.ended
 		or H.hooks_status["On Mission About To End"] ~= "installed")
 	if renamed or t < R.t - 0.001 or (R.ended and on_frame) then
+		-- read before anything of the mark changes: were this to raise, the next call notices
+		-- the run again (after the mark is used up nothing would, and the run would have no
+		-- "mission" record)
+		local mp = ba.getCurrentMPStatus()
 		if R.mission ~= nil then H.run_epoch = H.run_epoch + 1 end
 		-- frames are counted per run for holds (WP-6). Anything other than the frame's own count
 		-- (a hook inside the simulation, the telemetry command, a state hook) notices a run before
@@ -1294,7 +1328,7 @@ function H.track_run(on_frame)
 		H.run_start_frames = on_frame and H.gameplay_frames or H.gameplay_frames + 1
 		-- whoever notices the new run first (a hook on its first simulated frame, or the frame)
 		-- uses up the mark, so the other cannot count the same run again (QA FR2-1)
-		R.ended, R.mission = false, m
+		R.ended, R.mission, R.mp = false, m, mp
 		H.contact_cur, H.contact_prev, H.contact_frame = {}, {}, nil
 		-- The old run's open damage window and its end reason belong to it, not to this run:
 		-- flushed before this run's marker, and the reason reset here, where the run begins, not
@@ -1306,8 +1340,16 @@ function H.track_run(on_frame)
 		-- first simulated frame (a death, damage) runs before the once-a-second pass, and its
 		-- record landed before the run's own marker, filed under the old run by a reader that
 		-- splits the log at "mission" records (issue #32 item 9).
+		-- hooks, mp and poll_events: what this session can record in this run, for whoever
+		-- judges that a thing did NOT happen (`checks`, issue #83): each optional hook's status,
+		-- this machine's part in the game (H.damage_blind) and whether event states are
+		-- compared at all. The hooks are a copy: the record is what was so when the run began,
+		-- whatever is written to the bridge's table later (nothing is, today).
+		local hooks = setmetatable({}, { __jsontype = "object" })
+		for name, status in pairs(H.hooks_status) do hooks[name] = status end
 		H.log_event("mission", { mission = m, epoch = H.run_epoch,
-		                         seed = H.switches.seed or json.null })
+		                         seed = H.switches.seed or json.null, hooks = hooks, mp = mp,
+		                         poll_events = H.switches.poll_events == true })
 	end
 	R.t = t
 	if on_frame then R.ended = false end
@@ -2427,6 +2469,7 @@ end
 -- ---- per-frame bookkeeping: goal and event changes, the trace -----------------------------------
 H.POLL_EVERY_SEC = 1.0         -- goals and events are compared once per mission second
 H.EVENT_POLL_MAX = 100         -- events compared in one pass after a run's first
+H.SHARED_NAMES_MAX = 20        -- shared event names one events_unwatched record lists
 -- event_at: the last event index compared; the next pass goes on from there and round again.
 -- baselined: false until a run's first pass has looked at every event once.
 -- final: true once the run's last look (H.final_look) was taken, or called off by a frame
@@ -2442,6 +2485,27 @@ local function event_look(i)
 	looking_at = nil
 	looking_at = mn.Events[i].Name
 	return looking_at, H.event_status(looking_at)
+end
+
+-- A run's first pass, for one readable event: S.firsts keeps the name each key (the name with
+-- ASCII case folded) was first seen under. A later event of a key already there is behind an
+-- earlier one, and never read (the engine answers for the first of a name): it is counted, and
+-- the name listed once, up to H.SHARED_NAMES_MAX (S.cut says a name found no room).
+local function note_shared(S, key, name)
+	local was = S.firsts[key]
+	if was == nil then
+		S.firsts[key] = name
+		return
+	end
+	S.behind = S.behind + 1
+	if was ~= true then
+		if #S.names < H.SHARED_NAMES_MAX then
+			S.names[#S.names + 1] = was
+		else
+			S.cut = true
+		end
+	end
+	S.firsts[key] = true        -- dealt with: not listed again
 end
 
 -- `look`: nil for a pass, or the name of a whole look ("final_look": the run's last look,
@@ -2503,11 +2567,13 @@ local function poll_changes(look)
 	local first = not P.baselined
 	local span = (first or look) and total or math.min(total, H.EVENT_POLL_MAX)
 	local i, unread, who, why = P.event_at, 0, nil, nil
+	local S = first and { firsts = {}, behind = 0, names = {}, cut = false } or nil
 	for _ = 1, span do
 		i = i % total + 1
 		local ok, name, st = pcall(event_look, i)
 		if ok then
 			local key = string.lower(name)
+			if S then note_shared(S, key, name) end
 			local seen = P.events[key]
 			local was = seen or "pending"
 			if was ~= st then
@@ -2528,6 +2594,15 @@ local function poll_changes(look)
 	-- last-error slot are for the bridge's own faults.
 	if unread > 0 then
 		H.log_event("events_unwatched", { count = unread, name = who or json.null, reason = why })
+	end
+	-- The same notice for events behind an earlier one of their name (retail SM1-01 has two
+	-- such names): `names` lists each shared name once, as its first event spells it, so a
+	-- reader can tell which names an absence says nothing about (`checks`, issue #83); `more`
+	-- (true or absent) says the mission has more shared names than the list holds.
+	if S and S.behind > 0 then
+		H.log_event("events_unwatched", { count = S.behind, name = S.names[1] or json.null,
+			names = S.names, more = S.cut or nil, reason = "shares its name with an earlier "
+				.. "event (the engine answers for the first of a name, whatever its case)" })
 	end
 	P.event_at, P.baselined = i, true
 end
@@ -2566,6 +2641,11 @@ function H.final_look()
 	P.final = true
 	local ok, err = pcall(poll_changes, "final_look")
 	if not ok then H.note_error(err) end
+	-- Its own record, after the changes it found and only when it ran whole: a reader can then
+	-- tell a mission that ended without this look (no On State End hook, an engine that died
+	-- right after the end), where a goal or event decided in the last second is not in the log
+	-- (`checks`, issue #83).
+	if ok then H.log_event("final_look", {}) end
 	H.flush_copies()     -- now: another screen loads next, and a crash there must not lose these
 end
 
@@ -2776,10 +2856,16 @@ H.handlers.closing_look = function()
 		and H.hooks_status["On Mission About To End"] == "installed" then
 		return { looked = false, why = "the engine's own final look runs on this stop" }
 	end
-	H.log_event("closing_look", { mission_time = mn.getMissionTime(), state = H.state_name() })
 	H.flush_damage()
 	local ok, err = pcall(poll_changes, "closing_look")
 	if not ok then H.note_error(err) end
+	-- The look's own record, after the look and only when it ran whole, as H.final_look does:
+	-- `checks` reads this record as "the run was looked at to its end", and a look that raised
+	-- part-way compared only some goals and events (QA WP-1). Before the write below, so the
+	-- record is on disk with what the look found.
+	if ok then
+		H.log_event("closing_look", { mission_time = mn.getMissionTime(), state = H.state_name() })
+	end
 	local eok, eerr = pcall(H.flush_evfile)     -- each in its own pcall (QA FR14-6)
 	if not eok then H.note_error(eerr) end
 	-- the trace's last checkpoints too, reported apart (issue #14 QA CR14-6, XFA-5)
@@ -2860,8 +2946,10 @@ H.handlers.damage = function(args)
 	local limit = math.min(tonumber(args.limit) or 50, 500)
 	local out = {}
 	for i = 1, math.min(#rows, limit) do out[i] = shown(rows[i]) end
-	return { rows = out, total_rows = #rows,
-	         available = H.hooks_status["On Ship Damage"] == "installed" }
+	-- why: only when the ledger is not fed (no hook in this build, or a client: issue #83).
+	-- By the role of the run the ledger describes, so the answer outlives the mission.
+	local blind = H.damage_blind(H.run_mark.mp)
+	return { rows = out, total_rows = #rows, available = blind == nil, why = blind }
 end
 
 -- ---- sitrep ------------------------------------------------------------------------------------
@@ -3058,7 +3146,26 @@ H.handlers.wait = function(args, seq)
 				        "the caller's own timeout ends a wait 30 s before this")
 				return true
 			end
-			local r = H.handlers.check(cond)
+			-- A condition can become one that cannot be met while the wait runs: a damage wait
+			-- taken before the mission on a session that turns out to be a client (issue #83),
+			-- a name that is not in the mission once it loads. That refusal is the wait's
+			-- answer, with its own reason and hint (exit 7), and no fault of the bridge: it is
+			-- caught here so the timer loop does not count it as one. Any other error is
+			-- counted and answered as a Lua error, as the loop and on_error would (done here:
+			-- handing it on would take error(), which FSO makes fatal).
+			local ok, r = pcall(H.handlers.check, cond)
+			if not ok then
+				local msg, hint, kind = H.decode_error(r)
+				H.waits[seq] = nil
+				if kind == "refused" then
+					H.reply(seq, false, msg, hint, "refused")
+				else
+					H.note_error(r)
+					H.reply(seq, false, "wait stopped by a Lua error: " .. msg,
+					        "see bridge_info last_error", "script_error")
+				end
+				return true
+			end
 			if r.met then
 				H.waits[seq] = nil
 				H.reply(seq, true, { met = true, detail = r.detail, frame = H.gameplay_frames,
@@ -3159,6 +3266,15 @@ end
 local function advance_check(args)
 	if not mn.isInMission() then
 		H.raise("not in a mission (state " .. H.state_name() .. ")", "wait for GS_STATE_GAME_PLAY")
+	end
+	-- fsoctl refuses this for a session launched with a match role; a session without one can
+	-- be driven into a multiplayer game through the menus, and only the engine knows (issue
+	-- #83 QA: there a player_hit interrupt on a client could never fire). In a mission the
+	-- answer is settled.
+	if H.in_multiplayer() then
+		H.raise("advance pauses the game, which a multiplayer session cannot do alone (the "
+		        .. "engine says " .. tostring(ba.getCurrentMPStatus()) .. ")",
+		        "use wait_for and pilot in a match")
 	end
 	local st = H.state_name()
 	if st ~= "GS_STATE_GAME_PLAY" and st ~= "GS_STATE_GAME_PAUSED" then

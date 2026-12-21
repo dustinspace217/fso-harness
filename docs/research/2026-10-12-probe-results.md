@@ -810,3 +810,85 @@ a NUL-delimited string). Measured with `features._scan_file` on three builds (tw
 
 The packed AppImage itself is not readable (the engine sits in compressed squashfs), so a launch
 of the packed file is let through; so is a wrapper script.
+
+
+## 32. Which machine is told of ship damage in multiplayer (2026-12-21, issue #83)
+
+The engine applies ship damage, and so runs On Ship Damage, only in single player and on the
+machine that runs a multiplayer game: the hook's own description (`global_hooks.cpp`), and
+`ship_do_damage` ("multiplayer clients don't do damage", `shiphit.cpp`), where the hook reports
+what the ship lost and returns early when that is nothing. `ba.getCurrentMPStatus()` asks
+MULTIPLAYER_MASTER first (`scripting/api/libs/base.cpp`), so a player host and a standalone
+server both read MASTER, and it never answers MULTIPLAYER_STANDALONE.
+
+Measured on a 26.3 release build (FSO master of 2026-12-20, MediaVPs 4.7.3, retail M-01, private
+matches):
+
+- **A player host alone** (`role host`, `--mission M-01`): the run's `mission` record says `mp`
+  MULTIPLAYER_MASTER; `wait_for damage any` was met after 15.6 s by a real hit; the ledger is fed.
+- **A true client**: a standalone server, and one client launched with no mission, which the
+  server makes the game's host ("Starting netgame as Host on Standalone server" in its
+  multi.log). Its `mp` is MULTIPLAYER_HOST, on the host setup screen and in the mission. In 50 s
+  of the mission its own ship went to 0 of 275 hull and three ships died, and the client wrote
+  3 `arrive`, 3 `death`, 5 `hud`, 1 `event`, 1 `collision` and no `damage` record: the kill and
+  arrival hooks run on a client, the damage hook does not. The standalone's log names the
+  mission ("Entering mission M-01.fs2").
+- **How that client got into a mission** (the harness has no topology for it yet: a client given
+  a mission starts its own game, issue #89; a client cannot join a player host's mission in
+  progress, the expected failure in tests/test_multi_engine.py). From the `lua` verb on the host
+  setup screen: `ui.MultiGeneral.getNetGame():setMission(nm)` with `nm` the entry of
+  `ui.MultiHostSetup.NetMissions` whose `Filename` is the mission (84 entries here), then
+  `ui.MultiHostSetup.closeMultiHostSetup(true)` in a LATER command. In the same command the
+  close did nothing: on a host that is not the master the pick goes to the server and comes
+  back before `Netgame.mission_name` holds it, and the close looks the mission up by that name
+  (`ui.cpp` closeMultiHostSetup; `multi_create_list_set_item`). Three seconds later it went to
+  GS_STATE_MULTI_MISSION_SYNC at once. There the bridge leaves Launch alone for a session with
+  no mission of its own; `ui.MultiSync.startCountdown()` from `lua` started the game.
+
+- **A damage wait sent before the mission, on that client** (from the host setup screen, 400 s
+  timeout): taken, and refused 72 s later, when the mission began, with the reason and exit 7;
+  the bridge's error count stayed 0. The same wait sent in the mission is refused at once. The
+  ledger said `available: false` with the reason; `checks` on damage were inconclusive live
+  and after the stop, while `forbid death` of a ship that is not there passed.
+
+- **The standalone's own log** (the standalone sessions of the client runs above, read after
+  they stopped; three of them had run the mission): each holds a `mission` record (M-01, `mp`
+  MULTIPLAYER_MASTER), then `arrive`, `hud`, `death`, `damage` (62, 76 and 68 records) and
+  `mission_end`. None holds a `goal`, `event` or `final_look` record, and no standalone wrote
+  `ready.json`: no bridge frame runs there, so no command is answered while it lives.
+  `events` read a log from the files once its session had stopped (tried on one); `checks`
+  refuses a standalone's session. A fourth standalone, which ran no mission, left no event
+  log at all. So in a game a standalone runs the damage is recorded, by the one session that
+  cannot be asked while it runs. This corrects "a standalone records nothing" (issue #89):
+  that was measured on a standalone that never ran a mission.
+
+From the source, not run:
+- **Messages by machine.** A builtin message is queued on a machine only when it is for everyone
+  or for that machine's player, and the master sends on only four builtin kinds
+  (`missionmessage.cpp` message_send_builtin; `multi_message_should_broadcast` in
+  `multiutil.cpp`: ARRIVE_ENEMY, HELP, BACKUP, SUPPORT_KILLED) and what is aimed at one player,
+  to that player. A message the mission sends is queued and sent to everyone, unless it is
+  given a team in a team-versus-team game: `message_filter_multi` drops it on the machines of
+  another team, sender and receiver alike. So in a multiplayer game no machine's log holds
+  every builtin message, and in a team game not every mission message either.
+- **Departures on a client.** For a warp-out the packet only starts the client's own effect
+  (`multimsgs.cpp` process_ship_depart_packet, `shipfx_warpout_start`), and On Ship Depart runs
+  when that effect ends (`ship_cleanup`); the start returns early when the client's copy of the
+  ship is dying or disabled. A bay departure and a vanish come as a packet that calls
+  `ship_actually_depart`. A destroyed subsystem comes as a packet that calls the function with
+  the hook in it.
+
+Not measured: `depart` and `subsystem` records on a client (none happened in the window), and
+whether a client's goal and event records are complete. `checks` decides on both kinds as it
+does in single player; the guide says they were not measured.
+
+**A mission that really ends** (26.1 and the 2026-12-20 build, single player, `( end-mission )`
+run as a sexp two seconds in): the log holds `mission_end` and then the bridge's `final_look`
+record, and a `forbid` on a goal that is not there is then "passed: not seen"
+(tests/test_observe_engine.py).
+
+One more thing the same runs showed: both release builds (26.1 and 26.3) report On Message
+Received as "not in this build" although the source has it. The name is not in those binaries
+as one string (`strings` shows only its first 16 bytes, "On Message Recei": the optimizer
+builds the 19-character name inline), so the scan in section 31 misses it and no `message`
+record is written there. A debug build of the same source has the whole string.
