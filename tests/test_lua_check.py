@@ -56,20 +56,48 @@ def test_library_members_tolerates_missing_keys():
                                                                               "Base": set()}
 
 
-@pytest.mark.parametrize("code", [
-    "ba.nope = 1", "function ba.nope() end", "ba['nope'] = 1", 'ba [ "nope" ] = 1',
-    "x = ba['nope']", "x = 'a'..ba['nope']", "ba.nope = {}; x = ba.nope", "Base.nope = 1"])
-def test_a_library_takes_no_new_name(code):
-    # each ends the engine (2026-12-21); the check allowed the first three, and advised the third
-    lib = "Base" if code.startswith("Base") else "ba"
-    assert [p.split(":")[0] for p in _p(code)] == [f"{lib}.nope"]
+@pytest.mark.parametrize("code, said", [
+    ("ba.nope = 1", "ba.nope"), ("function ba.nope() end", "ba.nope"),
+    ("function ba:nope() end", "ba.nope"), ("ba:nope()", "ba.nope"),
+    ("ba:helper()", "ba.helper"),                               # a member of mn, not of ba
+    ("ba['nope'] = 1", "ba['nope']"), ('ba [ "nope" ] = 1', 'ba [ "nope" ]'),
+    ("x = ba['my key']", "ba['my key']"), ("x = ba[1]", "ba[1]"), ("x = ba['']", "ba['']"),
+    ("x = 'a'..ba['nope']", "ba['nope']"), ("ba.nope = {}; x = ba.nope", "ba.nope"),
+    ("x = Base.nope", "Base.nope"), ("y, ba.nope = 1, 2", "ba.nope")])
+def test_a_name_a_library_lacks_is_refused_in_every_form(code, said):
+    # each kind ends the engine (probe-results section 19); until 2026-12-21 the check passed
+    # all of these but the plain reads, and its message advised one
+    api = {**API, "elements": [*API["elements"], {"type": "library", "name": "Other",
+                                                  "children": [{"name": "helper"}]}]}
+    bare = lua_check.strip_comments_and_strings(code)
+    found = lua_check.problems_in(code, bare, lua_check.library_members(api))
+    assert [p.split(": this build")[0] for p in found] == [said]
 
 
-def test_a_library_another_file_of_the_call_replaces_is_not_checked(tmp_path):
-    lib = _write(tmp_path / "lib.lua", "ba = { nope = 1 }")
-    assert lua_check.check(f'dofile("{lib}"); x = ba.nope', _api_file(tmp_path)) == ([], [])
-    _write(tmp_path / "lib.lua", "ba.nope = 1")
-    assert len(lua_check.check(f'dofile("{lib}"); x = ba.nope', _api_file(tmp_path))[0]) == 2
+@pytest.mark.parametrize("sets", [
+    "ba = { nope = 1 }", "ba, n = {}, 0", "n, ba = 0, {}", "_G.ba = {}", "function ba() end"])
+def test_a_library_another_text_of_the_call_replaces_is_not_checked(tmp_path, sets):
+    lib = _write(tmp_path / "lib.lua", sets)
+    assert lua_check.check(f'dofile("{lib}"); x = ba.nope', _api_file(tmp_path))[0] == []
+    _write(tmp_path / "lib.lua", "x = ba.nope")                  # and the other way round
+    assert lua_check.check(f'{sets}; dofile("{lib}")', _api_file(tmp_path))[0] == []
+
+
+@pytest.mark.parametrize("keeps", [
+    "local ba = ba", "function pick(ba) end", "for _, ba in pairs(t) do end",
+    "for ba = 1, 2 do end", "local n, ba = 1, 2", "local ba, n = 1, 2", "local ba",
+    "y, ba.GameEvents = 1, 2", "local function ba() end", "function ba.print() end"])
+def test_a_name_another_file_keeps_to_itself_does_not_switch_the_check_off(tmp_path, keeps):
+    lib = _write(tmp_path / "lib.lua", keeps)
+    found, _ = lua_check.check(f'dofile("{lib}"); ba.nope()', _api_file(tmp_path))
+    assert [f.split(":")[0] for f in found] == ["ba.nope"]
+
+
+def test_known_limits_of_the_library_check():
+    # a short name an earlier call replaced works in the engine and is refused; an alias and a
+    # key from a variable are fatal and pass
+    assert len(_p("ba.x = 1")) == 1
+    assert _p("local b = ba; b.nope = 1; x = ba[k]") == []
 
 
 # ---- refusals ---------------------------------------------------------------------------------
@@ -141,7 +169,10 @@ def test_same_mistake_twice_is_reported_once():
     "local function f(ba) return ba.anything end",   # parameter
     "for k, ba in pairs(t) do x = ba.anything end",  # loop variable
     "x = ba['print']; ba.GameEvents = 1; ba[\"GameEvents\"] = 1",       # members, by any form
-    "x = ba[k]; y = ba[1]; z = t.ba['nope']; w = t['nope']",            # not settled, not ba
+    "x = ba[k]; z = t.ba['nope']; w = t['nope']; v = t.ba[1]",          # not settled, not ba
+    "ba, n = {}, 0; ba.anything = 1", "_G.ba = {}; ba.anything = 1", "ba:print()",
+    # a full name may be a table an earlier call made
+    "Mission.phase = 2; if Mission.phase == 2 then end", "function Mission.go() end Mission.go()",
     "-- ba['nope'] in a comment\nx = \"ba['nope']\"",
     "local ba = {}; ba['anything'] = 1",
     "x = f().ba.nope; y = t[1].ba.nope; z = q.ba.nope",   # TA-7: fields of other things

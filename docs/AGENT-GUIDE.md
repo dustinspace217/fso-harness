@@ -318,7 +318,9 @@ A check file is a JSON list of checks:
 5. Lessons from flying SM1-01 this way (probe-results section 19 has the sources):
    - **pcall does not save you from API mistakes.** A missing name or a wrong argument type
      throws a C++ exception that ends the engine even inside `pcall`. The `lua` tool refuses the
-     shapes it can see in the text: an unknown library function such as `ba.getControlMode`, a
+     shapes it can see in the text: a name a library does not have, such as `ba.getControlMode`
+     (writing one is as fatal: a library takes no new names, so `mn.foo = 1` or `mn["foo"] = 1`
+     ends the engine; keep yours in a table of your own), a
      colon call on the no-self `control_info` functions, and a capitalised field or a method that
      no class or library in the build's API has (`Stats.MissionPrimaryFriendlyHits`, real name
      `...FriendlyHit`), including in files loaded with `loadfile("/abs/path")`, whenever

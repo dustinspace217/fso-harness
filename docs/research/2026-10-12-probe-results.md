@@ -292,6 +292,15 @@ on this build (26.1.0, release, llvmpipe under Xvfb).
   name-based `wait_for` sees whichever comes first.
 - **Hull distance.** `ship:checkRayCollision(from, to)` returns the world hit point (or nil); a
   destroyer's `Radius` (Psamtik 1609 m) is its bounding sphere, so being "inside" it is normal.
+- **A library takes no new names (probed 2026-12-21, a build of 2026-12-20).** `mn.foo = 1`,
+  `function mn.bar() end`, `mn["baz"] = 2` and reading a missing name (`mn[k]` with k = "nosuch")
+  each ended the engine, as did `function mn:helper() end`, `ba:getMissionTime()` (a member of mn,
+  not of ba), `mn["my key"]` and `ba[1]`. Libraries are userdata, not tables
+  (`ade_lib::ade_lib`, scripting/ade.cpp), so the index handler finds no table to store in and
+  raises "Could not find index". Setting a property a library has works, by either form
+  (`gr.CurrentFont = x`, `gr["CurrentFont"]`). Assigning to a function it has
+  (`mn.getMissionTime = 5`) stores nothing: it is still the function. No library in the check's list has
+  an index of its own; `hv` does.
 
 ## 20. The "On Ship Collision" hook (probed 2026-10-12, session sd270dbee; live test s88406660)
 - **It fires for weapon hits too.** In a dogfight it ran 84 times in a few seconds with `Self` a

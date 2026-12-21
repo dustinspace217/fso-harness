@@ -182,7 +182,7 @@ def test_what_is_right_or_not_settled_passes(code):
     "w,\nv = mn.Ships[1], 2", "w, seen[key(1)] = mn.Ships[1], true", "w, f(1).y, t[u[1]] = q()",
     "w, seen[ids[n].id] = mn.Ships[1], true", "w, t[a[i] + 1] = q()", "w, f(g(1)).y = q()",
     "v, w, t[a[b[1]].c] = q()", f"w, t[{'1 + ' * 60}1] = q()",
-    "function w() end", "local function w() end", "t = { w = mn.Ships[1] }",
+    "function w() end", "function w () end", "local function w() end", "t = { w = mn.Ships[1] }",
     "local W, w = 1", "for W, w in q do end"])
 def test_a_local_with_any_other_value_is_not_followed(more):
     assert _p("local w = mn.Weapons[1]\nx = w.Name") != []       # followed without `more`
