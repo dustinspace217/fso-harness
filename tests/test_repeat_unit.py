@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import compare, features, launcher, record, session
+from fsoctl import compare, docs, features, launcher, record, session
 from fsoctl.errors import EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
 
@@ -147,7 +147,7 @@ def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
     # a stamp the launch really stores (QA TA-2: a pinned None let a mutant switch #51 off)
     monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
     sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
-    assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "poll_events": True,
+    assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "hooks_from": "scan", "poll_events": True,
                   "observe": launcher.OBSERVE_LEVEL, "engine_file": [1, 2, 3, 4],
                   "engine_hash": "abc",
                   "features": {"flags": {"-seed": True}, "hooks": ["On Ship Damage"],
@@ -164,6 +164,32 @@ def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
     assert sw["seed"] == 3 and sw["hooks"] is None
     # no seed asked for: none passed, since an unscanned engine may predate -seed (FR7-6)
     assert launcher._repeat_switches(LaunchRequest(binary="x"))["seed"] is None
+
+
+def test_the_builds_own_hook_list_outranks_the_scan(tmp_runtime, monkeypatch):
+    # a release build stores "On Message Received" in pieces, so the scan misses it (measured on
+    # 26.1 and 26.3, probe-results section 31); the reference api_docs made for the build is
+    # the engine's own list. It also drops a name the scan found that the engine does not offer.
+    monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
+    monkeypatch.setattr(features, "of", lambda b: {
+        "flags": {"-seed": True}, "hooks": ["On Ship Arrive", "On State End"], "sha12": "abc"})
+    asked = []
+    monkeypatch.setattr(docs, "reference_hooks", asked.append)       # no reference: None
+    sw = launcher._repeat_switches(LaunchRequest(binary="x"))
+    assert (sw["hooks"], sw["hooks_from"], asked) == (["On Ship Arrive", "On State End"], "scan",
+                                                      ["abc"])
+    monkeypatch.setattr(docs, "reference_hooks", lambda sha: {
+        "On Message Received", "On Ship Arrive", "On Frame"} if sha == "abc" else None)
+    sw = launcher._repeat_switches(LaunchRequest(binary="x"))
+    # in features.HOOKS order, only names the bridge has a function for
+    assert (sw["hooks"], sw["hooks_from"]) == (["On Ship Arrive", "On Message Received"],
+                                               "reference")
+    # the scan as recorded stays what the scan found
+    assert sw["features"]["hooks"] == ["On Ship Arrive", "On State End"]
+    # a build that could not be scanned has no hash to look a reference up by
+    monkeypatch.setattr(features, "of", lambda b: {"flags": {}, "hooks": [], "scanned": False})
+    sw = launcher._repeat_switches(LaunchRequest(binary="x"))
+    assert (sw["hooks"], sw["hooks_from"]) == (None, "scan")
 
 
 def test_a_build_whose_strings_are_hidden_is_reported_as_unscanned():

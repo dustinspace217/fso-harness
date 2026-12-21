@@ -1280,7 +1280,16 @@ def _repeat_switches(req: LaunchRequest) -> dict:
         seed = resolve_seed(req)
     else:
         seed = None
-    return {"seed": seed, "hooks": feats["hooks"] if scanned else None,
+    hooks = feats["hooks"] if scanned else None
+    # The build's own list, when api_docs has made its reference: a scan misses a name that an
+    # optimized build stores in pieces (docs.reference_hooks), and can find one the engine does
+    # not offer as a hook. "hooks_from" lets the bridge say which of the two it was told.
+    from . import docs  # noqa: PLC0415 - docs imports this module
+    offered = docs.reference_hooks(feats.get("sha12"))
+    if offered is not None:
+        hooks = [h for h in features.HOOKS if h in offered]
+    return {"seed": seed, "hooks": hooks,
+            "hooks_from": "scan" if offered is None else "reference",
             # The engine file as it was at launch (issue #51): answers about this session worked
             # out later from the file (the lua check's API reference, the repeatability note)
             # compare against it, because a rebuild or a newer nightly can replace the file under

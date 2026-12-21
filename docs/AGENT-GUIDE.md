@@ -122,7 +122,11 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
 
 Deaths, arrivals, departures, subsystems, messages and damage come from engine hooks the build
 must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, "not in this
-build", "not listed by the harness", or why it failed. A release build is run unpacked
+build", "not found in this build's file", "not listed by the harness", or why it failed. The
+launch takes the hook list from the build's own reference when `api_docs` has made one, and
+otherwise from a scan of the engine file for the names, which misses a name an optimized build
+stores in pieces (On Message Received in release builds: no `message` record there). "Not found
+in this build's file" is that scan speaking: run `api_docs` for the build once and launch again. A release build is run unpacked
 (`--appimage-extract`): give its `AppRun` as the binary, and the harness starts the engine that
 script names, with the release's own libraries. A changed copy of it, or one under a path with
 `=`, `:` or `;` in it, is run as it is, and the launch's `warnings` say what that costs. Any other

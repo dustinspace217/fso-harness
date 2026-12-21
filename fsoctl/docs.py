@@ -33,6 +33,7 @@ from .launcher import LaunchRequest
 FILES = ("sexps.html", "scripting.lua", "scripting.json")
 MANIFEST = "manifest.json"
 _WAIT_SEC = 120.0
+_REFERENCES_READ = 8     # reference folders of one build that reference_hooks opens at most
 _LOCK_WAIT_SEC = 600.0   # longest wait for another caller generating the same key
 _FINGERPRINT_MAX = 50_000   # files per api_docs call; bounds the walk of the mods
 _SETTLE_SEC = 1.0   # sizes count as stable when two reads this far apart agree
@@ -102,13 +103,17 @@ def cache_dir(binary: str, mods: list[str], fs2: Path | None = None,
     fs2 = fs2 or paths.fs2path()
     key = json.dumps([str(fs2), mods, _mod_fingerprint(fs2, mods)])
     mods_hash = hashlib.sha256(key.encode()).hexdigest()[:8]
-    base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     if engine_hash is None:
         engine_hash = _file_hash(Path(release.engine_of(binary)[0] or binary))
     elif not _SHA_RE.fullmatch(engine_hash):  # it becomes a folder name (QA FR-10, FR2-6)
         raise HarnessError(EXIT_USAGE, f"not a build hash: {engine_hash!r}",
                            "the session record's engine_hash is damaged")
-    return base / "fso-harness" / "docs" / f"{engine_hash}-{mods_hash}"
+    return _cache_root() / f"{engine_hash}-{mods_hash}"
+
+
+def _cache_root() -> Path:
+    """The folder that holds every build's reference, one subfolder per engine and mod list."""
+    return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "fso-harness" / "docs"
 
 
 def _json_reason(text: str) -> str | None:
@@ -256,6 +261,37 @@ def _cache_valid(dest: Path) -> bool:
         return all((dest / n).stat().st_size == sizes[n] for n in FILES)
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+def reference_hooks(engine_hash: str | None) -> set[str] | None:
+    """Return the name of every hook the engine with this hash offers, from a reference that
+    api_docs made for it (scripting.json's "actions" is the engine's own list of its hooks), or
+    None when no complete reference of that build is cached or none can be read. Never
+    generates one.
+
+    WHY: the launch tells the bridge which optional hooks to subscribe to, and a scan of the
+    binary for the names misses one that an optimized build does not store as one string
+    ("On Message Received" in release builds; probe-results section 31). Any mod list's
+    reference will do: hooks are the engine's, mods add none. At most _REFERENCES_READ folders
+    are opened (a build tried with many mod lists has many).
+    """
+    if not engine_hash or not _SHA_RE.fullmatch(engine_hash):
+        return None                    # it becomes part of a folder pattern
+    try:
+        folders = sorted(_cache_root().glob(f"{engine_hash}-*"))
+    except OSError:
+        return None
+    for dest in folders[:_REFERENCES_READ]:
+        if not _cache_valid(dest):
+            continue
+        try:
+            actions = json.loads((dest / "scripting.json").read_text(encoding="utf-8"))["actions"]
+            names = {a["name"] for a in actions if isinstance(a["name"], str)}
+        except (OSError, ValueError, KeyError, TypeError):
+            continue                   # a damaged copy: try the next
+        if names:
+            return names
+    return None
 
 
 def cached_reference(binary: str, mods: list[str], fs2: Path | None = None,

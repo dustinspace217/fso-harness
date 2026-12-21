@@ -1597,7 +1597,14 @@ test("hooks_are_subscribed_only_when_the_build_has_them", function(W)
 	eq(W.hooks_added["On Ship Depart"], nil, "depart never asked for")
 	local r = call(W, H, 1, "bridge_info")
 	eq(r.result.hooks["On Ship Damage"], "installed", "status")
-	eq(r.result.hooks["On Ship Depart"], "not in this build", "status of a missing hook")
+	-- the list came from a scan of the binary (no hooks_from: the same), which can miss a name
+	has(r.result.hooks["On Ship Depart"], "not found in this build's file", "a scan's miss is not a verdict")
+	has(r.result.hooks["On Ship Depart"], "api_docs", "and says where the exact list comes from")
+	-- the build's own list (api_docs made its reference): a name not on it is not in the build
+	W.hooks_added = {}
+	local H3 = boot(W, { hooks = { "On Ship Arrive" }, hooks_from = "reference" })
+	eq(H3.hooks_status["On Ship Depart"], "not in this build", "the engine's own list")
+	eq(H3.hooks_status["On Ship Arrive"], "installed", "and what is on it is subscribed")
 	-- No hook list (an older fsoctl, or the unit tier's plain boot): nothing is subscribed.
 	W.hooks_added = {}
 	cache(W)["switches.txt"] = nil
@@ -2199,7 +2206,7 @@ test("a_final_look_needs_the_state_end_hook", function(W)
 	fire(W, "On Mission About To End", {})
 	W.in_mission = false
 	eq(W.hooks_added["On State End"], nil, "not subscribed")
-	eq(H.hooks_status["On State End"], "not in this build", "and bridge_info says so")
+	has(H.hooks_status["On State End"], "not found in this build's file", "and bridge_info says so")
 	W.state = "GS_STATE_DEBRIEF"
 	frames(H, 2)
 	eq(changes(H), "END", "no final look, and none made up for on a later frame")

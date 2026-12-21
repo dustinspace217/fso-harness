@@ -810,3 +810,17 @@ a NUL-delimited string). Measured with `features._scan_file` on three builds (tw
 
 The packed AppImage itself is not readable (the engine sits in compressed squashfs), so a launch
 of the packed file is let through; so is a wrapper script.
+
+**A name the scan cannot find (2026-12-21).** Release builds made with GCC on Fedora 45 (26.1.0,
+and FSO master of 2026-12-20) do not hold "On Message Received" as one string: `strings` shows
+its first 16 bytes ("On Message Recei") and no more, because the optimizer builds the
+19-character name inline. A debug build of the same source has the whole NUL-delimited string.
+`features._scan_file` finds 8 and 9 of the ten hook names on the two release builds and all ten
+on the debug build, so the "8 of the hook names" above was one short, and no `message` record
+was written on those builds. The engine's own list of its hooks is in the reference `api_docs`
+writes (`scripting.json`, "actions": 94 names for the 26.1 build), so a launch now takes the
+hook list from a cached reference of the build (`docs.reference_hooks`) and scans only when
+there is none; the bridge says "not found in this build's file" for a scanned list and "not in
+this build" for the engine's own. The bridge cannot try a name instead: `engine.addHook` with a
+name the build lacks is a LuaError (`scripting/api/libs/engine.cpp`), which ends a
+`-noninteractive` session.
