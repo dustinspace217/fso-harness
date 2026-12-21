@@ -271,7 +271,10 @@ def _key_lock(dest: Path):
 def _cache_valid(dest: Path) -> bool:
     """True when dest holds every file at exactly the size its manifest recorded."""
     try:
-        sizes = json.loads((dest / MANIFEST).read_text(encoding="utf-8"))["files"]
+        manifest = _read_capped(dest / MANIFEST, _MANIFEST_CAP)
+        if manifest is None:
+            return False
+        sizes = json.loads(manifest)["files"]
         return all((dest / n).stat().st_size == sizes[n] for n in FILES)
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
@@ -279,37 +282,55 @@ def _cache_valid(dest: Path) -> bool:
 
 def _read_capped(path: Path, cap: int) -> bytes | None:
     """Return the bytes of the regular file at `path` if it holds at most `cap` of them, else
-    None. The last component is not followed if it is a link, a FIFO or device is not waited on
-    (opened non-blocking where the system has the flag) and nothing past the cap is read: this
+    None (also for a folder, a FIFO, a device, and anything that cannot be read). A FIFO or
+    device is not waited on, and where the system has the flag (Linux and macOS; not Windows)
+    a link as the last part of the path is not followed. Nothing past the cap is read: this
     runs at every game launch, and a cache folder that went wrong must not hang or fill one."""
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
     except OSError:
         return None
+    try:
+        info = os.fstat(fd)
+        regular = stat.S_ISREG(info.st_mode) and info.st_size <= cap
+    except OSError:
+        regular = False
+    if not regular:
+        # closed by hand: a folder opens read-only without error on Linux, and wrapping its
+        # descriptor in a file object raises (QA HF-2)
+        os.close(fd)
+        return None
     with open(fd, "rb") as f:
         try:
-            info = os.fstat(f.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > cap:
-                return None
             data = f.read(cap + 1)
         except OSError:
             return None
     return data if len(data) <= cap else None
 
 
-def _reference_folders(engine_hash: str) -> list[Path]:
-    """Return the reference folders of the build with this hash, newest first, at most
-    _REFERENCES_READ: real folders named <hash>-<mod list hash> (a link is not one), found by
-    looking at no more than _REFERENCE_ENTRIES entries of the cache root. Newest first, so a
-    reference api_docs has just made is the one read whatever older folders hold."""
+def _reference_folders(engine_hash: str) -> tuple[list[Path], bool]:
+    """Return (the reference folders of the build with this hash, newest first and at most
+    _REFERENCES_READ; whether the listing was cut short). A folder counts when it is a real
+    folder named <hash>-<mod list hash> (a link is not one where the system can tell); the
+    listing looks at no more than _REFERENCE_ENTRIES entries of the cache root and says so when
+    there were more. Newest first, so a reference api_docs has just made is the one read
+    whatever older folders hold. An entry that goes away while it is looked at (api_docs
+    --refresh moves a folder aside) costs only itself."""
     root = _cache_root()
-    found = []
+    found, cut = [], False
     with os.scandir(root) as entries:
-        for entry in itertools.islice(entries, _REFERENCE_ENTRIES):
-            if entry.name.startswith(engine_hash + "-") and entry.is_dir(follow_symlinks=False):
-                found.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.name))
-    return [root / name for _, name in sorted(found, reverse=True)[:_REFERENCES_READ]]
+        for n, entry in enumerate(entries):
+            if n >= _REFERENCE_ENTRIES:
+                cut = True
+                break
+            try:
+                if entry.name.startswith(engine_hash + "-") and entry.is_dir(
+                        follow_symlinks=False):
+                    found.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.name))
+            except OSError:
+                continue
+    return [root / name for _, name in sorted(found, reverse=True)[:_REFERENCES_READ]], cut
 
 
 def _actions_of(dest: Path) -> set[str] | None:
@@ -334,32 +355,54 @@ def _actions_of(dest: Path) -> set[str] | None:
     return names if names and all(isinstance(n, str) and n for n in names) else None
 
 
+def _is_hash(engine_hash) -> bool:
+    """True when `engine_hash` has the shape of a build's hash: it becomes part of a folder name."""
+    return isinstance(engine_hash, str) and _SHA_RE.fullmatch(engine_hash) is not None
+
+
 def reference_hooks(engine_hash: str | None) -> set[str] | None:
     """Return the name of every hook the engine with this hash registers, from a reference that
     api_docs made for it (scripting.json's "actions": the engine writes that list from the same
     registry engine.addHook looks a name up in, scripting.cpp), or None when no usable
-    reference of that build is cached. Never generates one: that starts the engine, outside
-    any sandbox.
+    reference of that build is cached (reference_seen says which). Never generates one: that
+    starts the engine, outside any sandbox. Never raises: it runs at every game launch.
 
     WHY: the launch tells the bridge which optional hooks to subscribe to, and a scan of the
     binary for the names misses one that an optimized build does not store as one string
-    (probe-results section 31). Any mod list's reference will do: the engine writes the list
-    before it reads any mod's tables. A deprecated hook is still on it, as its name is still in
-    the binary for the scan (none of the bridge's is deprecated). The caller must pass the hash
-    of an ENGINE file: any file has a hash, and one filed under a script's says nothing of the
-    engine the script starts (launcher._repeat_switches).
+    (probe-results section 31). Any mod list's reference will do: every hook is a constant of
+    the engine's own code, registered before main() runs (hook_api.cpp: HookBase's constructor
+    adds itself to the registry), so no mod's table can add or remove one. A deprecated hook is
+    still on the list, as its name is still in the binary for the scan (none of the bridge's
+    is deprecated). The caller must pass the hash of an ENGINE file: any file has a hash, and
+    one filed under a script's says nothing of the engine the script starts
+    (launcher._hooks_for).
     """
-    if not isinstance(engine_hash, str) or not _SHA_RE.fullmatch(engine_hash):
-        return None                    # it becomes part of a folder name
+    if not _is_hash(engine_hash):
+        return None
     try:
-        folders = _reference_folders(engine_hash)
+        for dest in _reference_folders(engine_hash)[0]:
+            names = _actions_of(dest)
+            if names:
+                return names
     except (OSError, RuntimeError):    # no cache yet, not listable, or no home to look under
         return None
-    for dest in folders:
-        names = _actions_of(dest)
-        if names:
-            return names
     return None
+
+
+def reference_seen(engine_hash: str | None) -> str | None:
+    """Return why reference_hooks gave no list although the cache may hold a reference of this
+    build: "unusable" (a folder of this build is cached and none could be used: damaged, or a
+    format this reading was not checked against), "cut" (the cache folder holds more entries
+    than are looked at, so one may be there), or None (none is cached). For the launch's
+    warning, which must not send an agent to api_docs when api_docs would answer "cached"
+    (QA HF-4). Lists the cache folder once more, within the same bounds."""
+    if not _is_hash(engine_hash):
+        return None
+    try:
+        folders, cut = _reference_folders(engine_hash)
+    except (OSError, RuntimeError):
+        return None
+    return "unusable" if folders else ("cut" if cut else None)
 
 
 def cached_reference(binary: str, mods: list[str], fs2: Path | None = None,

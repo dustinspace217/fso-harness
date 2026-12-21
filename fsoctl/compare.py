@@ -415,8 +415,9 @@ def _repeat_pair(a: dict, b: dict) -> dict:
         only = sorted(set(ra["hooks_off"]) ^ set(rb["hooks_off"]))
         out["repeatability_warning"] = ("the runs were not handed the same engine hooks ("
                                         + ", ".join(only) + " in one run only), so their event "
-                                        "records differ in kind whatever the builds do; see "
-                                        "each run's hooks_off")
+                                        "records differ in kind: a build that lacks the hook, "
+                                        "or only a scan that missed it in one run (each run's "
+                                        "hooks_off, and its launch warnings, say which)")
     return out
 
 

@@ -19,7 +19,8 @@ diverge      compare two sessions' traces and name the first second, and the shi
 Each bridge verb needs a session launched by an fsoctl that installs these commands
 (switches["observe"], launcher.OBSERVE_LEVEL); an older session is refused by name. The hooks
 behind deaths, arrivals and damage exist only in builds that have them (features.HOOKS); a
-build without On Ship Damage has an empty ledger and `damage` says so (available: false).
+build without On Ship Damage has an empty ledger and `damage` says so (available: false), and
+so does a multiplayer client, where the engine never calls the hook (`why` says which).
 """
 import argparse
 import json
@@ -546,8 +547,16 @@ def diverge(sid_a: str, sid_b: str) -> dict:
     # issue #2). Comparing positions moved to a common time was rejected: such runs also part for
     # real within seconds (frame drawing and the AI share one random stream), so it would buy
     # little; the fixed step (FSO #7897) is what makes the hash exact.
-    levels = [(launcher._repeatability(session.load(s)) or {}).get("level")
-              for s in (sid_a, sid_b)]
+    reps = [launcher._repeatability(session.load(s)) or {} for s in (sid_a, sid_b)]
+    levels = [r.get("level") for r in reps]
+    off = [r.get("hooks_off") for r in reps]
+    if isinstance(off[0], list) and isinstance(off[1], list) and set(off[0]) != set(off[1]):
+        # what a run is handed decides more than its records: the run epoch follows On Mission
+        # About To End and Lua's reseeding follows On Load Complete, so two runs with
+        # different lists can part for that alone (QA HF-9; compare and replay say the same)
+        out["hooks_note"] = ("the runs were not handed the same engine hooks ("
+                             + ", ".join(sorted(set(off[0]) ^ set(off[1])))
+                             + " in one run only): a difference may come from that alone")
     # exact only when both runs stepped the same fixed amount (QA FR2-7)
     steps = [_fixed_dt(session.load(s).extra_args) for s in (sid_a, sid_b)]
     same_step = _as_float(steps[0]) is not None and _as_float(steps[0]) == _as_float(steps[1])

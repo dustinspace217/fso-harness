@@ -621,9 +621,11 @@ def sitrep(id: str, radius: float = 5000.0, limit: int = 8) -> str:
 def events(id: str, since: int = 0, limit: int = 200, kinds: list[str] | None = None) -> str:
     """What happened since cursor `since` (pass the last reply's next): death (killer, weapon),
     arrive, depart, subsystem, message, hud, damage (summed per second), player_lethal_hit,
-    goal, event, collision, state, mission, mission_end, closing_look (a stop or quit the engine
-    closes no mission for, e.g. from the pause screen, looked once more), events_unwatched (once
-    a run: events whose names cannot be read); each with frame f and mission time t."""
+    goal, event, collision, state, mission (with what the run could record: hooks, mp),
+    mission_end, final_look (the last look at goals and events was taken), closing_look (a stop
+    or quit the engine closes no mission for, e.g. from the pause screen, looked once more),
+    events_unwatched (once a run each: events whose names cannot be read, and events that
+    share a name); each with frame f and mission time t."""
     k = [f"--kinds={','.join(kinds)}"] if kinds else []
     return _ctl("events", f"--since={since}", f"--limit={limit}", *k, *_pos(id), timeout=60)
 
@@ -632,15 +634,17 @@ def events(id: str, since: int = 0, limit: int = 200, kinds: list[str] | None = 
 def checks(id: str, file: str) -> str:
     """Evaluate a check file (absolute path; JSON list of {name, expect|forbid, after?, within?,
     unless_seen?}; guide checks) over this run's events: verdict passed, failed or inconclusive
-    (cannot be decided yet, or what should set it off never happened), first_unmet, the run
-    judged, final (cannot change any more), each check's verdict and why. Live or stopped."""
+    (cannot be decided yet, what should set it off never happened, or the session could not
+    have recorded what was not seen), first_unmet, the run judged, final (cannot change any
+    more), each check's verdict and why. Live or stopped."""
     return _ctl("checks", *_pos(id, file), timeout=120)
 
 
 @mcp.tool()
 def damage(id: str, target: str | None = None, limit: int = 50) -> str:
     """Damage ledger for this run of the mission: target, attacker, weapon, hull and shield
-    damage, hits, lethal hits; largest first. available=false: the build lacks the hook."""
+    damage, hits, lethal hits; largest first. available=false: nothing feeds it for this run
+    (why: no hook in this build, or a multiplayer client; a player host's session has it)."""
     return _ctl("damage", *_opt("target", target), f"--limit={limit}", *_pos(id), timeout=60)
 
 

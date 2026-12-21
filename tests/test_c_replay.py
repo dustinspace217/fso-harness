@@ -1,6 +1,7 @@
 """Replay skips actions that did not run and never leaks the session it launched (QA SL-11, SL-9,
 TA-8). launcher.launch / launcher.stop are stubbed: these are unit tests of replay's own logic."""
 import os
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -460,3 +461,26 @@ def test_replay_says_when_it_was_handed_other_hooks_than_the_recording(src):
     # a recording from before the list was kept has nothing to compare
     hand(src["src"], None)
     assert record.replay(src["src"].id, speed=1000)["warnings"] == ["software"]
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_replay_does_not_need_the_recording_once_it_has_launched(src, monkeypatch, silent):
+    # QA HF-1: a launch cleans up finished sessions older than a day, and the recording can be
+    # one of them. Replay read the recording's record again after the run, so a replay that had
+    # finished ended in "no session <source>" with its engine left running.
+    source, new = src["src"], src["new"]
+    source.sound = True
+    source.switches["hooks"] = ["On Ship Arrive"]
+    session.save(source)
+    new.switches["hooks"] = ["On Ship Arrive", "On State End"]
+    session.save(new)
+
+    def launch(req):
+        shutil.rmtree(session.run_dir(source))           # what the launch's own cleanup does
+        return {"id": new.id, "warnings": []}
+    monkeypatch.setattr(launcher, "launch", launch)
+    r = record.replay(source.id, speed=1000, sound=False if silent else None)
+    assert r["id"] == new.id and src["stopped"] == []
+    said = " | ".join(r["warnings"])
+    assert "On State End in one only" in said                      # still compared
+    assert ("recorded with --sound" in said) is silent

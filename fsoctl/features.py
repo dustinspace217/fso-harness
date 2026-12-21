@@ -15,7 +15,7 @@ scan. No other FSO string ends in "AllowedInCampaign" today (QA CR-6, checked in
 source 2026-12-19).
 
 Hook names are different: a hook is registered with its name as a string object
-(Hook<>::Factory("On Ship Damage", ...) in global_hooks.cpp, missionmessage.cpp and
+(Hook<...>::Factory("On Ship Damage", ...) in global_hooks.cpp, missionmessage.cpp and
 hudmessage.cpp), which an optimizing compiler may build in pieces with no literal left in the
 file. So for hooks a find is evidence and a miss is not ("On Message Received" in two GCC
 release builds, probe-results section 31): the launch completes the scan's list from the
@@ -162,10 +162,7 @@ def of(binary: str) -> dict:
     cache = paths.runtime_root() / _CACHE
     entries = _load_cache(cache)
     hit = entries.get(key)
-    # an entry of another shape is scanned again, never read (QA CR-5: a "names" that is not a
-    # dict would end the launch in a traceback)
-    if isinstance(hit, dict) and isinstance(hit.get("flags"), dict) and isinstance(
-            hit.get("hooks"), list) and isinstance(hit.get("names"), dict):
+    if _usable(hit):
         return hit
     try:
         found = _scan_file(b)
@@ -176,6 +173,19 @@ def of(binary: str) -> dict:
     entries[key] = found
     _store(cache, entries)
     return found
+
+
+def _usable(hit) -> bool:
+    """True when a cached answer has the shape of() promises. An entry of another shape is
+    scanned again, never read: the launch decides on these fields, and a damaged one ended it
+    in a traceback at every launch of that file (QA CR-5: a "names" that is not a dict; QA
+    HF-3: a list or a number inside "hooks", a "scanned" that is missing, which read as
+    scanned, a "sha12" that is not a string)."""
+    return (isinstance(hit, dict) and isinstance(hit.get("flags"), dict)
+            and isinstance(hit.get("names"), dict) and isinstance(hit.get("hooks"), list)
+            and all(isinstance(h, str) and h in HOOKS for h in hit["hooks"])
+            and isinstance(hit.get("scanned"), bool)
+            and isinstance(hit.get("sha12", ""), str))
 
 
 def repeatability(seed: int | None, extra_args: list[str], feats: dict,

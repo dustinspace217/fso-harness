@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import channel, game, launcher, observe, paths, record, session
+from fsoctl import channel, features, game, launcher, observe, paths, record, session
 from fsoctl.errors import EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
 from fsoctl.platform import safefs
 from tests.fake_bridge import FakeBridge
@@ -1024,3 +1024,24 @@ def test_a_wait_s_unreadable_reply_is_a_channel_fault_in_details(obs, monkeypatc
     assert "wait_cancel: no matching wait" in e.value.message, "the cancel's answer kept (FR5-1)"
     assert e.value.details["late_reply"]["kind"] == channel.TAMPERED
     assert e.value.details["seq"] == 9 and e.value.details["wait_cancel"]["cancelled"] is False
+
+
+def test_diverge_says_when_the_runs_were_handed_different_hooks(tmp_runtime):
+    # QA HF-9 (hook-scan change): the run epoch follows On Mission About To End and Lua's
+    # reseeding follows On Load Complete, so two runs handed different hooks can part for that
+    # alone; compare and replay already say so
+    most = [h for h in features.HOOKS if h != "On Message Received"]
+    a, b = _s(switches={"seed": 5, "hooks": most}), _s(switches={"seed": 5,
+                                                                 "hooks": list(features.HOOKS)})
+    _trace(a, [[_cp(2, "x", {"A": "1"})]])
+    _trace(b, [[_cp(2, "y", {"A": "2"})]])
+    r = observe.diverge(a.id, b.id)
+    assert r["hooks_note"] == ("the runs were not handed the same engine hooks (On Message "
+                               "Received in one run only): a difference may come from that alone")
+    c = _s(switches={"seed": 5, "hooks": most})
+    _trace(c, [[_cp(2, "y", {"A": "2"})]])
+    assert "hooks_note" not in observe.diverge(a.id, c.id)
+    # a record from before the list was kept has nothing to compare
+    d = _s(switches={"seed": 5})
+    _trace(d, [[_cp(2, "y", {"A": "2"})]])
+    assert "hooks_note" not in observe.diverge(a.id, d.id)

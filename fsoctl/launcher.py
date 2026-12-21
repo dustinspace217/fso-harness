@@ -1261,9 +1261,11 @@ def resolve_seed(req: LaunchRequest) -> int | None:
     return req.seed
 
 
-def _hooks_for(feats: dict, scanned: bool) -> tuple[list[str] | None, str | None, list[str]]:
+def _hooks_for(feats: dict, scanned: bool) -> tuple[list[str] | None, str | None, list[str],
+                                                   str | None]:
     """Return (the optional hooks to hand the bridge, where the list is from, the names of a
-    disbelieved reference), for a scan result `feats`.
+    disbelieved reference, why a cached reference gave no list: docs.reference_seen), for a
+    scan result `feats`.
 
     A file the scan could not read as an engine gets no list (None, None), as before: its hooks
     stay off. Otherwise the list is the scan's ("scan"), and, when api_docs has made a
@@ -1281,18 +1283,33 @@ def _hooks_for(feats: dict, scanned: bool) -> tuple[list[str] | None, str | None
     (_hook_note).
     """
     if not scanned:
-        return None, None, []
+        return None, None, [], None
     hooks, sha = list(feats["hooks"]), feats.get("sha12")
     if not isinstance(sha, str):
-        return hooks, "scan", []
+        return hooks, "scan", [], None
     from . import docs  # noqa: PLC0415 - docs imports this module
     offered = docs.reference_hooks(sha)
     if offered is None:
-        return hooks, "scan", []
+        # asked only when the scan's list leaves something to warn about (_hook_note)
+        unread = docs.reference_seen(sha) if len(hooks) < len(features.HOOKS) else None
+        return hooks, "scan", [], unread
     mismatch = [h for h in hooks if h not in offered]
     if mismatch:
-        return hooks, "scan", mismatch
-    return [h for h in features.HOOKS if h in offered], "reference", []
+        return hooks, "scan", mismatch, None
+    return [h for h in features.HOOKS if h in offered], "reference", [], None
+
+
+# What a launch says can settle a scan's miss, by why no reference gave the list
+# (docs.reference_seen; "sandbox" for a sandboxed session, whatever the cache holds).
+_HOOK_REMEDY = {
+    None: "run `api_docs` for this build once and later launches use the engine's own list",
+    "sandbox": "its API reference would settle it, but api_docs runs a build outside the sandbox",
+    "unusable": ("an API reference of this build is cached but could not be used for the list "
+                 "(damaged, or a format this harness does not read): `api_docs --refresh` "
+                 "remakes it, and if this warning stays after that, the format is the cause"),
+    "cut": ("the API reference cache (~/.cache/fso-harness/docs) holds more entries than a "
+            "launch looks at, so a reference of this build may be there unread: clear old "
+            "folders out of it")}
 
 
 def _hook_note(sess: session.Session) -> str | None:
@@ -1304,7 +1321,9 @@ def _hook_note(sess: session.Session) -> str | None:
     Alarm cost: one line in the launch reply, at every launch of such a build until a reference
     for it exists (then the list is the engine's own and there is nothing to warn of). The
     remedy named is api_docs, except for a sandboxed session: api_docs runs the build outside
-    the sandbox (issue #49), so there the note only says what would settle it.
+    the sandbox (issue #49), so there the note only says what would settle it. Where a
+    reference IS cached and could not be used, the note says that and names --refresh, since
+    plain api_docs would answer from its cache and change nothing (QA HF-4).
     """
     sw = sess.switches
     if sess.kind != "game" or sw.get("hooks_from") != "scan":
@@ -1315,16 +1334,15 @@ def _hook_note(sess: session.Session) -> str | None:
     if not off and not mismatch:
         return None
     sandboxed = sess.network == "sandbox"
+    missing = ("a scan of the engine file found no " + ", ".join(off) + ": the build lacks "
+               "them or stores the name in pieces, and no record that needs them is written")
     if mismatch:
         return ("the cached API reference of this build does not list " + ", ".join(mismatch)
                 + ", which a scan of the engine file found, so it was not believed and the "
                 "hook list is the scan's" + ("" if sandboxed else
-                                             "; `api_docs --refresh` remakes the reference"))
-    remedy = ("its API reference would settle it, but api_docs runs a build outside the sandbox"
-              if sandboxed else "run `api_docs` for this build once and later launches use the "
-              "engine's own list")
-    return ("a scan of the engine file found no " + ", ".join(off) + ": the build lacks them or "
-            "stores the name in pieces, and no record that needs them is written; " + remedy)
+                                             "; `api_docs --refresh` remakes the reference")
+                + ("; " + missing if off else ""))
+    return missing + "; " + _HOOK_REMEDY["sandbox" if sandboxed else sw.get("hooks_unread")]
 
 
 def _repeat_switches(req: LaunchRequest) -> dict:
@@ -1347,11 +1365,12 @@ def _repeat_switches(req: LaunchRequest) -> dict:
         seed = resolve_seed(req)
     else:
         seed = None
-    hooks, source, mismatch = _hooks_for(feats, scanned)
+    hooks, source, mismatch, unread = _hooks_for(feats, scanned)
     return {"seed": seed, "hooks": hooks, "hooks_from": source,
             # names the scan found that a cached reference does not list (the reference was
-            # not believed); empty in every ordinary launch, and kept off the bridge's file
-            "hooks_mismatch": mismatch,
+            # not believed), and why a cached reference gave no list at all; empty and None in
+            # every ordinary launch, and both kept off the bridge's file
+            "hooks_mismatch": mismatch, "hooks_unread": unread,
             # The engine file as it was at launch (issue #51): answers about this session worked
             # out later from the file (the lua check's API reference, the repeatability note)
             # compare against it, because a rebuild or a newer nightly can replace the file under
@@ -1417,7 +1436,7 @@ def runs_launched_file(sess: session.Session) -> bool | None:
 # Kept in the session record for fsoctl only: the bridge never reads them, and bridge_info would
 # echo a nanosecond time it cannot hold exactly (QA CR-9/TA-10).
 _HOST_ONLY_SWITCHES = ("engine_file", "features", "engine_hash", "engine", "lib_dir",
-                       "hooks_mismatch")
+                       "hooks_mismatch", "hooks_unread")
 
 
 def _bridge_switches(switches: dict) -> dict:
@@ -1788,8 +1807,8 @@ def web_panel_up(sess: session.Session, wait: float = 0.0) -> bool:
 def _wait_listening(req: LaunchRequest, sid: str) -> None:
     """Block (bounded) until the standalone listens; EXIT_TIMEOUT / EXIT_ENGINE otherwise.
 
-    A standalone has no bridge (no window, no Lua UI), so the heartbeat cannot be its readiness;
-    the socket it binds is.
+    A standalone runs no bridge frames (no window, no Lua UI; its hooks still log, probe-results
+    section 32), so the heartbeat cannot be its readiness; the socket it binds is.
     """
     deadline = time.monotonic() + req.ready_timeout
     port = None
@@ -1808,7 +1827,7 @@ def _wait_listening(req: LaunchRequest, sid: str) -> None:
 
 def _wait_ready(req: LaunchRequest, sid: str) -> dict:
     """Block (bounded) until the session is ready; return the first heartbeat ({} for qtFRED and
-    for a standalone server, which has no bridge)."""
+    for a standalone server, whose bridge runs no frames)."""
     if req.role == "standalone":
         _wait_listening(req, sid)
         return {}

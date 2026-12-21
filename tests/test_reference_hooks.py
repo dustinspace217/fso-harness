@@ -2,7 +2,8 @@
 
 It runs at every game launch, on every system, so these tests are collected everywhere (the
 tests of api_docs itself are in a file the Windows job does not collect). The cache folder is a
-temp one: conftest keeps every unit test out of the user's real cache.
+temp one: conftest gives every unit test its own XDG_CACHE_HOME (tests/test_examples.py still
+reads the real cache at collection, by its own path, to find an API list to check against).
 """
 import json
 import os
@@ -99,15 +100,20 @@ def test_the_newest_reference_is_read_first_and_only_so_many(tmp_path, monkeypat
     assert docs.reference_hooks(SHA) is None
     good = _reference(root, f"{SHA}-99999999", [{"name": "On Ship Arrive"}], mtime=5_000)
     assert docs.reference_hooks(SHA) == {"On Ship Arrive"}       # the newest, whatever its name
+    # of the cache root no more entries than its own bound are looked at (the good folder is
+    # still the newest here, so only the bound can make this None)
+    monkeypatch.setattr(docs, "_REFERENCE_ENTRIES", 0)
+    assert docs.reference_hooks(SHA) is None
+    assert docs.reference_seen(SHA) == "cut"                     # and the cut is said
+    monkeypatch.undo()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    assert docs.reference_hooks(SHA) == {"On Ship Arrive"}
     os.utime(good, (10, 10))                                     # now the oldest of cap + 4
     opened = []
     real = docs._actions_of
     monkeypatch.setattr(docs, "_actions_of", lambda dest: opened.append(dest) or real(dest))
     assert docs.reference_hooks(SHA) is None
     assert len(opened) == cap                                    # no more folders than the cap
-    # and of the cache root no more entries than its own bound are looked at
-    monkeypatch.setattr(docs, "_REFERENCE_ENTRIES", 0)
-    assert docs.reference_hooks(SHA) is None
 
 
 def test_a_file_named_like_a_folder_and_a_cache_that_is_not_there(tmp_path, monkeypatch):
@@ -136,9 +142,13 @@ def test_links_are_not_followed(tmp_path, monkeypatch):
     other = _reference(root, "ba9876543210-11111111", [{"name": "On Ship Damage"}])
     (root / f"{SHA}-11111111").symlink_to(other, target_is_directory=True)
     assert docs.reference_hooks(SHA) is None
-    real = _reference(root, f"{SHA}-22222222", [{"name": "On Frame"}])
+    # a link in place of scripting.json, to a body of the SAME length (so the manifest's size
+    # check passes and only the refusal to follow can stop it): "On Ship Arrive" is as long
+    real = _reference(root, f"{SHA}-22222222", [{"name": "On Ship Arrive"}])
     (real / "scripting.json").unlink()
     (real / "scripting.json").symlink_to(other / "scripting.json")
+    assert (other / "scripting.json").stat().st_size == json.loads(
+        (real / docs.MANIFEST).read_text(encoding="utf-8"))["files"]["scripting.json"]
     assert docs.reference_hooks(SHA) is None
 
 
@@ -164,3 +174,62 @@ def test_an_empty_cache_variable_means_the_home_folder_not_this_one(tmp_path, mo
         raise RuntimeError("Could not determine home directory.")
     monkeypatch.setattr(Path, "home", no_home)
     assert docs.reference_hooks(SHA) is None                    # a launch goes on with the scan
+
+
+@pytest.mark.linux
+@pytest.mark.parametrize("name", [docs.MANIFEST, "scripting.json"])
+def test_a_folder_where_a_file_should_be_does_not_fail_the_launch(tmp_path, monkeypatch, name):
+    # QA HF-2: a folder opens read-only without error and then cannot be read as a file
+    root = _cache(tmp_path, monkeypatch)
+    dest = _reference(root, f"{SHA}-11111111", [{"name": "On Frame"}])
+    (dest / name).unlink()
+    (dest / name).mkdir()
+    assert docs.reference_hooks(SHA) is None
+    assert docs._cache_valid(dest) is False
+
+
+def test_why_no_list_came_from_the_reference(tmp_path, monkeypatch):
+    # QA HF-4: "none cached" and "one is cached and could not be used" need different advice
+    root = _cache(tmp_path, monkeypatch)
+    assert docs.reference_seen(SHA) is None
+    _reference(root, "ba9876543210-11111111", [{"name": "On Frame"}])
+    assert docs.reference_seen(SHA) is None                      # another build's
+    _reference(root, f"{SHA}-11111111", b'{"version": 3, "actions": [{"name": "On Frame"}]}')
+    assert docs.reference_hooks(SHA) is None and docs.reference_seen(SHA) == "unusable"
+    for bad in (None, "", "../x", 5):
+        assert docs.reference_seen(bad) is None
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "nowhere"))
+    assert docs.reference_seen(SHA) is None
+
+
+def test_a_folder_that_goes_away_while_the_cache_is_listed_costs_only_itself(tmp_path, monkeypatch):
+    # QA HF-13: api_docs --refresh moves a folder aside while a launch lists the cache
+    root = _cache(tmp_path, monkeypatch)
+    _reference(root, f"{SHA}-11111111", [{"name": "On Ship Arrive"}])
+    _reference(root, f"{SHA}-22222222", [{"name": "On Ship Arrive"}])
+    real = os.scandir
+
+    class Gone:
+        def __init__(self, entry):
+            self._e = entry
+            self.name = entry.name
+
+        def is_dir(self, follow_symlinks=True):
+            return self._e.is_dir(follow_symlinks=follow_symlinks)
+
+        def stat(self, follow_symlinks=True):
+            if self.name.endswith("22222222"):
+                raise FileNotFoundError(self.name)
+            return self._e.stat(follow_symlinks=follow_symlinks)
+
+    class Listing:
+        def __init__(self, path):
+            self._it = real(path)
+
+        def __enter__(self):
+            return (Gone(e) for e in self._it)
+
+        def __exit__(self, *exc):
+            self._it.close()
+    monkeypatch.setattr(docs.os, "scandir", Listing)
+    assert docs.reference_hooks(SHA) == {"On Ship Arrive"}

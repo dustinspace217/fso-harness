@@ -148,7 +148,7 @@ def test_switches_carry_seed_and_the_builds_hooks(tmp_runtime, monkeypatch):
     monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
     sw = launcher._repeat_switches(LaunchRequest(binary="x", seed=3))
     assert sw == {"seed": 3, "hooks": ["On Ship Damage"], "hooks_from": "scan",
-                  "hooks_mismatch": [], "poll_events": True,
+                  "hooks_mismatch": [], "hooks_unread": None, "poll_events": True,
                   "observe": launcher.OBSERVE_LEVEL, "engine_file": [1, 2, 3, 4],
                   "engine_hash": "abc",
                   "features": {"flags": {"-seed": True}, "hooks": ["On Ship Damage"],
@@ -464,3 +464,47 @@ def test_the_repeatability_note_names_the_hooks_a_session_was_not_handed(tmp_run
     # no list (a file the scan could not read; a record from before): nothing claimed
     assert "hooks_off" not in launcher._repeatability(_hooked(tmp_runtime, None, None))
     assert "hooks_off" not in launcher._repeatability(_sess(tmp_runtime))
+
+
+def test_a_launch_names_a_remedy_that_can_work(tmp_runtime):
+    # QA HF-4: a reference that is cached and unusable makes plain api_docs answer "cached"
+    most = [h for h in features.HOOKS if h != "On Message Received"]
+    head = ("a scan of the engine file found no On Message Received: the build lacks them or "
+            "stores the name in pieces, and no record that needs them is written; ")
+
+    def note(unread, **kw):
+        s = _hooked(tmp_runtime, most, "scan", **kw)
+        s.switches["hooks_unread"] = unread
+        return launcher._hook_note(s)
+    assert note(None) == head + launcher._HOOK_REMEDY[None]
+    assert note("unusable") == head + (
+        "an API reference of this build is cached but could not be used for the list (damaged, "
+        "or a format this harness does not read): `api_docs --refresh` remakes it, and if this "
+        "warning stays after that, the format is the cause")
+    assert note("cut").startswith(head + "the API reference cache (~/.cache/fso-harness/docs) "
+                                  "holds more entries than a launch looks at")
+    # a sandboxed session is told no tool, whatever the cache holds
+    for unread in (None, "unusable", "cut"):
+        assert note(unread, network="sandbox") == head + launcher._HOOK_REMEDY["sandbox"]
+    # a disbelieved reference AND hooks the scan missed: both are said (QA HF-13)
+    s = _hooked(tmp_runtime, most, "scan", ["On State End"])
+    said = launcher._hook_note(s)
+    assert said.startswith("the cached API reference of this build does not list On State End")
+    assert said.endswith("; a scan of the engine file found no On Message Received: the build "
+                         "lacks them or stores the name in pieces, and no record that needs "
+                         "them is written")
+
+
+def test_the_launch_asks_why_only_when_there_is_something_to_warn_about(tmp_runtime,
+                                                                        monkeypatch):
+    monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
+    asked = []
+    monkeypatch.setattr(docs, "reference_hooks", lambda sha: None)
+    monkeypatch.setattr(docs, "reference_seen", lambda sha: asked.append(sha) or "unusable")
+    monkeypatch.setattr(features, "of", lambda b: _feats(["On Ship Arrive"]))
+    sw = launcher._repeat_switches(LaunchRequest(binary="x"))
+    assert (sw["hooks_from"], sw["hooks_unread"], asked) == ("scan", "unusable", [SHA])
+    # a scan that found every hook leaves nothing to say: the cache is not listed again
+    monkeypatch.setattr(features, "of", lambda b: _feats(list(features.HOOKS)))
+    sw = launcher._repeat_switches(LaunchRequest(binary="x"))
+    assert (sw["hooks_unread"], asked) == (None, [SHA])

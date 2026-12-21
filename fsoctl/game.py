@@ -404,9 +404,23 @@ def check_wait_kind(kind: str) -> str:
 # not support names containing them. QA fix wave 1 has the bridge refuse these as well; this side
 # keeps the refusal from depending on the bridge alone, as the eval gate does.
 _SEXP_UNSAFE = re.compile(r'["!()\x00-\x1f\x7f-\x9f]')
+# What the BRIDGE refuses to put into a sexp (fsoharness.lua quoted(): empty, ! " ( ) or Lua's %c,
+# which in the C locale is 0x00-0x1f and 0x7f, or NAME_MAX_BYTES bytes and more). _SEXP_UNSAFE
+# above is stricter on purpose: it also refuses C1 controls in names fsoctl SENDS. This one says
+# which event names the bridge can READ the status of, for `checks` (tests/test_checks_unit.py
+# compares it with the bridge's text).
+_BRIDGE_UNQUOTABLE = re.compile(r'["!()\x00-\x1f\x7f]')
 _NAME_KINDS = ("event_true", "event_false", "destroyed", "departed")
 _LOG_TAIL = 4096                  # bytes searched for the last newline when a log wait starts
 _LOG_READ_MAX = 4 * 1024 * 1024   # bytes read per poll at most; the rest waits for the next poll
+
+
+def bridge_reads_name(name: str) -> bool:
+    """True when the bridge can ask the engine for the status of an event with this name (its
+    quoted() takes it). Receives the name as a check file gives it; bytes are counted as UTF-8,
+    as the engine holds a UTF-8 mission's names."""
+    return (name != "" and _BRIDGE_UNQUOTABLE.search(name) is None
+            and len(name.encode("utf-8", errors="surrogatepass")) < _NAME_MAX_BYTES)
 
 
 def check_wait_name(sid: str, kind: str, value: Any) -> None:

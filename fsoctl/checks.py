@@ -43,6 +43,29 @@ is failed if any check failed, else inconclusive
 if any was, else passed; `first_unmet` names the first check with the run's verdict (QA CR67-9);
 `final` says the verdict can no longer change. A failed check is a finding, not a failure of the
 command: exit 0 (project rule).
+
+Nothing is decided by the absence of a record the session could not have written (issue #83: a
+`forbid damage` passed on a multiplayer client, where the engine never runs On Ship Damage). The
+run's "mission" record says what the bridge had to go on: `hooks`, the status of each optional
+engine hook; `mp`, the engine's answer for this machine's part in the game; `poll_events`,
+whether event states were compared. _cannot_record reads them and the run's own notices. Not
+seen, and inconclusive with the reason:
+  a kind written from a hook that is not installed (_HOOK_OF);
+  damage, and builtin messages, on a machine the engine does not tell of them (_TOLD_AS);
+  a goal or event after a mission_end with no "final_look" record (what was decided after
+    the bridge's last once-a-second pass is logged only by that look);
+  an event whose name the bridge cannot read or that shares its name with an earlier event, and
+    any event (no name given) when the run has an events_unwatched notice.
+The same for a check whose `unless_seen` names such a kind, whatever was seen (the waiver may
+have happened unseen), and for one whose `after` does when nothing of it was seen, when no hit
+was seen, when the window has a length (`within`), or when the only waivers recorded lie at or
+before the seen `after`: an `after` nobody saw could only open the window sooner. (A missing
+last look is not such a doubt: what it hides came after every goal and event record in the
+log, so a seen `after` is the first.) A record that WAS seen still decides. A "mission" record
+without `hooks`, `mp` and `poll_events` (a bridge older than this rule) supports no absence of
+a hook's kind, of an event, or of a goal after the mission's end. A "mission" or "lua_seeded"
+matcher is refused (_OUTSIDE_RUN): a run is judged from the record after its own "mission"
+record, and "lua_seeded" is written at the load, before that.
 """
 import argparse
 import json
@@ -51,7 +74,7 @@ import os
 import stat
 from dataclasses import dataclass, field
 
-from . import channel, launcher, observe, session
+from . import channel, game, launcher, observe, session
 from .cli import register
 from .errors import EXIT_FAILED, EXIT_REFUSED, EXIT_USAGE, HarnessError
 
@@ -64,9 +87,10 @@ _PAGE = observe._EVENTS_MAX
 _MAX_PAGES = 2 * (observe.EVENT_FILES * 2 * observe.EVENT_CHUNK) // _PAGE + 2
 _KEYS = {"name", "expect", "forbid", "after", "within", "unless_seen"}
 _MATCHERS = ("expect", "forbid", "after", "unless_seen")
-# Kinds always read, whatever the checks name: a run's start and end, and a clean stop's look.
+# Kinds always read, whatever the checks name: a run's start and end, a clean stop's look, the
+# run's last look (_unlooked) and its notices of events it could not watch (_unwatched).
 # (Losses are located by the reader itself, see _read_all, not by marker records: QA FRW67-3.)
-_RUN_KINDS = ("mission", "mission_end", "closing_look")
+_RUN_KINDS = ("mission", "mission_end", "closing_look", "final_look", "events_unwatched")
 
 # Field types: S a string, N a number, B true or false, T true only (absent when false), a tuple
 # the strings it can be, X not matchable (an object or a list).
@@ -88,9 +112,10 @@ RECORD_FIELDS = {
     "event": {"name": S, "status": ("true", "false", "pending"),
               "was": ("true", "false", "pending"), **_LOOK},
     "events_on_disk_full": {"records": N},
-    "events_unwatched": {"count": N, "name": S, "reason": S},
+    "events_unwatched": {"count": N, "name": S, "reason": S, "names": X, "more": T},
     "events_write_failed": {"chunk": N, "records": N},
     "expired": {"cmd": S, "seq": N},
+    "final_look": {},
     "goal": {"name": S, "status": ("complete", "failed", "incomplete", "unknown"),
              "was": ("complete", "failed", "incomplete", "unknown"), **_LOOK},
     "hold_expired": {"seq": N},
@@ -99,7 +124,7 @@ RECORD_FIELDS = {
     "hud": {"text": S},
     "lua_seeded": {"seed": N},
     "message": {"builtin": B, "name": S, "sender": S, "text": S},
-    "mission": {"epoch": N, "mission": S, "seed": N},
+    "mission": {"epoch": N, "mission": S, "seed": N, "hooks": X, "mp": S, "poll_events": B},
     "mission_end": {},
     "player_lethal_hit": {"attacker": S, "source": S, "via": S, "weapon": S},
     "state": {"from": S, "to": S},
@@ -107,6 +132,162 @@ RECORD_FIELDS = {
     "trace_full": {"checkpoints": N},
     "trace_write_failed": {"checkpoints": N, "chunk": N},
 }
+
+
+# The engine hook that writes each record kind. A kind in neither this table nor _OUTSIDE_RUN is
+# written by the bridge's own frames and commands (or, for collision, by a table hook that is
+# not on the launch's list of optional hooks), whatever the build;
+# tests/test_checks_unit.py lists those by name and holds this table to the
+# bridge's H.HOOK_FNS. Two of them still lean on a hook at the mission's end: see _unlooked.
+_HOOK_OF = {"arrive": "On Ship Arrive", "damage": "On Ship Damage",
+            "death": "On Ship Death Started", "depart": "On Ship Depart",
+            "hud": "On HUD Message Received", "message": "On Message Received",
+            "mission_end": "On Mission About To End", "player_lethal_hit": "On Ship Damage",
+            "subsystem": "On Subsystem Destroyed"}
+# Kinds whose records cannot lie inside the run judged (its own first record; a record written
+# before that one), and why a matcher of one is refused.
+_OUTSIDE_RUN = {
+    "mission": 'a "mission" record starts a run and the window starts at its own mission record, '
+               "after it, so this can never match (the reply's `run` names the run judged)",
+    "lua_seeded": 'a "lua_seeded" record is written at the load, before the "mission" record '
+                  "of the run it seeds, so it is never inside that run (the seed is in the "
+                  "reply of `summary` and in the run's mission record)"}
+# Kinds a machine is told of only in some parts of a multiplayer game: kind -> the `mp` values
+# under which its records are complete.
+#   damage: the engine applies ship damage, and so runs On Ship Damage, only in single player
+#     and on the machine that runs the game (the hook's own description, global_hooks.cpp;
+#     measured on a host and on a client, probe-results section 32). The bridge's H.damage_blind
+#     is the same rule (a test compares the two). A player who hosts a game on a standalone
+#     server is MULTIPLAYER_HOST: a client by this rule. The standalone itself is
+#     MULTIPLAYER_MASTER and its log holds the damage (measured, section 32), but it runs no
+#     bridge frames and logs no goals or events, so run() refuses its session.
+#   message: a builtin message is queued on a machine only when it is for everyone or for its
+#     own player, and the master forwards four builtin kinds only (missionmessage.cpp;
+#     multi_message_should_broadcast, multiutil.cpp). What the mission sends goes to every
+#     machine of a cooperative game, so a matcher that pins "builtin": false is exempt. Not
+#     known from the log, and so still decided: a mission message given a team in a
+#     team-versus-team game is dropped on the other team's machines (message_filter_multi).
+# Not here, and decided on any machine: arrive and death (measured on a client), subsystem (the
+# packet calls the same function, multimsgs.cpp; not measured) and depart (a client's own
+# warp-out, which the packet starts; not measured, and it can differ where the client's copy of
+# the ship is dying or disabled: shipfx.cpp). Section 32 lists both as not measured.
+_ALONE = ("SINGLEPLAYER",)
+_TOLD_AS = {"damage": (*_ALONE, "MULTIPLAYER_MASTER"),
+            "player_lethal_hit": (*_ALONE, "MULTIPLAYER_MASTER"), "message": _ALONE}
+_NO_COVER = ("this run's record does not say what the session could record (an older bridge "
+             "wrote it): launch a new session")
+# string.lower() in the bridge folds ASCII only (the C locale), as the engine's lookup does
+_ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
+
+
+def _untold(m: dict, mp: str) -> str | None:
+    """Return why a machine whose part in the game is `mp` is not told of everything matcher `m`
+    asks for (_TOLD_AS), or None when it is."""
+    kind = m["kind"]
+    if mp in _TOLD_AS.get(kind, (mp,)) or (kind == "message" and m.get("builtin") is False):
+        return None
+    if kind == "message":
+        return (f"the session could not have recorded every message record: its part in the "
+                f"game is {mp}, and in a multiplayer game a machine is sent only some builtin "
+                'messages; match "builtin": false for a message the mission sends')
+    return (f"the session could not have recorded a {kind} record: its part in the game is {mp}, "
+            "and the engine applies damage only in single player and on the machine that runs a "
+            "multiplayer game (MULTIPLAYER_MASTER)")
+
+
+def _unlooked(run: list) -> str | None:
+    """Return why this run's log may lack a goal or event change, or None. A change after the
+    bridge's last once-a-second pass (the mission's last second, or last few in a mission of
+    very many events, and everything from the player's death on: the bridge's comment on its
+    last look) is logged only by its final look, which runs from On State End once the mission
+    has ended and leaves a "final_look" record. A run with a mission_end and no such record had
+    no look (the hook is missing, the engine died right after the end) or was written by a
+    bridge older than the record. Only the run's END is in doubt here: see _cannot_record's
+    `tail`."""
+    if not any(r.get("k") == "mission_end" for r in run) or any(
+            r.get("k") == "final_look" for r in run):
+        return None
+    if "poll_events" not in run[0]:
+        return _NO_COVER           # a bridge older than the record: its look left none
+    hooks = run[0].get("hooks")
+    status = hooks.get("On State End", "installed") if isinstance(hooks, dict) else "installed"
+    return ("the mission ended and the log holds no record of the bridge's last look at goals "
+            "and events, so one decided after its last once-a-second pass (the mission's last "
+            "seconds; everything after the player's death) may be missing"
+            + ("" if status == "installed" else f" (On State End: {status})"))
+
+
+def _unwatched(m: dict, run: list) -> str | None:
+    """Return why the bridge did not watch the event(s) that matcher `m` (kind "event") asks
+    about in this run, or None when it did: event states were not compared at all
+    (`poll_events`); the name cannot go into the sexp that reads a status
+    (game.bridge_reads_name; the bridge passes such an event over); the name is shared, and
+    the engine answers for the first event of a name only (the run's events_unwatched notice
+    lists the shared names); or, with no name given, the run has any such notice."""
+    polled = run[0].get("poll_events")
+    if polled is not True:
+        return _NO_COVER if polled is None else (
+            "event states were not compared in this session (it was started without poll_events)")
+    name = m.get("name")
+    notes = [r for r in run if r.get("k") == "events_unwatched"]
+    if name is None:
+        if not notes:
+            return None
+        # a run can hold two notices (unreadable names, shared names): count both
+        total = sum(n["count"] for n in notes
+                    if isinstance(n.get("count"), int) and not isinstance(n["count"], bool))
+        return (f"{total} event(s) of this mission could not be watched (the first: "
+                f"{notes[0].get('name')!r}: {notes[0].get('reason')}), so no record is not no "
+                "event")
+    if not game.bridge_reads_name(name):
+        return (f"the bridge cannot read the status of an event with the name {name!r} (it "
+                "cannot go into a sexp), so it is never in the log")
+    return _shared_name(name, notes)
+
+
+def _shared_name(name: str, notes: list) -> str | None:
+    """Return why an absence says nothing about the event named `name`, going by the run's
+    events_unwatched notices: one of them lists it among the names more than one event has (the
+    bridge folds ASCII case, as the engine's lookup does), or had to cut its list short."""
+    key = name.translate(_ASCII_LOWER)
+    for note in notes:
+        names = note.get("names")
+        if not isinstance(names, list):
+            continue
+        if any(isinstance(n, str) and n.translate(_ASCII_LOWER) == key for n in names):
+            return (f"more than one event of this mission is named {name!r}, and the engine "
+                    "answers for the first only: the others are never in the log")
+        if note.get("more") is True:
+            return ("this mission has more shared names than its notice lists, so whether "
+                    f"{name!r} is one of them is not known")
+    return None
+
+
+def _cannot_record(m: dict | None, run: list, tail: bool = True) -> str | None:
+    """Return why the session could not have written, in this run, every record matcher `m` asks
+    for, or None when it could (and for no matcher). run[0] is the run's "mission" record, which
+    carries what the bridge had to go on (module docstring, issue #83).
+
+    tail=False asks only about doubts that reach the whole run, leaving out the one that
+    concerns its end alone (_unlooked). WHY: a missing last look hides what came after the
+    bridge's last pass, and every goal and event record in the log was written by a pass, so
+    it can never hide an `after` earlier than one that was seen (QA WP-2, FS-4)."""
+    if m is None:
+        return None
+    kind = m["kind"]
+    hook = _HOOK_OF.get(kind)
+    if hook is not None:
+        hooks, mp = run[0].get("hooks"), run[0].get("mp")
+        if not isinstance(hooks, dict) or not isinstance(mp, str):
+            return _NO_COVER
+        if hooks.get(hook) != "installed":
+            return (f"the session could not have recorded a {kind} record: the {hook} hook is "
+                    f"not installed ({hooks.get(hook, 'not known to its bridge')})")
+        return _untold(m, mp)
+    if kind in ("goal", "event"):
+        return (_unlooked(run) if tail else None) or (
+            _unwatched(m, run) if kind == "event" else None)
+    return None
 
 
 @dataclass
@@ -151,6 +332,8 @@ def _check_matcher(i: int, key: str, m) -> None:
     fields = RECORD_FIELDS.get(m["kind"])
     if fields is None:
         raise _bad(i, f'"{key}": no record kind {m["kind"]!r} (events lists the kinds)')
+    if m["kind"] in _OUTSIDE_RUN:
+        raise _bad(i, f'"{key}": {_OUTSIDE_RUN[m["kind"]]}')
     for name, value in m.items():
         if name == "kind":
             continue
@@ -234,6 +417,19 @@ def _judge(c: dict, recs: list, window: tuple, over: bool, trusted: bool) -> tup
         return "inconclusive", '"unless_seen" happened', w
     want = c.get("expect", c.get("forbid"))
     hit = _first(recs, want, lo, end)
+    # issue #83: a waiver the session could not record may have happened unseen, whatever else
+    # was seen. What `expect`/`forbid` names, and the window's start, matter only when no hit
+    # was seen: a seen record decides, and an `after` nobody saw could only have opened the
+    # window sooner (_one has dealt with a window of fixed length and with waivers recorded
+    # at or before the seen start; the `after` here was seen, so only a doubt that reaches
+    # the whole run counts for it: tail=False). Before "the window is still open": for a kind
+    # that cannot be recorded at all, waiting changes nothing, and for one that is only partly
+    # unseen this is still the truer reason.
+    cannot = _cannot_record(c.get("unless_seen"), recs)
+    if not cannot and hit is None:
+        cannot = _cannot_record(want, recs) or _cannot_record(c.get("after"), recs, tail=False)
+    if cannot:
+        return "inconclusive", cannot, hit
     if hit is not None:
         # what a missed record could change: the waiver, or (with a window) where it starts
         if not trusted and ("unless_seen" in c or ("after" in c and "within" in c)):
@@ -264,8 +460,19 @@ def _one(c: dict, recs: list, last_t: float, over_run: bool, trusted: bool) -> d
     if "after" in c:
         a = _first(recs, c["after"], 1, math.inf)
         if a is None:
-            return {"name": c["name"], "verdict": "inconclusive", "why": '"after" never happened',
-                    "at": None}
+            # issue #83: with nothing seen, the reason is that nothing could be, where that is so
+            return {"name": c["name"], "verdict": "inconclusive", "at": None,
+                    "why": _cannot_record(c["after"], recs) or '"after" never happened'}
+        # With one seen, an earlier one nobody saw would open the window sooner (tail=False:
+        # a missing last look cannot hide an earlier one). That moves the end of a window of
+        # fixed length, and it takes in a waiver recorded at or before the seen one, which may
+        # be the seen record itself. A waiver or a hit after the seen one is in the window
+        # wherever it starts, so with a waiver there the answer is _judge's, the certain one.
+        cannot = _cannot_record(c["after"], recs, tail=False)
+        w = _first(recs, c.get("unless_seen"), 1, math.inf)
+        if cannot and ("within" in c or (w is not None and w <= a and _first(
+                recs, c.get("unless_seen"), a + 1, math.inf) is None)):
+            return {"name": c["name"], "verdict": "inconclusive", "why": cannot, "at": None}
         if not _timed(recs[a]) and "within" in c:
             return {"name": c["name"], "verdict": "inconclusive",
                     "why": '"after" has no mission time to start the window', "at": None}
@@ -405,7 +612,9 @@ def run(sid: str, path: str) -> dict:
     sess = session.load(sid)
     if sess.role == "standalone":
         raise HarnessError(EXIT_REFUSED, "a standalone server runs no bridge frames and logs no "
-                           "goals or events", "run checks on the host's or a client's session")
+                           "goals or events", "run checks on a player's session; for damage in "
+                           "a game the standalone runs, no session can be checked: read the "
+                           "standalone's own log with `events` once it has stopped")
     stopped = not launcher.alive(sess)
     live = None if stopped else _live_clock(sess)
     records, losses, from_files = _read_all(sid, _kinds(checks))

@@ -61,7 +61,9 @@ def test_a_stop_from_the_pause_screen_logs_the_last_changes(engine_env, tmp_runt
     soon = [e for e in log if e["k"] == "event" and e["name"] == "HStop Soon"]
     assert [(e["status"], e.get("closing_look")) for e in soon] == [("true", True)], log
     looks = [e for e in log if e["k"] == "closing_look"]
-    assert len(looks) == 1 and looks[0]["i"] < soon[0]["i"], log
+    # the look's own record follows what it found, and is written only when the look ran whole
+    # (issue #83 QA WP-1: `checks` reads it as "looked at to the end")
+    assert len(looks) == 1 and looks[0]["i"] > soon[0]["i"], log
 
 
 def test_a_stop_from_gameplay_leaves_the_look_to_the_engine(engine_env, tmp_runtime):
