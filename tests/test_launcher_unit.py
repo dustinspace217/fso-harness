@@ -931,7 +931,9 @@ def test_the_mission_carrier_must_be_the_first_client_and_a_host_cannot_follow_i
     with pytest.raises(HarnessError) as e:
         launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="client",
                                          pilot_mode="create", mission="M-01.fs2"))
-    assert e.value.code == EXIT_USAGE and "already has a client" in e.value.message
+    assert e.value.code == EXIT_USAGE and e.value.message == (
+        "match m0a1b2c3d already has a client, which becomes the game's host and picks the "
+        "mission")
     assert e.value.hint.startswith("launch the session that carries --mission first")
 
 
@@ -943,7 +945,9 @@ def test_a_host_cannot_join_a_match_whose_client_carries_the_mission(tmp_runtime
     with pytest.raises(HarnessError) as e:
         launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="host",
                                          pilot_mode="create"))
-    assert e.value.code == EXIT_USAGE and "client carrying a mission" in e.value.message
+    assert e.value.code == EXIT_USAGE and e.value.message == (
+        "match m0a1b2c3d has a client carrying a mission, which only a standalone's game lets it "
+        "pick")
     launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="standalone"))
 
 
