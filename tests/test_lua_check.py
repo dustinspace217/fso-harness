@@ -296,6 +296,27 @@ def test_verb_reports_files_it_could_not_check(evalsess, with_cache):
     assert reply["lua_check"] == "passed (not checked: /no/such.lua)" and len(sent) == 1   # CR-7
 
 
+def test_require_checked_refuses_code_with_a_load_it_could_not_read(evalsess, with_cache):
+    # issue #86: an opt-in for agents that want "checked" to mean all of it
+    s, sent = evalsess
+    with pytest.raises(HarnessError) as e:
+        game.lua(s.id, "local f = loadfile(p)", require_checked=True)
+    assert e.value.code == EXIT_REFUSED and "loadfile at line 1" in e.value.message
+    assert sent == []
+    assert game.lua(s.id, "return mn.getMissionTime()", require_checked=True)["lua_check"] == \
+        "passed"
+    assert len(sent) == 1
+
+
+def test_require_checked_refuses_when_the_check_could_not_run(evalsess, monkeypatch):
+    s, sent = evalsess
+    monkeypatch.setattr(docs, "cached_reference",
+                        lambda binary, mods, fs2=None, engine_hash=None: None)
+    with pytest.raises(HarnessError) as e:
+        game.lua(s.id, "return 1", require_checked=True)
+    assert "no api_docs cache" in e.value.message and sent == []
+
+
 def test_verb_without_cache_sends_and_says_skipped(evalsess, monkeypatch):
     s, sent = evalsess
     monkeypatch.setattr(docs, "cached_reference",
@@ -568,19 +589,38 @@ def test_relative_loads_are_listed_by_the_same_rule(tmp_path, monkeypatch):
     assert unchecked == ["C:/no/such.lua", "rel.lua"]   # each named once: missing, relative
 
 
-def test_known_hole_a_load_not_written_as_a_quoted_path_is_neither_read_nor_listed(tmp_path):
-    # A KNOWN HOLE, pinned so that closing it is a deliberate change (found 2026-11-17 when a
-    # live check on Windows used the long-bracket form and the engine died of the loaded
-    # file's bad name). Only loadfile("...")/dofile('...') with a quoted path are followed.
-    # A long-bracket string, a call without parentheses and a path held in a variable are
-    # not read, and are not reported as unchecked either, so "passed" overstates what was
-    # looked at for them. Fix direction: list every load whose argument is not a quoted
-    # absolute path as unchecked.
+@pytest.mark.parametrize("form", ["dofile([[{p}]])", "dofile [=[{p}]=]", 'dofile "{p}"',
+                                  "dofile '{p}'", 'loadfile ( "{p}" )', "dofile[[\n{p}]]",
+                                  'local f = loadfile("{p}", "t")'])
+def test_every_literal_load_form_is_read(tmp_path, form):
+    # issue #86: a long-bracket string and a call without parentheses were neither read nor
+    # listed (found 2026-11-17: a live check on Windows used [[...]] and the engine died of the
+    # loaded file's bad name)
     bad = _write(tmp_path / "bad.lua", "ba.nope()")
-    api = _api_file(tmp_path)
-    assert len(lua_check.check(f'dofile("{bad}")', api)[0]) == 1          # the form that is read
-    for code in (f"dofile([[{bad}]])", f'dofile "{bad}"', f'local p = "{bad}"; dofile(p)'):
-        assert lua_check.check(code, api) == ([], []), code
+    found, unchecked = lua_check.check(form.format(p=bad), _api_file(tmp_path))
+    assert len(found) == 1 and str(bad) in found[0] and unchecked == [], form
+
+
+@pytest.mark.parametrize("code, listed", [
+    ('local p = "{p}"; dofile(p)', "dofile at line 1"),
+    ('dofile("{p}" .. ".bak")', "dofile at line 1"),
+    ("dofile(dir .. '/x.lua')", "dofile at line 1"),
+    ("x = 1\nlocal f = dofile\nf('{p}')", "dofile at line 2"),
+    ("x = 1\nlocal g = loadstring(src)", "loadstring at line 2"),
+    ("load(function() return nil end)", "load at line 1"),
+    ('require "mymod"', "require at line 1"),
+])
+def test_every_other_load_is_listed_as_not_checked(tmp_path, code, listed):
+    # issue #86: a path built at run time, code from loadstring/load and modules from require
+    # are named with their line, so "passed" never covers code the check did not read
+    bad = _write(tmp_path / "bad.lua", "ba.nope()")
+    found, unchecked = lua_check.check(code.format(p=bad), _api_file(tmp_path))
+    assert found == [] and len(unchecked) == 1 and unchecked[0].startswith(listed), unchecked
+
+
+def test_a_loader_named_in_a_comment_a_string_or_as_a_field_is_not_a_load(tmp_path):
+    code = '-- dofile(x)\nlocal s = "require x"\nlocal t = {}\nt.load = 1\nt.require = 2'
+    assert lua_check.check(code, _api_file(tmp_path)) == ([], [])
 
 
 @pytest.mark.parametrize("literal, path", [

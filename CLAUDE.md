@@ -32,10 +32,11 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   `:method(` names that no API class or library has (names the code defines itself are exempt).
   Its API cache is keyed by binary AND mod list (mods add Lua). Known holes, pinned in
   tests/test_lua_check.py: a real name on the wrong handle type (`Linked` read on a `weaponbank`
-  aborted a session), the string-call form `me:f"x"`, and a load not written as
-  `loadfile("...")`/`dofile('...')` with a quoted path (long-bracket string, no parentheses,
-  a variable: neither read nor listed as unchecked; ended a Windows session 2026-11-17).
-  Never widen an exemption without a red test.
+  aborted a session) and the string-call form `me:f"x"`. Loads (issue #86): loadfile/dofile
+  with a literal path in any form are read; every other load (a path built at run time,
+  loadstring, load, require, a loader used as a value) is listed as not checked, and
+  `lua --require-checked` refuses such code (a long-bracket load ended a Windows session
+  2026-11-17). Never widen an exemption without a red test.
 - **The guide is delivered by a `guide` verb/tool**, because the INSTRUCTIONS budget is full and
   prompts cover only some sections. A new agent-facing lesson goes into a docs/AGENT-GUIDE.md
   section (reachable via `guide`), not into the instructions.

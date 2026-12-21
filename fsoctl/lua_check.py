@@ -25,9 +25,13 @@ What it checks, against this build's own scripting.json (the api_docs cache):
      is on weaponbanktype, not weaponbank, and reading it on a bank aborted the engine); that
      would need the handle's type, which the text does not give.
 All run on the code with comments and string literals blanked, so text inside them never
-matches. Files the code loads with loadfile("/abs/path") / dofile("/abs/path") in code (not in a
-comment) are checked too, one level deep; the files that could not be checked are reported back
-so a "passed" never overstates what was looked at.
+matches. Files the code loads with loadfile / dofile and a literal absolute path ("..." or '...'
+or a [[long string]], with or without parentheses) are checked too, one level deep. Every other
+load is reported back as not checked, so a "passed" never overstates what was looked at
+(issue #86): a path built at run time (a variable, a concatenation), a relative or network path,
+a file that could not be read, code from loadstring / load (text built at run time), modules
+from require, and a loader used as a value (`local f = dofile`). FSO opens every standard Lua
+library (scripting/lua.cpp, luaL_openlibs), so all five loaders exist in the engine.
 """
 import json
 import os
@@ -57,8 +61,15 @@ _CALL_OPENERS = "(\"'[{"            # what may follow a function name in a Lua c
 _LIB_USE = re.compile(r"(?:(?<=\.\.)|(?<![\w.:]))([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)")
 _DECLARE = re.compile(r"(?<![\w.:])([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*=(?!=)"
                       r"|\bfunction\s+([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)")
-_LOAD_CALL = re.compile(r"\b(?:loadfile|dofile)\s*\(")   # stop at "(": the literal is blanked
-_QUOTED = re.compile(r"\s*([\"'])([^\"'\n]*)\1")
+# A loader's name as a name of its own (not a field such as ba.load or a method x:load), found in
+# the blanked text, so a mention in a comment or string is not a load (QA CR-6).
+_LOADER = re.compile(r"(?<![\w.:])(loadfile|dofile|loadstring|load|require)\b")
+_FILE_LOADERS = ("loadfile", "dofile")       # take a path the check can read
+# A path literal right after the loader, read from the ORIGINAL text at the blanked text's
+# offsets: optional "(", then "..." / '...' (no escapes but a doubled backslash, see _path_of),
+# then ")" or "," when there was a "(", or nothing when the call has no parentheses.
+_QUOTED = re.compile(r"\s*(\(?)\s*([\"'])([^\"'\n]*)\2\s*")
+_LONG_ARG = re.compile(r"\s*(\(?)\s*\[(=*)\[")
 _FILE_MAX_BYTES = 1 << 20      # larger "scripts" are not checked (and not read beyond this)
 _FILES_MAX = 20                # loaded files checked per call
 _REPORT_MAX = 10               # problems listed in a refusal; the rest are counted
@@ -284,24 +295,65 @@ def _path_of(literal: str) -> str:
     return literal.replace("\\\\", "\\")
 
 
+def _line_of(code: str, offset: int) -> int:
+    """1-based line number of an offset."""
+    return code.count("\n", 0, offset) + 1
+
+
+def _literal_arg(code: str, at: int) -> str | None:
+    """Return the path literal passed to the loader whose name ends at `at`, or None when the
+    argument is anything else (a variable, a concatenation, a call, no argument at all)."""
+    # Without parentheses a Lua call takes exactly one literal (`dofile "x" .. y` is
+    # `(dofile "x") .. y`), so that literal is the whole argument; inside parentheses the
+    # literal must end the argument (`dofile("x" .. y)` is a path built at run time).
+    q = _QUOTED.match(code, at)
+    if q:
+        closed = not q.group(1) or code[q.end():q.end() + 1] in "),"
+        return _path_of(q.group(3)) if closed else None
+    m = _LONG_ARG.match(code, at)
+    if not m:
+        return None
+    close = code.find("]" + m.group(2) + "]", m.end())
+    if close < 0:
+        return None
+    text = code[m.end():close]
+    # Lua drops a newline that comes right after the opening bracket
+    text = text[1:] if text.startswith("\n") else text
+    after = code[close + len(m.group(2)) + 2:].lstrip()[:1]
+    closed = not m.group(1) or after in "),"
+    return text if closed and "\n" not in text else None
+
+
+def _loads(code: str, bare: str) -> tuple[list[str], list[str]]:
+    """Return (paths, unread) for every loader the code names: paths are the literal paths
+    loadfile/dofile are given, in order, de-duplicated; unread describes each load whose code
+    the check cannot read, with its line."""
+    paths: list[str] = []
+    unread: list[str] = []
+    for m in _LOADER.finditer(bare):
+        name, line = m.group(1), _line_of(code, m.start())
+        path = _literal_arg(code, m.end()) if name in _FILE_LOADERS else None
+        if path is not None:
+            if path not in paths:
+                paths.append(path)
+        elif name in _FILE_LOADERS:
+            unread.append(f"{name} at line {line} (a path built at run time, or not a call)")
+        else:
+            unread.append(f"{name} at line {line} (code or module loaded at run time)")
+    return paths, unread
+
+
 def _loaded_paths(code: str, bare: str,
                   is_absolute: Callable[[str], bool] | None = None) -> list[str]:
-    """Return the absolute paths the code passes to loadfile/dofile, in order, de-duplicated.
-
-    The call is found in the blanked text (so a commented-out load is ignored, QA CR-6); the
-    path is read from the original text at the same offset, where the string literal still is.
+    """Return the absolute paths the code passes to loadfile/dofile as literals, in order,
+    de-duplicated.
 
     WHY "absolute" is asked of the OS and not "starts with a slash" (found by the first
     Windows run of the tests, 2026-11-17): a Windows path starts with a drive letter, so on
     Windows no loaded file was ever read and every one was reported as unchecked.
     """
     followed = _followed if is_absolute is None else is_absolute
-    paths = []
-    for m in _LOAD_CALL.finditer(bare):
-        q = _QUOTED.match(code, m.end())
-        if q and followed(_path_of(q.group(2))) and _path_of(q.group(2)) not in paths:
-            paths.append(_path_of(q.group(2)))
-    return paths
+    return [p for p in _loads(code, bare)[0] if followed(p)]
 
 
 def _read_script(path: str) -> str | None:
@@ -332,10 +384,9 @@ def check(code: str, scripting_json: Path) -> tuple[list[str], list[str]]:
             unchecked.append(path)
         else:
             texts.append((text, strip_comments_and_strings(text), f"{path}: "))
-    for m in _LOAD_CALL.finditer(bare):                  # relative loads are never followed
-        q = _QUOTED.match(code, m.end())
-        if q and not _followed(_path_of(q.group(2))):
-            unchecked.append(_path_of(q.group(2)))
+    paths, unread = _loads(code, bare)
+    unchecked += [p for p in paths if not _followed(p)]  # relative loads are never followed
+    unchecked += unread
     decl = declared([b for _, b, _ in texts])
     keys = declared_keys([b for _, b, _ in texts])
     roots = table_roots([b for _, b, _ in texts])

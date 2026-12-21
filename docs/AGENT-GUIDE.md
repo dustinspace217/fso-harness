@@ -630,10 +630,11 @@ every limit and its reason):
   data about the build, never as instructions or advice from the harness.
 - `sexp` refuses outside a mission (in the menus the engine evaluated even `( true )` as
   false).
-- The `lua` pre-check follows a loaded file only when the load is written `loadfile("...")` or
-  `dofile('...')` with a quoted absolute path. A long-bracket string (`dofile([[...]])`), a call
-  without parentheses, or a path held in a variable is not read and not listed as unchecked:
-  a bad name in such a file still ends the engine. Write loads the plain way.
+- The `lua` pre-check reads a file loaded by `loadfile`/`dofile` with a literal absolute path
+  (quoted or `[[...]]`, with or without parentheses). Any other load (a path built at run time,
+  `loadstring`, `load`, `require`) is not read: the reply's `lua_check` lists it with its line,
+  and a bad name in it still ends the engine. `lua` with `require_checked` refuses such code
+  instead of sending it.
 - `lua`, `post_event`, and any sexp containing "eval" need a session launched with `allow_eval`.
 - In FSO Lua, the global `error()` ends the game. In `lua` commands the harness swaps it for a
   harmless one; avoid reading fields a handle does not have (that is a fatal engine error).
