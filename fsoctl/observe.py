@@ -329,9 +329,16 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
     return HarnessError(EXIT_TIMEOUT, f"{err.message}; {note}", hint, details=details)
 
 
+def _advance_budget(seconds: float) -> float:
+    """The wall-clock wait advance() allows for `seconds` of mission time when the caller names
+    no timeout."""
+    return seconds * 10 + 30
+
+
 # The longest wall-clock wait an advance may ask for: the budget advance() itself picks for the
-# longest run (seconds * 10 + 30). A lower cap refused timeouts smaller than the default.
-_ADVANCE_TIMEOUT_MAX = _ADVANCE_MAX_SEC * 10 + 30
+# longest run. A lower cap refused timeouts smaller than the default. One function for both, so
+# a changed default moves the cap with it.
+_ADVANCE_TIMEOUT_MAX = _advance_budget(_ADVANCE_MAX_SEC)
 
 
 def check_advance(req: Advance) -> dict | None:
@@ -383,7 +390,8 @@ def advance(sid: str, req: Advance) -> dict:
         args["until"] = until
     timeout = req.timeout
     if timeout is None:
-        timeout = req.seconds * 10 + 30 if req.seconds is not None else ADVANCE_UNTIL_ONLY_SEC
+        timeout = (_advance_budget(req.seconds) if req.seconds is not None
+                   else ADVANCE_UNTIL_ONLY_SEC)
     try:
         args["deadline_sec"] = timeout + game._DEADLINE_SLACK_SEC   # the bridge's own bound
         return game.call(sid, "advance", args, timeout=timeout)

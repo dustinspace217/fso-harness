@@ -1,6 +1,6 @@
 import pytest
 
-from fsoctl import compare, scenario
+from fsoctl import compare, observe, scenario
 from fsoctl.errors import EXIT_FAILED, EXIT_USAGE, HarnessError
 
 
@@ -46,6 +46,11 @@ from fsoctl.errors import EXIT_FAILED, EXIT_USAGE, HarnessError
     # W85-2: every wait is bounded (JSON allows Infinity)
     ([{"advance": {"seconds": 1, "timeout": float("inf")}}], "step 0"),
     ([{"advance": {"seconds": 1, "timeout": 36031}}], "step 0"),
+    # a wait_for step's timeout reached min() as written, after the engine was up (review of #101)
+    ([{"wait_for": {"kind": "state", "value": "X", "timeout": "5"}}], "step 0"),
+    ([{"wait_for": {"kind": "state", "value": "X", "timeout": None}}], "step 0"),
+    ([{"wait_for": {"kind": "state", "value": "X", "timeout": True}}], "step 0"),
+    ([{"wait_for": {"kind": "state", "value": "X", "timeout": float("nan")}}], "step 0"),
 ])
 def test_scenario_validation_names_the_bad_step(steps, where):
     with pytest.raises(HarnessError) as e:
@@ -374,8 +379,13 @@ def test_a_missing_or_unreadable_reply_is_not_a_pass(monkeypatch, reply):
 def test_an_explicit_advance_timeout_may_be_as_long_as_the_default_budget():
     # a 1000 s advance defaults to a 10030 s budget; an explicit 4000 s was refused by a
     # 3600 s cap (review of PR #101)
-    from fsoctl import observe  # noqa: PLC0415
     assert observe.check_advance(observe.Advance(seconds=1000, timeout=4000)) is None
     assert observe.check_advance(observe.Advance(seconds=3600, timeout=36030)) is None
     with pytest.raises(HarnessError):
         observe.check_advance(observe.Advance(seconds=3600, timeout=36031))
+
+
+def test_a_wait_for_step_may_still_name_a_number_or_no_timeout():
+    for step in ({"kind": "state", "value": "X"}, {"kind": "state", "value": "X", "timeout": 5},
+                 {"kind": "state", "value": "X", "timeout": 2.5}):
+        assert scenario.validate([{"wait_for": step}])

@@ -25,6 +25,7 @@ that ends by time, condition or interrupt leaves the game PAUSED (unless pause_a
 a pilot or wait_for mission_time after it needs {"time": {"resume": true}} first.
 """
 import json
+import math
 import time
 
 from . import game, observe, xinput
@@ -73,6 +74,12 @@ def _check_step(i: int, step) -> None:
         _check_stop_step(i, kind, value)
     if kind == "time":
         _check_time_step(i, value)
+    if kind == "wait_for":
+        # run() hands the timeout to game.wait_for as written: anything but a number failed
+        # there with a TypeError, after the engine was launched (review of PR #101)
+        t = value.get("timeout", 60.0)
+        if isinstance(t, bool) or not isinstance(t, int | float) or math.isnan(t):
+            raise _bad(i, f"wait_for timeout must be a number of seconds, not {t!r}")
     if kind == "keys" and not isinstance(value, list):
         raise _bad(i, "keys takes a list of key names")
     missing = [k for k in _REQUIRED.get(kind, ()) if k not in value]
