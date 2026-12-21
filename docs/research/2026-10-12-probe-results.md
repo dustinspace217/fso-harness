@@ -960,6 +960,17 @@ matches):
   briefing screens (or "Waiting", after a commit). A person is slower than the race, but the
   engine does not guard it.
 
+- **Goals in a standalone's log (2026-12-21, FSO PR #6534's hook, 2025-01-18).** On Mission Goal
+  Status Changed runs on a standalone: with M-01's first goal changed to `( has-time-elapsed
+  3 )` and its second to `( false )`, the standalone's log held one `goal` record for each
+  (complete, failed) and the client's log the same two, from its once-a-second look. The engine
+  evaluates goals on every simulated frame and runs the hook from `mission_goal_status_change`
+  (missiongoals.cpp), before it stores the status. Goals still open when a mission is over, or
+  at a campaign's red-alert handover (redalert.cpp), are failed by
+  `mission_goal_fail_incomplete`, which writes the status directly and runs no hook. A traitor's
+  `mission_goal_fail_all` is single-player only. Both GCC release builds hold the hook's name as
+  one string, so the scan finds it.
+
 From the source, not run:
 - **Messages by machine.** A builtin message is queued on a machine only when it is for everyone
   or for that machine's player, and the master sends on only four builtin kinds
