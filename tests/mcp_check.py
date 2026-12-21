@@ -89,7 +89,8 @@ CASES = {
     "log": dict(id=S, grep="-ERR"), "journal": dict(id=S),
     "state": dict(id=S, ships=False, limit=50, offset=400),
     "crash_report": dict(id=S),
-    "sexp": dict(id=S, expr="-( true )", mode="eval"), "lua": dict(id=S, code="--[[x]] return 1"),
+    "sexp": dict(id=S, expr="-( true )", mode="eval"),
+    "lua": dict(id=S, code="--[[x]] return 1", require_checked=True),
     "post_event": dict(id=S, name="GS_EVENT_QUIT_GAME"), "answer_popup": dict(id=S, choice=1),
     "pilot": dict(id=S, pitch=-0.5, primary=True, seconds=2, stop_on_collision=False),
     "telemetry": dict(id=S, action="read", seconds=30, hz=4),
@@ -98,7 +99,7 @@ CASES = {
     "click": dict(id=S, x=-1, y=5, double=True), "drag": dict(id=S, x1=1, y1=2, x2=-3, y2=4),
     "scroll": dict(id=S, x=10, y=10, clicks=-3), "move": dict(id=S, x=-1, y=5),
     "wait_for": dict(id=S, kind="log", value="-ERR", timeout=5),
-    "replay": dict(source_id=S, speed=2, align="frame"),
+    "replay": dict(source_id=S, speed=2, align="frame", require_seed=True, no_sound=True),
     "advance": dict(id=S, seconds=5, until_kind="destroyed", until_value="-Alpha 1",
                     interrupts=["death:-Leo", "player_hit"], pause_after=False, timeout=90),
     "sitrep": dict(id=S, radius=3000, limit=3),
@@ -115,8 +116,8 @@ CASES = {
     "fred_select": dict(id=S, x1=-1, y1=0, x2=5, y2=5), "fred_selection": dict(id=S),
     "api_docs": dict(refresh=True), "model_info": dict(filter="-x"),
     "frame_stats": dict(mission="m.fs2", seconds=5),
-    "compare": dict(a="/a", b="/b", steps_file="/s.json", image_tol=0.02),
-    "renderer_compare": dict(steps_file="/s.json"),
+    "compare": dict(a="/a", b="/b", steps_file="/s.json", image_tol=0.02, require_seed=True),
+    "renderer_compare": dict(steps_file="/s.json", require_seed=True),
     "match_create": dict(label="-l", network="private"), "match_list": {},
     "match_remove": dict(id="m0a1b2c3d"),
 }
@@ -153,6 +154,11 @@ server.pilot(id=S, seconds=1)
 argv = calls[-1][0][calls[-1][0].index("--json"):]
 assert "--no-stop-on-collision" not in argv, argv
 assert vars(parser.parse_args(argv))["stop_on_collision"] is True, argv
+# lua with require_checked left at its default sends no --require-checked (#86 review, round 2)
+calls.clear()
+server.lua(id=S, code="return 1")
+argv = calls[-1][0][calls[-1][0].index("--json"):]
+assert "--require-checked" not in argv and not vars(parser.parse_args(argv))["require_checked"]
 
 # ---- the two Windows options reach the real parser (plan B Tasks 5 and 9) --------------------
 server.launch(visible=True)

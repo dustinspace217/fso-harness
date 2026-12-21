@@ -22,7 +22,7 @@ from typing import Any
 
 from . import game, launcher, observe, platform, scenario, session
 from .cli import register
-from .errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_USAGE, HarnessError
+from .errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_REFUSED, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
 from .platform import programs
 
@@ -240,7 +240,11 @@ def diff_images(a_path: str, b_path: str, out_path: str) -> dict:
 
 def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
     """Launch, run the scenario, stop; return {"id", "renderer", "display_server",
-    "repeatability", "warnings" (the launch's own), "snapshots"}."""
+    "repeatability", "warnings" (the launch's own), "snapshots", "step_outcome"}. step_outcome
+    is None, or {"step", "message", "reply"} for a step that did not do what it asked
+    (scenario's outcome check): in a comparison that is a finding about this run, so it is kept
+    with the snapshots taken before it and the other run still goes ahead (issue #85; the
+    project's rule: a finding is not a failure). Any other error ends the comparison."""
     # Linux: both runs on Xvfb unless the caller says otherwise, so a difference is the builds'
     # or renderers', not GPU against software; "auto" could pick Weston for one run and Xvfb for
     # the next (QA CR-1). Elsewhere there is no display to choose (XFA-1/XFK-1).
@@ -251,17 +255,26 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
     except TypeError as e:
         raise HarnessError(EXIT_USAGE, f"bad launch field: {e}", "use LaunchRequest fields") from e
     r = launcher.launch(req)
+    outcome = None
     try:
         try:
             snaps = scenario.run(r["id"], steps)
+        except HarnessError as e:
+            if not e.details.get("outcome"):
+                raise
+            snaps = e.details["snapshots"]
+            outcome = {"step": e.details["step"], "message": e.message,
+                       "reply": e.details.get("reply")}
         finally:
             launcher.stop(r["id"])
     except HarnessError as e:         # the stop's own failure included
         e.with_launch(r)
+        if outcome:                   # the finding outlives a failed stop (W85-4)
+            e.details["step_outcome"] = outcome
         raise
     return {"id": r["id"], "renderer": r["renderer"], "display_server": r.get("display_server"),
             "repeatability": r.get("repeatability"), "warnings": r.get("warnings") or [],
-            "snapshots": snaps}
+            "snapshots": snaps, "step_outcome": outcome}
 
 
 def shared_seed(launch: dict) -> dict:
@@ -305,6 +318,12 @@ def _diff_runs(a: dict, b: dict, tol: dict) -> dict:
     return out
 
 
+def _stop_of(outcome: dict) -> object:
+    """How a step outcome ended (the reply's stopped_because, or the whole reply)."""
+    reply = outcome.get("reply")
+    return reply.get("stopped_because", reply) if isinstance(reply, dict) else reply
+
+
 def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
     """Decide whether two runs match, and say why not.
 
@@ -321,8 +340,18 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
         # GPU (Weston) and software (Xvfb) pixels differ for the same build (QA CR-1).
         why.append(f"the runs used different displays (a: {a.get('display_server')}, b: "
                    f"{b.get('display_server')}); give both the same --display")
+    oa, ob = a.get("step_outcome"), b.get("step_outcome")
+    if oa and ob and oa["step"] == ob["step"] and _stop_of(oa) == _stop_of(ob):
+        # the same ending in both runs is one line, not two; it still keeps the verdict off
+        # "identical", since the steps after it were not compared (W85-5)
+        why.append(f"both runs: {oa['message']} (step_outcomes)")
+    else:
+        why += [f"run {name}: {o['message']} (step_outcomes)"
+                for name, o in (("a", oa), ("b", ob)) if o]
     if not snaps:
-        why.append("no snapshot was taken by both runs; add a snapshot step")
+        why.append("no snapshot was taken by both runs; " + (
+            "a step ended the run before its snapshots (step_outcomes)" if oa or ob
+            else "add a snapshot step"))
     if only_a or only_b:
         why.append(f"snapshot labels differ (only in a: {only_a}, only in b: {only_b})")
     for label, s in snaps.items():
@@ -409,7 +438,29 @@ def _run_both(runs: dict[str, tuple[str, str]], launch: dict, steps: list,
             done[failed] = {"warnings": e.details.pop("launch_warnings", None)}
         if warned := _launch_warnings(done):
             e.details["launch_warnings"] = warned
+        # a run that finished with a step outcome before the other one failed (G85-7), and the
+        # failed run's own outcome when only its stop failed (W85-4)
+        outcomes = {n: r["step_outcome"] for n, r in done.items() if r.get("step_outcome")}
+        if failed and e.details.get("step_outcome"):
+            outcomes[failed] = e.details.pop("step_outcome")
+        if outcomes:
+            e.details["step_outcomes"] = outcomes
         raise
+
+
+def require_seed(launch: dict, binaries: list[str]) -> None:
+    """--require-seed (issue #88): refuse, before any engine starts, an explicit "seed": 0 (no
+    seed) or a build that cannot take the shared seed (launcher.check_takes_seed). The CLI (and
+    so the MCP tools) runs it before compare / renderer_compare; a Python caller calls it."""
+    if launch.get("seed") == 0:
+        raise HarnessError(EXIT_REFUSED, 'launch has "seed": 0 (no seed) and --require-seed',
+                           "drop one of the two")
+    # sessions the launch never seeds (C88-8): qtFRED, and a multiplayer role
+    if launch.get("kind", "game") != "game" or launch.get("role") is not None:
+        raise HarnessError(EXIT_REFUSED, "a qtFRED or multiplayer launch takes no seed "
+                           "(--require-seed)", "drop --require-seed")
+    for binary in binaries:
+        launcher.check_takes_seed(binary)
 
 
 def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
@@ -417,7 +468,7 @@ def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
     """Run the scenario on build A, then build B; return per-snapshot state and image diffs.
 
     tol: {"pos": metres, "hull": percentage points, "image": mean abs error 0..1};
-    defaults 1.0 / 1.0 / 0.01.
+    defaults 1.0 / 1.0 / 0.01. --require-seed: call require_seed() first (the CLI does).
     """
     tol = {**_DEFAULT_TOL, **(tol or {})}
     scenario.validate(steps)
@@ -430,6 +481,7 @@ def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
     # for reading the snapshot differences, not part of the verdict (two builds may differ).
     return {"a": a["id"], "b": b["id"], "snapshots": snaps, **_verdict(a, b, snaps, tol),
             "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b),
+            "step_outcomes": {"a": a.get("step_outcome"), "b": b.get("step_outcome")},
             "warnings": _launch_warnings({"a": a, "b": b})}
 
 
@@ -450,13 +502,26 @@ def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = 
     out = {"opengl": a["id"], "vulkan": b["id"], "renderers": [a["renderer"], b["renderer"]],
            "displays": displays, "snapshots": snaps,
            "trace": observe.trace_diff_or_error(a["id"], b["id"]), **_repeat_pair(a, b),
+           "step_outcomes": {"opengl": a.get("step_outcome"), "vulkan": b.get("step_outcome")},
            "warnings": _launch_warnings({"opengl": a, "vulkan": b})}
+    for name, run in (("opengl", a), ("vulkan", b)):
+        if run.get("step_outcome"):
+            # renderer_compare has no verdict, so the finding is said where an agent reads first
+            out["warnings"].append(f"{name}: {run['step_outcome']['message']}")
     if displays[0] != displays[1]:
         # QA XFA-6: a GPU-versus-software difference must not read as a renderer difference.
         out["warnings"].insert(0, "the runs used different displays (opengl: "
                                f"{displays[0]}, vulkan: {displays[1]}); give both the same "
                                "--display")
     return out
+
+
+def _launch_object(text: str) -> dict:
+    """Parse --launch: a JSON object, or EXIT_USAGE (a list gave a traceback, W88-10)."""
+    launch = _json_arg(text, "launch")
+    if not isinstance(launch, dict):
+        raise HarnessError(EXIT_USAGE, "--launch must be a JSON object", 'e.g. {"mission": "x"}')
+    return launch
 
 
 def _json_arg(text: str, what: str):
@@ -486,12 +551,17 @@ def _cfg_compare(p: argparse.ArgumentParser) -> None:
     p.add_argument("--hull-tol", type=float, default=1.0)
     p.add_argument("--image-tol", type=float, default=0.01,
                    help="largest screenshot mean absolute error (0..1) still called identical")
+    p.add_argument("--require-seed", action="store_true",
+                   help="refuse, before any launch, a build that cannot take the shared seed")
 
 
 @register("compare", "run one scenario on two builds and diff the snapshots", _cfg_compare)
 def _cli_compare(args: argparse.Namespace) -> dict:
     """CLI wrapper for compare()."""
-    return compare(args.a, args.b, _json_arg(args.launch, "launch"), _load_steps(args.steps),
+    launch, steps = _launch_object(args.launch), _load_steps(args.steps)
+    if args.require_seed:
+        require_seed(launch, [args.a, args.b])
+    return compare(args.a, args.b, launch, steps,
                    {"pos": args.pos_tol, "hull": args.hull_tol, "image": args.image_tol})
 
 
@@ -500,6 +570,8 @@ def _cfg_rc(p: argparse.ArgumentParser) -> None:
     p.add_argument("--binary", default=os.environ.get("FSO_BIN"))
     p.add_argument("--launch", default="{}")
     p.add_argument("--steps", required=True)
+    p.add_argument("--require-seed", action="store_true",
+                   help="refuse, before any launch, a build that cannot take the shared seed")
 
 
 @register("renderer_compare", "run one scenario on OpenGL and Vulkan and diff them", _cfg_rc)
@@ -507,5 +579,7 @@ def _cli_rc(args: argparse.Namespace) -> dict:
     """CLI wrapper for renderer_compare()."""
     if not args.binary:
         raise HarnessError(EXIT_USAGE, "no engine binary", "pass --binary or export FSO_BIN")
-    return renderer_compare(args.binary, _json_arg(args.launch, "launch"),
-                            _load_steps(args.steps))
+    launch, steps = _launch_object(args.launch), _load_steps(args.steps)
+    if args.require_seed:
+        require_seed(launch, [args.binary])
+    return renderer_compare(args.binary, launch, steps)

@@ -450,10 +450,11 @@ def sexp(id: str, expr: str, mode: str = "eval") -> str:
 
 
 @mcp.tool()
-def lua(id: str, code: str) -> str:
+def lua(id: str, code: str, require_checked: bool = False) -> str:
     """Run free-form Lua in the engine (session launched with allow_eval; audited). Flying the
-    player from Lua: read guide("fly") first; a tested pilot is in examples/pilot/."""
-    return _ctl("lua", *_pos(id, code))
+    player from Lua: read guide("fly") first; a tested pilot is in examples/pilot/.
+    require_checked: refuse code the pre-check could not fully read (see reply lua_check)."""
+    return _ctl("lua", *_opt("require-checked", require_checked), *_pos(id, code))
 
 
 @mcp.tool()
@@ -557,16 +558,20 @@ def wait_for(id: str, kind: str, value: str, timeout: float = 60.0) -> str:
 
 @mcp.tool()
 def replay(source_id: str, speed: float = 1.0, binary: str | None = None,
-           renderer: str | None = None, align: str = "time") -> str:
+           renderer: str | None = None, align: str = "time", require_seed: bool = False,
+           no_sound: bool = False) -> str:
     """Launch a new session like source_id (same seed) and re-issue the actions that succeeded
     there (same commands, not guaranteed same results). Failed actions are listed under
     `skipped`; `warnings` are the new launch's. align: time (each gameplay action waits for its
     recorded mission time), frame (its gameplay frame), wall (recorded wall-clock offsets only).
     Then diverge(source_id, new) shows where the runs parted. Runs in the sandbox only when the
-    recorded session did."""
+    recorded session did. require_seed: refuse an unseeded recording or a build without -seed;
+    a multiplayer recording is refused. A --sound recording replays with sound; no_sound=true
+    replays it silent."""
     return _ctl("replay", f"--speed={speed}", *_opt("binary", binary),
-                *_opt("renderer", renderer), f"--align={align}", *_pos(source_id),
-                timeout=3600)
+                *_opt("renderer", renderer), f"--align={align}",
+                *_opt("require-seed", require_seed), *_opt("no-sound", no_sound),
+                *_pos(source_id), timeout=3600)
 
 
 # ---- observing a running game -----------------------------------------------------------------
@@ -782,22 +787,25 @@ def frame_stats(mission: str, mods: str = "", seconds: float = 30.0,
 
 @mcp.tool()
 def compare(a: str, b: str, steps_file: str, launch: str = "{}", pos_tol: float = 1.0,
-            hull_tol: float = 1.0, image_tol: float = 0.01) -> str:
+            hull_tol: float = 1.0, image_tol: float = 0.01, require_seed: bool = False) -> str:
     """Run a scenario (JSON steps file) on builds a and b; diff state and screenshots. For a build
     you do not trust put "network": "sandbox" in launch; without it both run outside the sandbox.
     identical_within_tolerance needs matching snapshots, goals/events and image difference.
-    `warnings`: what each launch warned about, "a: " or "b: " in front."""
+    `warnings`: what each launch warned about, "a: " or "b: " in front. require_seed: refuse a
+    build that cannot take the shared seed, before any launch."""
     return _ctl("compare", f"--a={a}", f"--b={b}", f"--steps={steps_file}", f"--launch={launch}",
                 f"--pos-tol={pos_tol}", f"--hull-tol={hull_tol}", f"--image-tol={image_tol}",
-                timeout=7200)
+                *_opt("require-seed", require_seed), timeout=7200)
 
 
 @mcp.tool()
-def renderer_compare(steps_file: str, launch: str = "{}", binary: str | None = None) -> str:
+def renderer_compare(steps_file: str, launch: str = "{}", binary: str | None = None,
+                     require_seed: bool = False) -> str:
     """Run a scenario on OpenGL then Vulkan; diff state and screenshots. Read `warnings`. Runs the
-    build outside the sandbox (which has no GPU for the Vulkan half)."""
+    build outside the sandbox (which has no GPU for the Vulkan half). require_seed: refuse a
+    build that cannot take the shared seed."""
     return _ctl("renderer_compare", f"--steps={steps_file}", f"--launch={launch}",
-                *_opt("binary", binary), timeout=7200)
+                *_opt("binary", binary), *_opt("require-seed", require_seed), timeout=7200)
 
 
 if __name__ == "__main__":

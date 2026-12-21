@@ -713,7 +713,10 @@ real match is reachable from the LAN like the stock game, but no LAN peer is set
 - **No exact replay.** A single-player game launch passes a `-seed` (`replay` and `compare` reuse
   it), with two exceptions: a build that was scanned and has no such flag runs unseeded whatever
   is asked, and a build that could not be scanned (a packed AppImage) gets a seed only when you
-  give one. The reply's `seed` and `repeatability` say which happened. `replay` also holds each
+  give one. The reply's `seed` and `repeatability` say which happened; `--require-seed` on
+  `replay`, `compare` and `renderer_compare` refuses such a build before any launch. `replay`
+  refuses a multiplayer recording (it would come back as single-player) and keeps a `--sound`
+  recording's sound (`--no-sound` to replay it silent). `replay` also holds each
   action until its recorded mission time, but FSO takes frame times from the
   wall clock and draws some numbers outside the seeded stream (FSO PR #7893 covers more of them),
   so two runs still drift apart; `diverge` says from which second. Exact replay needs engine

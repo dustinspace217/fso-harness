@@ -22,7 +22,8 @@ API = {"version": 2, "elements": [
      "children": [{"name": "print"}, {"name": "getControlInfo"}, {"name": "GameEvents",
                                                                   "shortName": ""}]},
     {"type": "library", "name": "Mission", "shortName": "mn",
-     "children": [{"name": "Ships"}, {"name": "getMissionTime"}]},
+     "children": [{"name": "Ships"}, {"name": "getMissionTime"}, {"name": "runSEXP"},
+                  {"name": "evaluateSEXP"}, {"name": "evaluateNumericSEXP"}]},
     {"type": "library", "name": "Controls", "shortName": "io", "children": [{"name": "getMouseX"}]},
     {"type": "library", "name": "Options", "shortName": "opt", "children": []},
     {"type": "library", "name": "HookVariables", "shortName": "hv", "children": []},
@@ -176,7 +177,9 @@ def test_check_follows_loadfile_one_level(tmp_path):
     deeper = _write(tmp_path / "deeper.lua", "ba.deep_nope()")
     inner = _write(tmp_path / "pilot.lua", f'ci:useButtonControl(-1, "X")\nloadfile("{deeper}")')
     found, unchecked = lua_check.check(f'local f = loadfile("{inner}"); f()', _api_file(tmp_path))
-    assert len(found) == 1 and str(inner) in found[0] and unchecked == []   # TA-4: not deeper
+    assert len(found) == 1 and str(inner) in found[0]                     # TA-4: not deeper
+    # ...but what the loaded file loads is listed, not silently passed (#86 review C86-1)
+    assert unchecked == [f"{inner}: {deeper}"]
 
 
 def test_dofile_is_followed(tmp_path):
@@ -294,6 +297,77 @@ def test_verb_reports_files_it_could_not_check(evalsess, with_cache):
     s, sent = evalsess
     reply = game.lua(s.id, 'local f = loadfile("/no/such.lua")')
     assert reply["lua_check"] == "passed (not checked: /no/such.lua)" and len(sent) == 1   # CR-7
+
+
+def test_require_checked_refuses_code_with_a_load_it_could_not_read(evalsess, with_cache):
+    # issue #86: an opt-in for agents that want "checked" to mean all of it
+    s, sent = evalsess
+    with pytest.raises(HarnessError) as e:
+        game.lua(s.id, "local f = loadfile(p)", require_checked=True)
+    assert e.value.code == EXIT_REFUSED and "loadfile at line 1" in e.value.message
+    assert sent == []
+    assert game.lua(s.id, "return mn.getMissionTime()", require_checked=True)["lua_check"] == \
+        "passed"
+    assert len(sent) == 1
+
+
+def test_a_sibling_already_read_is_not_listed_again_and_own_loads_come_first(tmp_path):
+    # G86-3: u.lua is read at the first level, so p.lua loading it lists nothing; G86-6: the
+    # sent code's own unread loads come before what read files load
+    u = _write(tmp_path / "u.lua", "x = 1")
+    p = _write(tmp_path / "p.lua", f'dofile("{u}")\nrequire "deep"')
+    _, unchecked = lua_check.check(f'dofile("{u}"); dofile("{p}")\nrequire "top"',
+                                   _api_file(tmp_path))
+    assert unchecked == ["require at line 2 (code or module loaded at run time)",
+                         f"{p}: require at line 2 (code or module loaded at run time)"]
+    me = _write(tmp_path / "me.lua", "")
+    me_text = f'dofile("{me}")'
+    Path(me).write_text(me_text, encoding="utf-8")         # loads itself: it was read (H86-5)
+    assert lua_check.check(me_text, _api_file(tmp_path))[1] == []
+
+
+def test_a_loaded_files_own_loads_are_listed_and_the_list_is_capped(tmp_path):
+    # C86-1: one level deep is read; what that file loads is listed, so require_checked refuses
+    deeper = _write(tmp_path / "deeper.lua", "ba.nope()")
+    main = _write(tmp_path / "main.lua", f'dofile("{deeper}")\nrequire "m"')
+    found, unchecked = lua_check.check(f'dofile("{main}")', _api_file(tmp_path))
+    assert found == [] and unchecked == [f"{main}: {deeper}", f"{main}: require at line 2 "
+                                         "(code or module loaded at run time)"]
+    # C86-13: the list is capped like the problems are
+    _, unchecked = lua_check.check("\n".join(f"require 'm{n}'" for n in range(25)),
+                                   _api_file(tmp_path))
+    assert len(unchecked) == 21 and unchecked[-1] == "... and 5 more"
+    _, unchecked = lua_check.check("\n".join(f"require 'm{n}'" for n in range(20)),
+                                   _api_file(tmp_path))
+    assert len(unchecked) == 20 and "more" not in unchecked[-1]       # exactly at the cap
+    assert unchecked[19].startswith("require at line 20")
+
+
+def test_require_checked_passes_a_check_against_the_engine_as_launched(evalsess, with_cache,
+                                                                       monkeypatch):
+    # C86-7 e: "passed (against the engine as launched ...)" is a pass
+    s, sent = evalsess
+    s.switches["engine_hash"] = "abc"
+    monkeypatch.setattr(game.launcher, "runs_launched_file", lambda sess: True)
+    monkeypatch.setattr(game.launcher, "engine_file_changed", lambda sess: True)
+    reply = game.lua(s.id, "return mn.getMissionTime()", require_checked=True)
+    assert reply["lua_check"].startswith("passed (against the engine as launched")
+    assert len(sent) == 1
+
+
+def test_require_checked_refuses_when_the_check_could_not_run(evalsess, monkeypatch):
+    s, sent = evalsess
+    monkeypatch.setattr(docs, "cached_reference",
+                        lambda binary, mods, fs2=None, engine_hash=None: None)
+    with pytest.raises(HarnessError) as e:
+        game.lua(s.id, "return 1", require_checked=True)
+    assert "no api_docs cache" in e.value.message and sent == []
+    assert "run api_docs" in e.value.hint                 # G86-4: not a sandbox, so it helps
+    s.network = "sandbox"
+    monkeypatch.setattr(game, "_require_game", lambda sid: s)
+    with pytest.raises(HarnessError) as e:
+        game.lua(s.id, "return 1", require_checked=True)
+    assert "api_docs" not in e.value.hint and sent == []  # C86-4: never for a sandbox
 
 
 def test_verb_without_cache_sends_and_says_skipped(evalsess, monkeypatch):
@@ -565,22 +639,92 @@ def test_relative_loads_are_listed_by_the_same_rule(tmp_path, monkeypatch):
     monkeypatch.setattr(lua_check, "_is_absolute", ntpath.isabs)
     _, unchecked = lua_check.check('dofile("C:/no/such.lua") dofile("rel.lua")',
                                    _api_file(tmp_path))
-    assert unchecked == ["C:/no/such.lua", "rel.lua"]   # each named once: missing, relative
+    # each named once; the sent code's own unread loads first (G86-6), then files not read
+    assert unchecked == ["rel.lua", "C:/no/such.lua"]
 
 
-def test_known_hole_a_load_not_written_as_a_quoted_path_is_neither_read_nor_listed(tmp_path):
-    # A KNOWN HOLE, pinned so that closing it is a deliberate change (found 2026-11-17 when a
-    # live check on Windows used the long-bracket form and the engine died of the loaded
-    # file's bad name). Only loadfile("...")/dofile('...') with a quoted path are followed.
-    # A long-bracket string, a call without parentheses and a path held in a variable are
-    # not read, and are not reported as unchecked either, so "passed" overstates what was
-    # looked at for them. Fix direction: list every load whose argument is not a quoted
-    # absolute path as unchecked.
+@pytest.mark.parametrize("form", ["dofile([[{p}]])", "dofile [=[{p}]=]", 'dofile "{p}"',
+                                  "dofile '{p}'", 'loadfile ( "{p}" )', "dofile[[\n{p}]]",
+                                  'local f = loadfile("{p}", "t")',
+                                  # C86-7 a: code after a call without parentheses
+                                  'dofile "{p}"; x = 1', "dofile [[{p}]]; x = 1",
+                                  # C86-2: right after "..", the concatenation operator
+                                  'x = "a"..dofile("{p}")',
+                                  # G86-1: "function" inside a name is not a declaration
+                                  'my_function(dofile("{p}"))',
+                                  'functionTable.insert(dofile("{p}"))'])
+def test_every_literal_load_form_is_read(tmp_path, form):
+    # issue #86: a long-bracket string and a call without parentheses were neither read nor
+    # listed (found 2026-11-17: a live check on Windows used [[...]] and the engine died of the
+    # loaded file's bad name)
     bad = _write(tmp_path / "bad.lua", "ba.nope()")
-    api = _api_file(tmp_path)
-    assert len(lua_check.check(f'dofile("{bad}")', api)[0]) == 1          # the form that is read
-    for code in (f"dofile([[{bad}]])", f'dofile "{bad}"', f'local p = "{bad}"; dofile(p)'):
-        assert lua_check.check(code, api) == ([], []), code
+    found, unchecked = lua_check.check(form.format(p=bad), _api_file(tmp_path))
+    assert len(found) == 1 and str(bad) in found[0] and unchecked == [], form
+
+
+@pytest.mark.parametrize("code, listed", [
+    ('local p = "{p}"; dofile(p)', "dofile at line 1"),
+    ('dofile("{p}" .. ".bak")', "dofile at line 1"),
+    ("dofile(dir .. '/x.lua')", "dofile at line 1"),
+    ("x = 1\nlocal f = dofile\nf('{p}')", "dofile at line 2"),
+    ("x = 1\nlocal g = loadstring(src)", "loadstring at line 2"),
+    ("load(function() return nil end)", "load at line 1"),
+    ('require "mymod"', "require at line 1"),
+    ("dofile([[{p}]] .. x)", "dofile at line 1"),                    # C86-7 b
+    ('s = "v="..require"m"', "require at line 1"),                   # C86-2
+    ("_G.dofile(p)", "_G.dofile at line 1"),                         # C86-11
+    ('_G["dofile"](p)', "_G[ at line 1"),
+    ("local r = rawget(_G, 'x')", "rawget(_G at line 1"),
+    ("package.loadlib(p, 'f')", "package.loadlib at line 1"),
+    ('mn.runSEXP("( script-eval \'x\' )")', "mn.runSEXP at line 1"),  # C86-5
+    ("mn.evaluateSEXP(s)", "mn.evaluateSEXP at line 1"),
+    # G86-1: a loader inside an anonymous function's body is a use
+    ("pcall(function() return dofile(p) end)", "dofile at line 1"),
+    ("run_function(load(s))", "load at line 1"),
+    ("if load == nil then x = 1 end", "load at line 1"),   # the loader read as a value
+    # G86-2: the string-call forms, the library's long name, after ".."
+    ('mn.runSEXP"( script-eval \'x\' )"', "mn.runSEXP at line 1"),
+    ("mn.evaluateSEXP[[( script-eval 'x' )]]", "mn.evaluateSEXP at line 1"),
+    ('Mission.runSEXP("( script-eval \'x\' )")', "Mission.runSEXP at line 1"),
+    ('s = "r="..mn.evaluateNumericSEXP("( script-eval-num \'x\' )")',
+     "mn.evaluateNumericSEXP at line 1"),
+    ("local r = mn.runSEXP", "mn.runSEXP at line 1"),
+    ('mn.runSEXP("( SCRIPT-EVAL \'x\' )")', "mn.runSEXP at line 1"),     # case ignored
+    ("getfenv(1).dofile(p)", "getfenv at line 1"),
+    ("package.loaders[2]('m')", "package.loaders at line 1"),
+    ('x = "a"..loadstring(s)()', "loadstring at line 1"),
+    ('dofile("{p}"', "dofile at line 1"),                       # G86-9: unclosed call
+    ('_G.mn.runSEXP("( script-eval \'x\' )")', "_G.mn.runSEXP at line 1"),     # H86-2
+    ('mn["runSEXP"]("( script-eval \'x\' )")', "mn[ at line 1"),
+    ("package.loaded._G.dofile(p)", "package.loaded at line 1"),             # H86-3
+    ("local r = debug.getregistry()", "debug.getregistry at line 1"),
+    ('mn . runSEXP("( script-eval \'x\' )")', "mn.runSEXP at line 1"),     # MU-c: spaced
+])
+def test_every_other_load_is_listed_as_not_checked(tmp_path, code, listed):
+    # issue #86: a path built at run time, code from loadstring/load and modules from require
+    # are named with their line, so "passed" never covers code the check did not read
+    bad = _write(tmp_path / "bad.lua", "ba.nope()")
+    found, unchecked = lua_check.check(code.format(p=bad), _api_file(tmp_path))
+    assert found == [] and len(unchecked) == 1 and unchecked[0].startswith(listed), unchecked
+
+
+@pytest.mark.parametrize("code", [
+    '-- dofile(x)\nlocal s = "require x"\nlocal t = {}\nt.load = 1\nt.require = 2',
+    "local cfg = { load = 5, require = 2 }",                      # C86-3: table keys
+    "local function load(p) return p end",                        # a function's own name
+    "function require(m) end",
+    "local function f(require, load) return 1 end",               # parameters
+    "local load = 5",
+    "x = loaded or requirement or loadout",                       # C86-7 d: longer names
+    "t.load(1); t.dofile = nil",                                  # C86-7 c: fields
+    'mn.runSEXP("( send-message \'x\' )")',                        # sexp without eval
+    'local x = 1; mn.evaluateSEXP([[( true )]])',
+    'mn.runSEXP "( send-message \'x\' )"',                         # G86-2, no parentheses
+    "mn.evaluateSEXP([[\n( true )\n]])",                          # G86-5: sexp over lines
+])
+def test_what_is_not_a_load_is_not_listed(tmp_path, code):
+    found, unchecked = lua_check.check(code, _api_file(tmp_path))
+    assert (found, unchecked) == ([], []), (found, unchecked)
 
 
 @pytest.mark.parametrize("literal, path", [
@@ -607,3 +751,137 @@ def test_only_a_path_that_starts_with_two_separators_is_left_unread(monkeypatch,
     # the edges of QA Plan B SA-9's rule: one character, exactly two, and two further in
     monkeypatch.setattr(lua_check, "_is_absolute", lambda p: p.startswith("/"))
     assert lua_check._followed(path) is read
+
+
+def test_a_quoted_path_is_read_only_when_its_text_is_what_the_engine_opens(tmp_path):
+    # C86-10: the other quote inside a literal is fine; a doubled backslash is one backslash;
+    # a lone backslash is an escape Lua drops ("C:\mods" opens "C:mods"), so it is listed
+    bad = _write(tmp_path / "it's.lua", "ba.nope()")
+    found, unchecked = lua_check.check('dofile("' + bad + '")', _api_file(tmp_path))
+    assert len(found) == 1 and unchecked == []
+    _, unchecked = lua_check.check('dofile("C:\\\\mods\\\\x.lua")', _api_file(tmp_path))
+    assert unchecked == ["C:\\mods\\x.lua"]            # relative here: listed by its path
+    _, unchecked = lua_check.check('dofile("C:\\mods\\x.lua")', _api_file(tmp_path))
+    assert unchecked == ["dofile at line 1 (a path built at run time, or not a call)"]
+
+
+def test_a_loader_reached_through_another_name_for_its_table_is_not_seen(tmp_path):
+    # KNOWN HOLE (review of PR #104). The scanner knows `_G`, `mn` and `Mission` by those names
+    # only: through another name for the table, a load or a sexp runner is neither read nor
+    # listed, and `lua --require-checked` sends the code. Pinned so that closing the hole is a
+    # change made on purpose, together with the guide's sentence about it.
+    bad = _write(tmp_path / "bad.lua", "ba.nope()")
+    for code in (f'local g = _G; g.dofile("{bad}")',
+                 'local m = mn; m.runSEXP("( script-eval !x! )")',
+                 'local m = Mission\nm.evaluateSEXP("( script-eval !x! )")'):
+        assert lua_check.check(code, _api_file(tmp_path)) == ([], []), code
+    # by the names the scanner knows, the same two are listed
+    for code in (f'_G.dofile("{bad}")', 'mn.runSEXP("( script-eval !x! )")'):
+        assert len(lua_check.check(code, _api_file(tmp_path))[1]) == 1, code
+
+
+def test_a_method_named_like_a_loader_is_not_a_load(tmp_path):
+    # C86-7 c (the method check may still refuse an unknown method; it is not a load)
+    assert lua_check.check("t:load(); t:require(1)", _api_file(tmp_path))[1] == []
+
+
+def test_a_window_that_starts_inside_a_name_is_not_a_declaration(tmp_path):
+    # H86-1: the 200-character look-back began at the "f" of register_function(, so the load
+    # read as a parameter of "function (" and was neither read nor listed
+    bad = _write(tmp_path / "bad.lua", "ba.nope()")
+    filler = "x" * (200 - len("function(") - len(", "))
+    code = f'register_function({filler}, dofile("{bad}"))'
+    at = code.index("dofile")
+    assert code[at - 200:at].startswith("function(")           # the edge the fix is about
+    found, _ = lua_check.check(code, _api_file(tmp_path))
+    assert len(found) == 1 and str(bad) in found[0]
+
+
+@pytest.mark.parametrize("form", ['dofile(\n  "{p}"  -- main script\n)',
+                                  'dofile("{p}" --[[why]])'])
+def test_a_comment_before_the_closing_parenthesis_is_still_read(tmp_path, form):
+    # H86-4: the closing character is looked for where comments are blanked
+    bad = _write(tmp_path / "bad.lua", "ba.nope()")
+    found, unchecked = lua_check.check(form.format(p=bad), _api_file(tmp_path))
+    assert len(found) == 1 and unchecked == []
+
+
+def test_a_first_level_file_past_the_cap_is_listed_when_another_loads_it(tmp_path, monkeypatch):
+    # MU-a: only files actually read at the first level are left out of the nested list
+    monkeypatch.setattr(lua_check, "_FILES_MAX", 1)
+    f1 = _write(tmp_path / "f1.lua", "x = 1")
+    f0 = _write(tmp_path / "f0.lua", f'dofile("{f1}")')
+    _, unchecked = lua_check.check(f'dofile("{f0}"); dofile("{f1}")', _api_file(tmp_path))
+    assert unchecked == [f1, f"{f0}: {f1}"]
+
+
+@pytest.mark.parametrize("code, listed", [
+    # read: the first literal names the operator, run-time pieces fill names (W86-1)
+    ('mn.runSEXP("( change-ship-class !" .. name .. "! !" .. me.Name .. "! )")', False),
+    ("mn.evaluateSEXP('( is-event-true-delay !' .. ev .. '! 0 )')", False),
+    ('mn.runSEXP("( alter-ship-flag !scannable! ( true ) ( false ) !" .. name .. "! )")', False),
+    # listed: eval in a literal, the operator from a variable, no literal first, unclosed
+    ('mn.runSEXP("( script-eval !" .. code .. "! )")', True),
+    ('mn.runSEXP("( " .. op .. " !x! )")', True),
+    ('mn.runSEXP(prefix .. "( send-message !x! )")', True),
+    ('mn.runSEXP("( send-message !" .. x', True),
+    # I86-1: a piece outside a name slot, a trailing piece, a call as a piece
+    ('mn.runSEXP("( when " .. build_cond() .. " " .. action .. " )")', True),
+    ('mn.runSEXP("( send-message !x! !High! 1 )" .. extra)', True),
+    ('mn.runSEXP("( has-time-elapsed " .. t .. " )")', True),       # a number: listed
+    ('mn.runSEXP("( send-message !" .. tostring(x) .. "! )")', True),
+    # I86-2: a long string in the concatenation, eval in any case
+    ('mn.runSEXP("( when ( true ) " .. [[( script-eval "x" )]] .. " )")', True),
+    ('mn.runSEXP("( SCRIPT-EVAL !" .. x .. "! )")', True),
+    # I86-6 a: a runner used as a value, then a call of the value
+    ('local r = mn.runSEXP; r("( send-message !" .. x .. "! )")', True),
+    # J86-1: a name outside a slot although a literal next to it ends or starts with "!"
+    ('mn.runSEXP("( op !a!" .. x .. "!b! )")', True),
+    ('mn.runSEXP("( op !" .. a .. "!" .. b .. "! )")', True),
+    ('mn.runSEXP("( send-message !" .. x .. " )")', True),
+    ('mn.runSEXP("!" .. x .. "!")', True),                           # no operator first
+    ('mn.runSEXP("( script-ev" .. "al !" .. code .. "! )")', True),  # J86-4: split eval
+    ('mn.runSEXP("( op !" ..x.. "! )")', False),                     # J86-2: no spaces
+    ('mn.runSEXP("( send-message " .. "!x! )")', False),             # two literals
+])
+def test_sexp_text_built_from_names_is_read_and_anything_else_listed(tmp_path, code, listed):
+    found, unchecked = lua_check.check(code, _api_file(tmp_path))
+    assert found == [] and bool(unchecked) is listed, unchecked
+
+
+@pytest.mark.parametrize("code", [
+    "local load = 0\nload = load + 1\nreturn load",
+    "for i, load in ipairs(t) do x = load end",
+    "local function f(require) return require end",
+    "local dofile = dofile\ndofile(p)",
+    "local pairs, load = pairs, load\nload(src)()",                     # I86-4
+    "local cfg = { load = 0.5 }\nlocal f = load(src)",                   # I86-3
+    "dofile(p)\nlocal function f() local dofile = 1 end",
+])
+def test_a_local_that_reuses_a_loader_name_is_listed_at_its_uses(tmp_path, code):
+    # which binding a use refers to needs scope analysis; guessing it hid real loads (#86
+    # review I86-3/4), so a reused name is listed: noise, never a miss
+    _, unchecked = lua_check.check(code, _api_file(tmp_path))
+    assert unchecked, code
+
+
+def test_require_checked_refuses_when_the_check_itself_failed(evalsess, monkeypatch):
+    # W86-9: the "skipped: check error" path is refused too, with the reason in the message
+    s, sent = evalsess
+    def broken(*a, **k):
+        raise ValueError("damaged cache")
+    monkeypatch.setattr(docs, "cached_reference", broken)
+    with pytest.raises(HarnessError) as e:
+        game.lua(s.id, "return 1", require_checked=True)
+    assert "check error: damaged cache" in e.value.message and sent == []
+
+
+def test_the_repo_examples_are_fully_readable_without_an_api_cache(tmp_path):
+    # I86-5: test_examples needs an api_docs cache, which CI lacks; what is listed does not
+    # depend on the API, so the examples' unchecked lists are pinned here with the stub API
+    examples = Path(__file__).parent.parent / "examples"
+    files = sorted(examples.rglob("*.lua"))
+    assert files
+    for path in files:
+        assert lua_check.check(path.read_text(encoding="utf-8"), _api_file(tmp_path))[1] == [], \
+            path.name
