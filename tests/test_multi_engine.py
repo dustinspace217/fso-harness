@@ -43,6 +43,13 @@ def _launch(fso, m, role, **kw):
                                          skip_movies=True, dismiss_popups=True, **kw))
 
 
+def _pressed_when_ready(sid: str) -> bool:
+    """The bridge pressed Launch on the ready path: its event line is exactly the plain one,
+    not the fallback that presses or declines after LAUNCH_READY_SEC (issue #89 QA TA-4)."""
+    return any(e.endswith(": multi launch countdown started")
+               for e in launcher.bridge_info(sid)["events"])
+
+
 def test_match_holder_is_unprivileged_and_private(live_match):
     m = live_match
     assert match.alive(m)
@@ -163,12 +170,14 @@ def test_the_standalone_runs_the_mission_its_client_carries(engine_env, live_mat
                      timeout=60)
         assert hb["mission"].lower().startswith(MP_MISSION.lower())
         assert hb["switches"]["multi_mission"] == "done", hb["switches"]
+        assert hb["errors"] == 0, hb                 # no role mismatch, no launch fallback
+        assert _pressed_when_ready(cli["id"])
         # the client is the game's HOST, not its master: the standalone is the master
         run = observe.events(cli["id"], 0, 500, ["mission"])["events"][-1]
         assert run["mp"] == "MULTIPLAYER_HOST", run
-        srv_log = "".join(p.read_text(errors="replace") for p in session.prefs_dir(
-            session.load(srv["id"])).rglob("multi.log"))
-        assert f"Entering mission {MP_MISSION}".lower() in srv_log.lower(), srv_log[-2000:]
+        srv_log = "".join(p.read_text(encoding="utf-8", errors="replace") for p in
+                          session.prefs_dir(session.load(srv["id"])).rglob("multi.log"))
+        assert f"Entering mission {MP_MISSION}.fs2\n".lower() in srv_log.lower(), srv_log[-2000:]
         # Not asserted: the standalone's web panel (its login is per session since plan A Task 3;
         # see test_standalone_listens_only_inside_the_match). Its /api/1/player,
         # /api/1/netgameInfo and /api/1/mission copies were empty or stale for a minute of
@@ -187,7 +196,7 @@ def test_the_standalone_runs_the_mission_its_client_carries(engine_env, live_mat
     assert {"mission", "mission_end"} <= kinds, kinds
     srv_run = observe.events(srv["id"], 0, 1000, ["mission"])["events"][-1]
     assert srv_run["mp"] == "MULTIPLAYER_MASTER" and srv_run["poll_events"] is False, srv_run
-    assert srv_run["mission"].lower().startswith(MP_MISSION.lower()), srv_run
+    assert srv_run["mission"].lower() == MP_MISSION.lower(), srv_run
 
 
 def test_holder_death_is_detected_and_containment_holds(engine_env, live_match):
@@ -247,6 +256,7 @@ def test_host_role_reaches_gameplay_alone(engine_env, live_match):
         prefs = session.prefs_dir(session.load(host["id"]))
         logs = "".join(f.read_text(errors="replace") for f in prefs.rglob("multi.log"))
         assert "Starting netgame as Host/Server" in logs
+        assert _pressed_when_ready(host["id"])     # alone, the master is ready at once
     finally:
         launcher.stop(host["id"])
 
@@ -383,6 +393,7 @@ def test_host_skips_a_red_alert_screen_the_way_its_continue_does(engine_env, liv
         lines = launcher.bridge_info(host["id"])["events"]
         assert any("skip red alert screen: commitToMission -> COMMIT_SUCCESS" in e
                    for e in lines), lines
+        assert _pressed_when_ready(host["id"]), lines
     finally:
         try:
             if host:
@@ -412,7 +423,7 @@ def test_client_hosting_a_standalone_skips_a_red_alert_screen(engine_env, live_m
         lines = launcher.bridge_info(cli["id"])["events"]
         assert any("skip red alert screen: commitToMission -> COMMIT_SUCCESS" in e
                    for e in lines), lines
-        assert any("multi launch countdown started" in e for e in lines), lines
+        assert _pressed_when_ready(cli["id"]), lines
     finally:
         try:
             for s in (cli, srv):

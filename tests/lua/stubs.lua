@@ -334,17 +334,26 @@ function M.install()
 		Briefing = { commitToMission = function() W.committed = true return COMMIT_SUCCESS end },
 		MultiSync = { startCountdown = function() W.countdowns = (W.countdowns or 0) + 1 end },
 		-- Host setup (issue #89): the mission list as net_mission handles, and the commit.
-		-- closeMultiHostSetup(true) commits only the mission the NETGAME names (ui.cpp), which on
-		-- a player hosting a standalone's game is set by the server's reply to setMission, a
-		-- round trip: W.server_confirms decides when the stub's netgame takes the pick.
+		-- The engine's behaviour the stub keeps: the netgame names a pick only when the test says
+		-- the server replied (W.netgame_mission; W.server_confirms == 0 makes the reply
+		-- immediate); the commit commits only the mission the netgame names, and only when the
+		-- engine's checks pass: W.commit_refused keeps host setup up, as a refusal popup does;
+		-- W.on_close runs inside the call (a test runs dialog frames there, as a popup's loop
+		-- does); a commit that passes moves the game to the sync screen, possibly with another
+		-- mission (W.commit_starts, an engine of 2024-04-02..17).
 		MultiHostSetup = {
 			NetMissions = setmetatable({}, { __index = function(_, i)
 				local f = (W.net_missions or {})[i]
 				return { isValid = function() return f ~= nil end, Filename = f }
 			end }),
 			closeMultiHostSetup = function(commit)
+				W.close_calls = (W.close_calls or 0) + 1
 				W.host_setup_closed = commit
+				if W.on_close then W.on_close() end
+				if W.commit_refused then return end
 				W.committed_mission = W.netgame_mission
+				if W.commit_starts then W.netgame_mission = W.commit_starts end
+				W.state = "GS_STATE_MULTI_MISSION_SYNC"
 			end,
 		},
 		MultiGeneral = {
@@ -358,6 +367,8 @@ function M.install()
 			return setmetatable({
 				setMission = function(_, nm)
 					W.mission_set = nm.Filename
+					W.picks = (W.picks or 0) + 1
+					if W.set_mission_fails then return false end
 					if W.server_confirms == 0 then W.netgame_mission = nm.Filename end
 					return true
 				end,

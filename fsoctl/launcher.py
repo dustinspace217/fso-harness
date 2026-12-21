@@ -220,8 +220,8 @@ def _multi_argv(sess: session.Session) -> list[str]:
     else:
         out += ["-connect", sess.connect]
     if sess.mission and sess.role == "host":
-        # -almission takes the mission NAME; the engine adds .fs2 (multiui.cpp:3674). The host
-        # player consumes it and starts the mission with no human (probe-results 21.2). Never
+        # -almission takes the mission NAME; the engine adds .fs2 (multi_create_game_do,
+        # multiui.cpp). The host consumes it and starts the mission with no human. Never
         # for a client: the flag makes it start a game of its own in place of joining (issue
         # #89); the client's bridge picks the mission on host setup (multi_mission).
         name = sess.mission[:-4] if sess.mission.lower().endswith(".fs2") else sess.mission
@@ -854,8 +854,8 @@ def _check_role(req: LaunchRequest) -> None:
         raise HarnessError(EXIT_REFUSED, "multiplayer sessions refuse to run as root",
                            "run as your normal user")
     if req.role == "standalone" and (req.mission or req.pilot_source):
-        # -almission is consumed by the host player, never by the standalone (probe-results 21.2);
-        # a standalone has no pilot at all.
+        # A standalone never picks a mission: its host does (a `host` session through -almission,
+        # a client carrying the mission on host setup; issue #89). It has no pilot at all.
         raise HarnessError(EXIT_USAGE, "a standalone server takes no mission and no pilot",
                            "give --mission to the host or to the first client")
     if req.role == "standalone" and req.renderer != "opengl":
@@ -900,6 +900,19 @@ def _check_match_room(req: LaunchRequest) -> None:
         # mission; a client never reaches host setup, so its mission would be dropped unsaid.
         raise HarnessError(EXIT_USAGE, f"match {req.match} is hosted by a player, who picks the "
                            "mission", "give --mission to the host")
+    if req.role == "client" and req.mission and any(s.role == "client" for s in live):
+        # The standalone makes the FIRST player in the game's host, and only the host reaches
+        # host setup to pick the mission (multimsgs.cpp); a carrier launched after another
+        # client lands on client setup (QA CR-3, SL-2, XA-6, XN-3).
+        raise HarnessError(EXIT_USAGE, f"match {req.match} already has a client, which becomes "
+                           "the game's host and picks the mission",
+                           "launch the session that carries --mission first")
+    if req.role == "host" and any(s.role == "client" and s.mission for s in live):
+        # The same rule from the other side: a client of a private match may be launched before
+        # its server (QA TA-7, XN-3), and a player-hosted game is the host's to pick.
+        raise HarnessError(EXIT_USAGE, f"match {req.match} has a client carrying a mission, which "
+                           "only a standalone's game lets it pick",
+                           "give --mission to the host, or run the match with a standalone")
 
 
 # What may appear in the values that reach the engine's command line or multi.cfg. WHY so strict:
@@ -1412,7 +1425,10 @@ def _repeat_switches(req: LaunchRequest) -> dict:
             "engine_hash": feats.get("sha12"),
             # The bridge compares mission event states once per mission second for the event
             # log (up to two sexp evaluations an event: all on a run's first pass, then 100 a pass).
-            "poll_events": True,
+            # Not a standalone: the comparing pass runs on gameplay frames, which it never has,
+            # and `checks` reads a True here as "compared" (issue #89 QA CR-4; the bridge's
+            # mission record says False there too).
+            "poll_events": req.role != "standalone",
             # The bridge this launch installs has the observation commands (wait, advance,
             # events, sitrep, trace...). Python reads it from the session record to choose the
             # bridge-side wait over polling; a session from an older fsoctl has no such key.

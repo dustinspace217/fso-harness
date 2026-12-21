@@ -644,12 +644,25 @@ def test_multi_launch_switch_and_multi_cfg_for_every_role(tmp_runtime, monkeypat
                                               mission="M-01.fs2"))
     sw = json.loads((paths.channel_dir(session.prefs_dir(sess)) / "switches.txt").read_text())
     assert sw["multi_launch"] is True                 # SL-3: only this session presses Launch
+    assert sw["multi_mission"] == "M-01.fs2"          # issue #89: and picks it on host setup
+    assert sw["poll_events"] is True
     assert (session.prefs_dir(sess) / "data" / "multi.cfg").exists()     # SA-8
     monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)
     sess2, _ = launcher._prepare(LaunchRequest(binary=BINARY, match="m0a1b2c3d",
                                                role="client", pilot_mode="create"))
     sw2 = json.loads((paths.channel_dir(session.prefs_dir(sess2)) / "switches.txt").read_text())
     assert sw2["multi_launch"] is False
+    assert sw2["multi_mission"] is None
+
+
+@pytest.mark.linux
+def test_a_standalone_is_told_it_compares_no_event_states(tmp_runtime, monkeypatch):
+    # issue #89 QA CR-4: a standalone runs no gameplay frames, where the comparing pass runs
+    monkeypatch.setattr(launcher, "engine_file_stamp", lambda b: [1, 2, 3, 4])
+    for role, polled in (("standalone", False), ("client", True), ("host", True), (None, True)):
+        sw = launcher._repeat_switches(LaunchRequest(binary=BINARY, match="m0a1b2c3d" if role
+                                                     else None, role=role))
+        assert sw["poll_events"] is polled, role
 
 
 # ---- a private network for every session (DEF-MP-03, Option A) ------------------------------
@@ -862,7 +875,6 @@ def test_multiplayer_values_without_a_role_and_an_unknown_network_are_refused(tm
     assert e.value.code == EXIT_USAGE
 
 
-
 # ---- issue #89: a client that carries the mission joins the standalone; it does not start a game
 def test_a_client_carrying_the_mission_joins_without_almission(tmp_runtime, monkeypatch):
     # -almission sets Cmdline_start_netgame (cmdline.cpp), which the join screen checks before
@@ -905,3 +917,31 @@ def test_a_client_cannot_carry_the_mission_into_a_player_hosted_match(tmp_runtim
     assert "give --mission to the host" in e.value.hint
     launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="client",
                                      pilot_mode="create"))
+
+
+@pytest.mark.linux
+def test_the_mission_carrier_must_be_the_first_client_and_a_host_cannot_follow_it(tmp_runtime,
+                                                                                 monkeypatch):
+    # issue #89 QA CR-3/SL-2/XA-6/XN-3: only the first player in reaches host setup; and a client
+    # of a private match may be launched before its server (QA TA-7)
+    _match_alive(monkeypatch)
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)
+    _sess(role="standalone", match="m0a1b2c3d", port=7808, mission=None, extra_args=[])
+    _sess(role="client", match="m0a1b2c3d", port=7809, mission=None, extra_args=[])
+    with pytest.raises(HarnessError) as e:
+        launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="client",
+                                         pilot_mode="create", mission="M-01.fs2"))
+    assert e.value.code == EXIT_USAGE and "already has a client" in e.value.message
+    assert e.value.hint == "launch the session that carries --mission first"
+
+
+@pytest.mark.linux
+def test_a_host_cannot_join_a_match_whose_client_carries_the_mission(tmp_runtime, monkeypatch):
+    _match_alive(monkeypatch)
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)
+    _sess(role="client", match="m0a1b2c3d", port=7809, mission="M-01.fs2", extra_args=[])
+    with pytest.raises(HarnessError) as e:
+        launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="host",
+                                         pilot_mode="create"))
+    assert e.value.code == EXIT_USAGE and "client carrying a mission" in e.value.message
+    launcher._validate(LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="standalone"))

@@ -601,7 +601,13 @@ one mission-carrying session per match; give the mission to the first client of 
 game (a host given a mission starts it at once, before anyone can join). That client joins,
 becomes the game's host (`mp` MULTIPLAYER_HOST in its `mission` record; the standalone is the
 master), picks the mission on host setup and launches it: its `multi_mission` switch says
-`done`, or why not. A client cannot carry the mission into a player-hosted match. Host and client need
+`done` once the game is on the sync screen with that mission, or why not (the engine refusing
+the commit, a mission the game does not list, a server that never confirmed the pick). Launch
+the carrier as the first client: the standalone makes the first player in the host, and a
+second client given `--mission` is refused. A client cannot carry the mission into a
+player-hosted match. The bridge presses Launch once every player reads "Ready To Enter
+Mission"; if one never does, a host that is not the master leaves it unpressed and says so in
+the heartbeat's errors (a press the standalone drops cannot be repeated). Host and client need
 `pilot: "create:<name>"`. The `dismiss_popups` switch leaves the "Joining netgame" box alone
 (its only button is Cancel) and a cancelled join is final. Hostnames still resolve inside a
 private match (the host's resolver answers over a local socket) but nothing can be sent to the

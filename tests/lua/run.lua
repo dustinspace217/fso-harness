@@ -1410,7 +1410,7 @@ end)
 
 -- Issue #89: a client that carries the match's mission joins the standalone plainly (no
 -- -almission, which made it start a game of its own) and, once the standalone has made it the
--- game's host, picks the mission on host setup and commits it.
+-- game's host, picks the mission on host setup and commits it. The stub's clock: 0.02 s a frame.
 local function hosting(W, extra)
 	W.state = "GS_STATE_MAIN_MENU"
 	W.net_missions = { "Coop-1.fs2", "M-01.fs2", "M-02.fs2" }
@@ -1420,91 +1420,141 @@ local function hosting(W, extra)
 	return boot(W, sw)
 end
 
-test("a_standalones_mission_record_says_it_compares_no_event_states", function(W)
-	-- issue #89: its hooks log (damage, deaths), but the comparing pass runs on gameplay frames,
-	-- which a standalone never has; its record must not claim otherwise
-	local H = boot(W, { multi_role = "standalone", poll_events = true })
-	W.mp_status = "MULTIPLAYER_MASTER"
-	frames(H, 1)
-	local m = H.read_events(0, 100, { "mission" }).events[1]
-	eq(m.poll_events, false, "no event states compared"); eq(m.mp, "MULTIPLAYER_MASTER", "master")
-end)
+local function on_host_setup(W, H, n)
+	W.state = "GS_STATE_MULTI_HOST_SETUP"
+	frames(H, n or 1)
+end
 
-test("the_mission_carrier_picks_its_mission_on_host_setup_and_commits_once_the_server_has_it",
-	function(W)
-	W.server_confirms = 1                      -- the server's reply comes later
+test("the_carrier_picks_waits_for_the_server_and_commits_once_the_list_has_settled", function(W)
 	local H = hosting(W)
 	eq(H.switch_status.multi_mission, "pending", "pending from the start")
-	local list = W.net_missions
-	W.net_missions = {}                        -- the server's mission list has not come yet
-	W.state = "GS_STATE_MULTI_HOST_SETUP"
-	frames(H, 3)
-	eq(W.mission_set, nil, "nothing picked from an empty list")
-	eq(H.switch_status.multi_mission, "picking", "still waiting")
-	W.net_missions = list                      -- the list arrives
-	frames(H, 1)
+	on_host_setup(W, H, 1)
 	eq(W.mission_set, "M-01.fs2", "picked by file name, case ignored")
-	frames(H, 5)
-	eq(W.host_setup_closed, nil, "no commit before the netgame names the pick")
-	W.netgame_mission = "M-01.fs2"             -- the server's reply arrives
-	frames(H, 1)
-	eq(W.host_setup_closed, true, "committed")
-	eq(W.committed_mission, "M-01.fs2", "with the picked mission")
-	eq(H.switch_status.multi_mission, "done", "done")
-	frames(H, 3)
+	eq(H.switch_status.multi_mission, "picking", "picking")
+	frames(H, 30)
+	eq(W.close_calls, nil, "no commit before the netgame names the pick")
+	W.net_missions[4] = "M-03.fs2"                  -- one more list packet just arrived
+	W.netgame_mission = "M-01.fs2"                  -- and the server's reply
+	frames(H, 2)
+	eq(W.close_calls, nil, "not before the list has been still for HOST_SETUP_SETTLE_SEC")
+	frames(H, 30)
+	eq(W.close_calls, 1, "committed once"); eq(W.committed_mission, "M-01.fs2", "our mission")
+	eq(H.switch_status.multi_mission, "done", "done: on the sync screen with our mission named")
 	W.state = "GS_STATE_MAIN_MENU"; frames(H, 1)
-	W.state = "GS_STATE_MULTI_HOST_SETUP"; W.mission_set = nil; frames(H, 3)
+	W.state = "GS_STATE_MULTI_HOST_SETUP"; W.mission_set = nil; frames(H, 40)
 	eq(W.mission_set, nil, "once: a second visit to host setup picks nothing")
 end)
 
-test("leaving_host_setup_before_the_pick_fails_by_name_and_does_not_retry", function(W)
+test("a_list_that_arrives_in_pieces_is_waited_for_and_a_late_packet_is_out_waited", function(W)
+	-- the server sends the list in packets of about 25 (send_mission_items); each one re-selects
+	-- item 0 and sends it to the standalone (multi_create_setup_list_data)
 	local H = hosting(W)
-	W.net_missions = {}
-	W.state = "GS_STATE_MULTI_HOST_SETUP"; frames(H, 2)
-	W.state = "GS_STATE_MAIN_MENU"; frames(H, 1)
-	has(H.switch_status.multi_mission, "failed: host setup closed before the mission was picked",
-		"says so")
-	W.net_missions = { "M-01.fs2" }
-	W.state = "GS_STATE_MULTI_HOST_SETUP"; frames(H, 3)
-	eq(W.mission_set, nil, "a later visit does not pick")
+	W.net_missions = { "Coop-1.fs2" }               -- the first packet, without ours
+	on_host_setup(W, H, 40)
+	eq(W.mission_set, nil, "nothing picked yet"); eq(H.switch_status.multi_mission, "picking", "waiting")
+	W.net_missions = { "Coop-1.fs2", "M-01.fs2" }   -- the next packet
+	frames(H, 1)
+	eq(W.mission_set, "M-01.fs2", "picked when it is listed")
+	W.netgame_mission = "Coop-1.fs2"                -- a later packet re-selected item 0
+	W.net_missions = { "Coop-1.fs2", "M-01.fs2", "M-02.fs2" }
+	frames(H, 60)
+	eq(W.picks, 2, "picked again while the netgame names another mission")
+	eq(W.close_calls, nil, "never committed while it named another")
+	W.netgame_mission = "M-01.fs2"
+	frames(H, 30)
+	eq(W.committed_mission, "M-01.fs2", "committed ours")
+end)
+
+test("a_mission_the_game_does_not_list_fails_by_name_after_the_wait", function(W)
+	local H = hosting(W, { multi_mission = "Nowhere.fs2" })
+	H.HOST_SETUP_WAIT_SEC = 0.2
+	on_host_setup(W, H, 5)
+	eq(H.switch_status.multi_mission, "picking", "not before the wait (the list may still grow)")
+	frames(H, 10)
+	eq(H.switch_status.multi_mission, "failed: Nowhere.fs2 is not among the 3 multiplayer missions "
+		.. "this game lists", "says which and how many")
+	eq(W.mission_set, nil, "nothing picked")
 end)
 
 test("a_mission_list_that_never_comes_fails_loudly", function(W)
 	local H = hosting(W)
-	H.HOST_SETUP_CONFIRM_FRAMES = 4
+	H.HOST_SETUP_WAIT_SEC = 0.1
 	W.net_missions = {}
-	W.state = "GS_STATE_MULTI_HOST_SETUP"
-	frames(H, 8)
-	has(H.switch_status.multi_mission, "failed: the server sent no mission list in 4 frames",
-		"says so"); eq(W.mission_set, nil, "nothing picked")
+	on_host_setup(W, H, 10)
+	eq(H.switch_status.multi_mission, "failed: the server sent no mission list in 0.1 s", "says so")
 end)
 
-test("a_mission_the_game_does_not_list_fails_by_name", function(W)
-	local H = hosting(W, { multi_mission = "Nowhere.fs2" })
-	W.state = "GS_STATE_MULTI_HOST_SETUP"
-	frames(H, 2)
-	has(H.switch_status.multi_mission, "failed: Nowhere.fs2 is not among the 3 multiplayer "
-		.. "missions this game lists", "says which and how many")
-	eq(W.mission_set, nil, "nothing picked"); eq(W.host_setup_closed, nil, "nothing committed")
-end)
-
-test("a_pick_the_server_never_confirms_fails_loudly_and_commits_nothing", function(W)
-	W.server_confirms = 1
+test("a_pick_the_server_never_confirms_fails_and_commits_nothing", function(W)
 	local H = hosting(W)
-	H.HOST_SETUP_CONFIRM_FRAMES = 4
-	W.state = "GS_STATE_MULTI_HOST_SETUP"
-	frames(H, 8)
-	has(H.switch_status.multi_mission, "failed: the server did not confirm M-01.fs2", "says so")
-	eq(W.host_setup_closed, nil, "nothing committed")
+	H.HOST_SETUP_WAIT_SEC, H.HOST_SETUP_REPICK_SEC = 0.5, 0.2
+	on_host_setup(W, H, 30)
+	has(H.switch_status.multi_mission, "failed: the server did not confirm M-01.fs2 in 0.5 s (picked ",
+		"says so"); eq(W.close_calls, nil, "nothing committed")
 end)
 
-test("host_setup_is_left_alone_by_a_session_that_is_not_the_standalones_host", function(W)
+test("a_refused_setmission_fails_at_once", function(W)
 	local H = hosting(W)
-	W.mp_status = "MULTIPLAYER_CLIENT"            -- another player became the host
+	W.set_mission_fails = true
+	on_host_setup(W, H, 1)
+	eq(H.switch_status.multi_mission, "failed: setMission(M-01.fs2) returned false", "says so")
+end)
+
+test("a_commit_the_engine_refuses_is_not_done_and_is_never_repeated_inside_its_popup", function(W)
+	local H = hosting(W)
+	H.HOST_COMMIT_WAIT_SEC = 0.2
+	W.server_confirms = 0
+	W.commit_refused = true
+	W.on_close = function()                         -- the refusal's popup runs dialog frames
+		W.popup_text = "Please wait until all clients have finished joining"
+		frames(H, 3, true)
+	end
+	on_host_setup(W, H, 30)
+	eq(W.close_calls, 1, "the commit is not called again from the popup's frames")
+	eq(H.switch_status.multi_mission, "committing", "not done while host setup is still up")
+	frames(H, 15)
+	has(H.switch_status.multi_mission, "failed: the engine did not take the commit of M-01.fs2: host "
+		.. "setup is still up after 0.2 s", "says so")
+	eq(W.close_calls, 1, "and never committed twice")
+end)
+
+test("a_commit_that_starts_another_mission_fails_by_name", function(W)
+	-- FSO 2024-04-02..17: closeMultiHostSetup compared names the wrong way round
+	local H = hosting(W)
+	W.server_confirms = 0
+	W.commit_starts = "Coop-1.fs2"
+	on_host_setup(W, H, 40)
+	has(H.switch_status.multi_mission, "failed: committed M-01.fs2, but the game is starting Coop-1.fs2",
+		"says which")
+end)
+
+test("no_pick_or_commit_happens_on_a_dialog_frame", function(W)
+	local H = hosting(W)
 	W.state = "GS_STATE_MULTI_HOST_SETUP"
+	frames(H, 5, true)
+	eq(W.mission_set, nil, "nothing under a popup")
+	frames(H, 1)
+	eq(W.mission_set, "M-01.fs2", "picked on the first ordinary frame")
+end)
+
+test("leaving_host_setup_before_the_commit_fails_by_name_and_does_not_retry", function(W)
+	local H = hosting(W)
+	W.net_missions = {}
+	on_host_setup(W, H, 2)
+	W.state = "GS_STATE_MAIN_MENU"; frames(H, 1)
+	eq(H.switch_status.multi_mission, "failed: host setup closed before m-01.fs2 was committed",
+		"says so")
+	W.net_missions = { "M-01.fs2" }
+	on_host_setup(W, H, 3)
+	eq(W.mission_set, nil, "a later visit does not pick")
+end)
+
+test("a_carrier_that_joins_as_a_client_says_so", function(W)
+	local H = hosting(W)
+	W.mp_status = "MULTIPLAYER_CLIENT"              -- another player joined first and is the host
+	W.state = "GS_STATE_MULTI_CLIENT_SETUP"
 	frames(H, 2)
-	eq(W.mission_set, nil, "nothing picked")
-	has(H.switch_status.multi_mission, "skipped: this session is not the game's host", "said")
+	has(H.switch_status.multi_mission, "failed: joined as a client: another player is the game's host",
+		"said, as a failure the heartbeat counts"); eq(W.mission_set, nil, "nothing picked")
 end)
 
 test("host_setup_is_left_alone_by_a_session_that_carries_no_mission", function(W)
@@ -1512,15 +1562,24 @@ test("host_setup_is_left_alone_by_a_session_that_carries_no_mission", function(W
 	W.net_missions = { "M-01.fs2" }
 	local H = boot(W, { multi_role = "client" })
 	eq(H.switch_status.multi_mission, nil, "no switch")
-	W.state = "GS_STATE_MULTI_HOST_SETUP"; frames(H, 2)
-	eq(W.mission_set, nil, "nothing picked"); eq(W.host_setup_closed, nil, "nothing committed")
+	on_host_setup(W, H, 40)
+	W.state = "GS_STATE_MULTI_CLIENT_SETUP"; frames(H, 2)
+	eq(W.mission_set, nil, "nothing picked"); eq(W.close_calls, nil, "nothing committed")
+	eq(H.switch_status.multi_mission, nil, "and nothing said")
+end)
+
+test("a_mission_list_longer_than_the_read_bound_says_so", function(W)
+	local H = hosting(W)
+	H.NET_MISSIONS_MAX = 2
+	on_host_setup(W, H, 1)
+	eq(H.switch_status.multi_mission, "failed: the mission list is longer than the 2 entries read "
+		.. "(NET_MISSIONS_MAX)", "says so")
 end)
 
 test("host_setup_on_a_build_without_the_host_setup_library_says_so", function(W)
 	local H = hosting(W)
 	rawset(ui, "MultiHostSetup", nil)
-	W.state = "GS_STATE_MULTI_HOST_SETUP"
-	frames(H, 1)
+	on_host_setup(W, H, 1)
 	eq(W.fatal, nil, "no fatal read")
 	has(H.switch_status.multi_mission, "failed: this engine has no ui.MultiHostSetup", "says so")
 end)
@@ -1528,12 +1587,36 @@ end)
 test("host_setup_on_a_build_without_the_commit_says_which_name_is_missing", function(W)
 	local H = hosting(W)
 	rawset(ui.MultiHostSetup, "closeMultiHostSetup", nil)
-	W.state = "GS_STATE_MULTI_HOST_SETUP"
-	frames(H, 1)
+	on_host_setup(W, H, 1)
 	eq(W.fatal, nil, "no fatal read")
 	has(H.switch_status.multi_mission, "failed: this engine has no "
 		.. "ui.MultiHostSetup.closeMultiHostSetup", "names it")
 	eq(W.mission_set, nil, "nothing picked when it could not be committed")
+end)
+
+test("a_session_playing_another_part_than_it_was_given_is_an_error", function(W)
+	-- issue #89's bug, as the engine reports it: a client that is the game's master
+	local H = boot(W, { multi_role = "client" })
+	W.mp_status = "MULTIPLAYER_MASTER"
+	frames(H, 1)
+	has(H.last_error, "launched as the match's client but the engine says it is "
+		.. "MULTIPLAYER_MASTER", "said loudly")
+end)
+
+test("a_standalone_that_is_not_the_master_is_an_error_and_a_host_client_is_not", function(W)
+	local H = boot(W, { multi_role = "standalone" })
+	W.mp_status = "MULTIPLAYER_HOST"
+	frames(H, 1)
+	has(H.last_error, "launched as the match's standalone", "standalone")
+end)
+
+test("a_client_that_hosts_the_standalones_game_is_not_an_error", function(W)
+	local H = boot(W, { multi_role = "client", poll_events = true })
+	W.mp_status = "MULTIPLAYER_HOST"
+	frames(H, 1)
+	eq(H.last_error, nil, "no error")
+	local m = H.read_events(0, 100, { "mission" }).events[1]
+	eq(m.poll_events, true, "a client compares event states as asked")
 end)
 
 test("the_host_launches_only_once_every_player_is_ready_to_enter_the_mission", function(W)
@@ -1554,18 +1637,58 @@ test("the_host_launches_only_once_every_player_is_ready_to_enter_the_mission", f
 	eq(W.countdowns, 1, "once")
 end)
 
-test("the_host_launches_anyway_after_the_wait_and_says_so", function(W)
+local function synced(W, status, players)
 	W.state = "GS_STATE_MAIN_MENU"
-	W.mp_status = "MULTIPLAYER_HOST"
+	W.mp_status = status
 	local H = boot(W, { multi_role = "client", multi_launch = true, skip_briefing = true })
-	H.LAUNCH_READY_FRAMES = 3
 	W.state = "GS_STATE_BRIEFING"; frames(H, 10)
-	W.net_players = { "Waiting" }
+	W.net_players = players
 	W.state = "GS_STATE_MULTI_MISSION_SYNC"
-	frames(H, 6)
-	eq(W.countdowns, 1, "pressed after the wait, as before the check existed")
-	local said = table.concat(H.events, "\n")
-	has(said, "without seeing every player ready (a player is Waiting, 3 frames)", "and says why")
+	return H
+end
+
+test("a_host_that_is_not_the_master_does_not_press_after_the_wait_and_says_so", function(W)
+	-- the standalone would drop the press and the latch would make that final (issue #89)
+	local H = synced(W, "MULTIPLAYER_HOST", { "Waiting" })
+	H.LAUNCH_READY_SEC = 0.1
+	frames(H, 10)
+	eq(W.countdowns, nil, "not pressed")
+	has(H.last_error, "multi launch: not pressed: a player was still not ready after 0.1 s "
+		.. "(a player is Waiting)", "said loudly, with how to press it")
+end)
+
+test("the_games_master_presses_after_the_wait_and_says_so", function(W)
+	local H = synced(W, "MULTIPLAYER_MASTER", { "Waiting" })
+	H.LAUNCH_READY_SEC = 0.1
+	frames(H, 10)
+	eq(W.countdowns, 1, "pressed: the master's countdown is its own")
+	has(H.last_error, "multi launch: pressed without every player ready (a player is Waiting", "said")
+end)
+
+test("the_launch_press_never_happens_on_a_dialog_frame_and_leaving_the_screen_is_said", function(W)
+	local H = synced(W, "MULTIPLAYER_HOST", { "Waiting" })
+	frames(H, 1)                                    -- the press waits for the player
+	W.net_players = { "Ready To Enter Mission" }
+	frames(H, 3, true)
+	eq(W.countdowns, nil, "nothing under a popup, ready or not")
+	W.net_players = { "Waiting" }
+	W.state = "GS_STATE_MAIN_MENU"; frames(H, 1)
+	eq(W.countdowns, nil, "not pressed off the sync screen")
+	has(table.concat(H.events, "\n"), "multi launch: left the sync screen before every player was "
+		.. "ready", "said")
+end)
+
+test("players_ready_reads_every_slot_and_needs_someone_listed", function(W)
+	local H = boot(W, {})
+	W.net_players = { "Ready To Enter Mission", nil, "Ready To Enter Mission" }    -- a gap
+	local ok = H.players_ready(); eq(ok, true, "a gap in the slots is skipped, not the end")
+	W.net_players = { "Ready To Enter Mission", nil, "Waiting" }
+	ok = H.players_ready(); eq(ok, false, "a player after the gap still counts")
+	W.net_players = {}
+	local ok2, why = H.players_ready(); eq(ok2, false, "nobody listed"); eq(why, "no player listed", "why")
+	rawset(ui, "MultiGeneral", nil)
+	local ok3, why3 = H.players_ready()
+	eq(ok3, true, "a build without the list presses at once, as before"); eq(why3, "no player list", "why")
 end)
 
 test("the_host_launches_from_the_sync_screen_only_after_the_briefing", function(W)
