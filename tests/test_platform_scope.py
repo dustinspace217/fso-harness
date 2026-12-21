@@ -12,6 +12,9 @@ from fsoctl import scope as linux_scope
 from fsoctl.errors import EXIT_ENGINE, EXIT_LAUNCH, HarnessError
 from fsoctl.platform import win_api, win_scope
 
+# these test win_scope's own functions against stubbed Win32 (issue #87's tripwire skips them)
+pytestmark = pytest.mark.real_scope
+
 
 REAL_MEM_READER = win_scope._mem_available_kb      # captured before any fixture runs
 

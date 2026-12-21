@@ -5,7 +5,7 @@ import struct
 
 import pytest
 
-from fsoctl import build, docs, fred, launcher, record, scenario, scope, session, vp, xinput
+from fsoctl import build, docs, fred, launcher, record, scenario, session, vp, xinput
 from fsoctl.errors import EXIT_FAILED, EXIT_NOT_FOUND, EXIT_USAGE, HarnessError
 from tests.test_vp import write_vp
 
@@ -32,8 +32,9 @@ def test_failed_build_carries_exit_failed(tmp_path, tmp_runtime, monkeypatch):
     wt = tmp_path / "wt"
     (wt / "build").mkdir(parents=True)
     (wt / "build" / "CMakeCache.txt").write_text("")
-    monkeypatch.setattr(scope, "caps", lambda **kw: [])
-    monkeypatch.setattr(scope, "is_active", lambda unit: False)
+    # build.scope, not fsoctl.scope: on Windows the product uses win_scope (issue #87)
+    monkeypatch.setattr(build.scope, "caps", lambda **kw: [])
+    monkeypatch.setattr(build.scope, "is_active", lambda unit: False)
     monkeypatch.setattr(build.programs, "find", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(build.platform, "NAME", "linux")     # the Linux build command
 

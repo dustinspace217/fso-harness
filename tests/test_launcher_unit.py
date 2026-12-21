@@ -113,6 +113,8 @@ def test_stop_is_idempotent_on_a_dead_scope(tmp_runtime, monkeypatch):
     s.status = "running"
     session.save(s)
     monkeypatch.setattr(launcher.scope, "state", lambda unit: "inactive")
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: True)          # issue #87
+    monkeypatch.setattr(launcher.scope, "stop", lambda unit, timeout=20: None)   # issue #87
     first = launcher.stop(s.id)
     second = launcher.stop(s.id)
     assert first["status"] == second["status"] == "stopped"
@@ -123,6 +125,8 @@ def _stop_with_a_failing_last_write(monkeypatch, error):
     s.status = "running"
     session.save(s)
     monkeypatch.setattr(launcher.scope, "state", lambda unit: "inactive")
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: True)          # issue #87
+    monkeypatch.setattr(launcher.scope, "stop", lambda unit, timeout=20: None)   # issue #87
 
     def fails(sid, change):
         raise error
@@ -191,6 +195,8 @@ def test_stop_still_stops_the_group_when_its_marker_cannot_be_written(tmp_runtim
         return real(self, *arguments, **keywords)
     monkeypatch.setattr(pathlib.Path, "touch", touch)
     monkeypatch.setattr(launcher.scope, "stop", lambda unit, *a: stopped.append(unit))
+    # a group this login can see (False): True would take Windows' out-of-sight path (W87-4)
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)         # issue #87
     out = launcher.stop(s.id)
     assert stopped == [s.scope] and out["status"] == "stopped"
     assert "stop marker could not be written" in out["note"]
@@ -657,6 +663,7 @@ def _captured_start(monkeypatch, tmp_runtime):
     def fake_start(unit, argv, env, log, props):
         seen["argv"] = argv
     monkeypatch.setattr(launcher.scope, "start", fake_start)
+    monkeypatch.setattr(launcher.scope, "state", lambda unit: "active")         # issue #87
     monkeypatch.setattr(launcher, "check_capacity", lambda: [])
     return seen
 

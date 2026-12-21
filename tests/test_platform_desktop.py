@@ -261,6 +261,7 @@ class FakeKernelForDesktop:
         return 1
 
 
+@pytest.mark.real_scope      # calls win_scope.start itself, against stubbed Win32 (issue #87)
 def test_start_makes_the_named_desktop_and_the_child_inherits_a_handle_to_it(
         user, monkeypatch, tmp_path):
     # the same reason as the job handle: a desktop goes away when nothing holds it, and the
