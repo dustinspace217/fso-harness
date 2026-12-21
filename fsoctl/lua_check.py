@@ -93,12 +93,14 @@ _DECLARED_BEFORE = re.compile(r"(?<![\w.:])function\s+$"
 _ASSIGNED_AFTER = re.compile(r"\s*=(?!=)")
 _UNCHECKED_MAX = 20      # loads listed as not checked; the rest are counted
 _LOOK = 200              # characters looked at around a load: back for a declaration, on for ")"
-# Sexp text built at run time is read when its first literal names the operator, no literal
-# holds "eval", and the run-time pieces only fill the operator's arguments, as in the repo's own
-# examples ("( change-ship-class !" .. name .. "! ... )"; W86-1). A variable could still smuggle
-# an operator into a name slot, but only crafted data does that, not a mistake.
+# Sexp text built at run time is read when it is quoted literals joined by ".." with run-time
+# pieces only inside !...! name slots: the first literal names the operator, every run-time
+# piece sits between a literal ending in "!" and one starting with "!", the text ends with a
+# literal, and "eval" appears nowhere in the argument (W86-1, the repo's own examples; I86-1/2:
+# a piece outside a name slot, or a long string, could carry script-eval). Numbers built in
+# (`"( has-time-elapsed " .. t .. " )"`) are listed: noise, not a miss.
 _SEXP_OP = re.compile(r"\s*\(\s*[A-Za-z][\w-]*")
-_SEXP_LITERALS = re.compile(r"([\"'])((?:(?!\1)[^\n])*)\1")
+_SEXP_PIECE = re.compile(r"\s*([\"'])((?:(?!\1)[^\n\\])*)\1\s*")
 _FILE_LOADERS = ("loadfile", "dofile")       # take a path the check can read
 # A path literal right after the loader, read from the ORIGINAL text at the blanked text's
 # offsets: optional "(", then "..." / '...' (no escapes but a doubled backslash, see _path_of),
@@ -373,14 +375,37 @@ def _built_sexp_read(code: str, bare: str, at: int) -> bool:
     if depth:
         return False
     argument = code[open_at + 1:end]
-    literals = [lit for _, lit in _SEXP_LITERALS.findall(argument)]
-    return (argument.lstrip()[:1] in "\"'" and bool(literals) and bool(_SEXP_OP.match(literals[0]))
-            and not any("eval" in lit.lower() for lit in literals))
+    if "eval" in argument.lower():
+        return False
+    return _name_slots_only(argument)
 
 
-def _self_alias(name: str, bare: str) -> bool:
-    """True for `local dofile = dofile`: the local holds the global loader itself."""
-    return bool(re.search(rf"\blocal\s+{name}\s*=\s*{name}\b", bare))
+def _name_slots_only(argument: str) -> bool:
+    """True for `"lit" .. x .. "!lit" .. y .. "!lit"`: quoted literals (no escapes) joined by
+    "..", each run-time piece between a literal ending in "!" and one starting with "!", the
+    first literal naming an operator, and a literal last. Bounded by the argument's length."""
+    pos, literals, slot_open = 0, [], False
+    while pos < len(argument):
+        piece = _SEXP_PIECE.match(argument, pos)
+        if piece:
+            text = piece.group(2)
+            if literals and not (literals[-1].endswith("!") and text.startswith("!")) \
+                    and slot_open:
+                return False
+            literals.append(text)
+            pos, slot_open = piece.end(), False
+            if pos < len(argument) and not argument.startswith("..", pos):
+                return False
+            pos += 2 if pos < len(argument) else 0
+            continue
+        if not literals or slot_open or not literals[-1].endswith("!"):
+            return False
+        # a run-time piece: a dotted name (me.Name, ship.Target.Name) up to the next ".."
+        name = re.match(r"\s*[A-Za-z_][\w.]*\s*\.\.", argument[pos:])
+        if not name:
+            return False
+        pos, slot_open = pos + name.end(), True
+    return bool(literals) and not slot_open and bool(_SEXP_OP.match(literals[0]))
 
 
 def _declares(bare: str, m: re.Match) -> bool:
@@ -419,9 +444,10 @@ def _loads(code: str, bare: str) -> tuple[list[str], list[str]]:
                               "through script-eval)")
             continue
         name = m.group(1)
-        # a loader name the code binds as its own local is that local from then on (W86-2;
-        # check 1's _rebound rule), unless the local is the loader itself
-        if _declares(bare, m) or (_rebound(name, bare) and not _self_alias(name, bare)):
+        # Only the declaring occurrence is skipped. A local that reuses a loader's name is
+        # listed at every use: telling which binding a use refers to needs scope analysis,
+        # and the whole-text guess hid real loads (#86 review I86-3/4); the cost is noise
+        if _declares(bare, m):
             continue
         path = _literal_arg(code, bare, m.end()) if name in _FILE_LOADERS else None
         if path is not None:

@@ -804,26 +804,42 @@ def test_a_first_level_file_past_the_cap_is_listed_when_another_loads_it(tmp_pat
     # read: the first literal names the operator, run-time pieces fill names (W86-1)
     ('mn.runSEXP("( change-ship-class !" .. name .. "! !" .. me.Name .. "! )")', False),
     ("mn.evaluateSEXP('( is-event-true-delay !' .. ev .. '! 0 )')", False),
+    ('mn.runSEXP("( alter-ship-flag !scannable! ( true ) ( false ) !" .. name .. "! )")', False),
     # listed: eval in a literal, the operator from a variable, no literal first, unclosed
     ('mn.runSEXP("( script-eval !" .. code .. "! )")', True),
     ('mn.runSEXP("( " .. op .. " !x! )")', True),
     ('mn.runSEXP(prefix .. "( send-message !x! )")', True),
     ('mn.runSEXP("( send-message !" .. x', True),
+    # I86-1: a piece outside a name slot, a trailing piece, a call as a piece
+    ('mn.runSEXP("( when " .. build_cond() .. " " .. action .. " )")', True),
+    ('mn.runSEXP("( send-message !x! !High! 1 )" .. extra)', True),
+    ('mn.runSEXP("( has-time-elapsed " .. t .. " )")', True),       # a number: listed
+    ('mn.runSEXP("( send-message !" .. tostring(x) .. "! )")', True),
+    # I86-2: a long string in the concatenation, eval in any case
+    ('mn.runSEXP("( when ( true ) " .. [[( script-eval "x" )]] .. " )")', True),
+    ('mn.runSEXP("( SCRIPT-EVAL !" .. x .. "! )")', True),
+    # I86-6 a: a runner used as a value, then a call of the value
+    ('local r = mn.runSEXP; r("( send-message !" .. x .. "! )")', True),
 ])
 def test_sexp_text_built_from_names_is_read_and_anything_else_listed(tmp_path, code, listed):
     found, unchecked = lua_check.check(code, _api_file(tmp_path))
     assert found == [] and bool(unchecked) is listed, unchecked
 
 
-@pytest.mark.parametrize("code, listed", [
-    ("local load = 0\nload = load + 1\nreturn load", False),            # W86-2: a local
-    ("for i, load in ipairs(t) do x = load end", False),
-    ("local function f(require) return require end", False),
-    ("local dofile = dofile\ndofile(p)", True),                          # the loader itself
+@pytest.mark.parametrize("code", [
+    "local load = 0\nload = load + 1\nreturn load",
+    "for i, load in ipairs(t) do x = load end",
+    "local function f(require) return require end",
+    "local dofile = dofile\ndofile(p)",
+    "local pairs, load = pairs, load\nload(src)()",                     # I86-4
+    "local cfg = { load = 0.5 }\nlocal f = load(src)",                   # I86-3
+    "dofile(p)\nlocal function f() local dofile = 1 end",
 ])
-def test_a_loader_name_the_code_rebinds_is_its_own_local(tmp_path, code, listed):
+def test_a_local_that_reuses_a_loader_name_is_listed_at_its_uses(tmp_path, code):
+    # which binding a use refers to needs scope analysis; guessing it hid real loads (#86
+    # review I86-3/4), so a reused name is listed: noise, never a miss
     _, unchecked = lua_check.check(code, _api_file(tmp_path))
-    assert bool(unchecked) is listed, unchecked
+    assert unchecked, code
 
 
 def test_require_checked_refuses_when_the_check_itself_failed(evalsess, monkeypatch):
@@ -835,3 +851,14 @@ def test_require_checked_refuses_when_the_check_itself_failed(evalsess, monkeypa
     with pytest.raises(HarnessError) as e:
         game.lua(s.id, "return 1", require_checked=True)
     assert "check error: damaged cache" in e.value.message and sent == []
+
+
+def test_the_repo_examples_are_fully_readable_without_an_api_cache(tmp_path):
+    # I86-5: test_examples needs an api_docs cache, which CI lacks; what is listed does not
+    # depend on the API, so the examples' unchecked lists are pinned here with the stub API
+    examples = Path(__file__).parent.parent / "examples"
+    files = sorted(examples.rglob("*.lua"))
+    assert files
+    for path in files:
+        assert lua_check.check(path.read_text(encoding="utf-8"), _api_file(tmp_path))[1] == [], \
+            path.name

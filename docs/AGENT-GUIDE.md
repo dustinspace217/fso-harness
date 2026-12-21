@@ -634,8 +634,9 @@ every limit and its reason):
   (quoted or `[[...]]`, with or without parentheses), one level deep. Other loads (a path built
   at run time, `loadstring`, `load`, `require`, `_G.dofile`, sexp text that may run
   `script-eval`, what a read file loads) are not read: the reply's `lua_check` lists each with
-  its line or its path, and a bad name in them still ends the engine. Sexp text built from a
-  literal that names its operator plus names (`"( op !" .. name .. "! )"`) counts as read.
+  its line or its path, and a bad name in them still ends the engine. Sexp text built from
+  literals with names only inside `!...!` slots (`"( op !" .. name .. "! )"`) counts as read.
+  A local that reuses a loader's name (`local load = 0`) is listed wherever it is used.
   `replay` re-sends `lua` without `require_checked`. `lua` with `require_checked` refuses
   such code instead of sending it.
 - `lua`, `post_event`, and any sexp containing "eval" need a session launched with `allow_eval`.
