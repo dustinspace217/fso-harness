@@ -368,9 +368,6 @@ def test_require_checked_refuses_when_the_check_could_not_run(evalsess, monkeypa
     with pytest.raises(HarnessError) as e:
         game.lua(s.id, "return 1", require_checked=True)
     assert "api_docs" not in e.value.hint and sent == []  # C86-4: never for a sandbox
-    s.network = None
-    monkeypatch.setattr(docs, "cached_reference",
-                        lambda binary, mods, fs2=None, engine_hash=None: None)
 
 
 def test_verb_without_cache_sends_and_says_skipped(evalsess, monkeypatch):
@@ -801,3 +798,40 @@ def test_a_first_level_file_past_the_cap_is_listed_when_another_loads_it(tmp_pat
     f0 = _write(tmp_path / "f0.lua", f'dofile("{f1}")')
     _, unchecked = lua_check.check(f'dofile("{f0}"); dofile("{f1}")', _api_file(tmp_path))
     assert unchecked == [f1, f"{f0}: {f1}"]
+
+
+@pytest.mark.parametrize("code, listed", [
+    # read: the first literal names the operator, run-time pieces fill names (W86-1)
+    ('mn.runSEXP("( change-ship-class !" .. name .. "! !" .. me.Name .. "! )")', False),
+    ("mn.evaluateSEXP('( is-event-true-delay !' .. ev .. '! 0 )')", False),
+    # listed: eval in a literal, the operator from a variable, no literal first, unclosed
+    ('mn.runSEXP("( script-eval !" .. code .. "! )")', True),
+    ('mn.runSEXP("( " .. op .. " !x! )")', True),
+    ('mn.runSEXP(prefix .. "( send-message !x! )")', True),
+    ('mn.runSEXP("( send-message !" .. x', True),
+])
+def test_sexp_text_built_from_names_is_read_and_anything_else_listed(tmp_path, code, listed):
+    found, unchecked = lua_check.check(code, _api_file(tmp_path))
+    assert found == [] and bool(unchecked) is listed, unchecked
+
+
+@pytest.mark.parametrize("code, listed", [
+    ("local load = 0\nload = load + 1\nreturn load", False),            # W86-2: a local
+    ("for i, load in ipairs(t) do x = load end", False),
+    ("local function f(require) return require end", False),
+    ("local dofile = dofile\ndofile(p)", True),                          # the loader itself
+])
+def test_a_loader_name_the_code_rebinds_is_its_own_local(tmp_path, code, listed):
+    _, unchecked = lua_check.check(code, _api_file(tmp_path))
+    assert bool(unchecked) is listed, unchecked
+
+
+def test_require_checked_refuses_when_the_check_itself_failed(evalsess, monkeypatch):
+    # W86-9: the "skipped: check error" path is refused too, with the reason in the message
+    s, sent = evalsess
+    def broken(*a, **k):
+        raise ValueError("damaged cache")
+    monkeypatch.setattr(docs, "cached_reference", broken)
+    with pytest.raises(HarnessError) as e:
+        game.lua(s.id, "return 1", require_checked=True)
+    assert "check error: damaged cache" in e.value.message and sent == []

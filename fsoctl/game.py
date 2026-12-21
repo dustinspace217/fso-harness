@@ -187,7 +187,7 @@ def lua(sid: str, code: str, require_checked: bool = False) -> dict:
             # not a sandbox session (that status names the sandbox), so api_docs is safe here
             what, hint = status, "run api_docs for this build first, or drop --require-checked"
         else:
-            what, hint = status, "see the reason above, or drop --require-checked"
+            what, hint = status, "the reason is in the message; or drop --require-checked"
         raise HarnessError(EXIT_REFUSED, f"Lua refused before sending: --require-checked, and "
                            f"the check could not read all of it ({what})", hint)
     reply = call(sid, "lua", {"code": code})

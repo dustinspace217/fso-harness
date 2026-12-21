@@ -92,6 +92,13 @@ _DECLARED_BEFORE = re.compile(r"(?<![\w.:])function\s+$"
                               r"|(?<![\w.:])function\b\s*[\w.:]*\s*\([^()]*$")
 _ASSIGNED_AFTER = re.compile(r"\s*=(?!=)")
 _UNCHECKED_MAX = 20      # loads listed as not checked; the rest are counted
+_LOOK = 200              # characters looked at around a load: back for a declaration, on for ")"
+# Sexp text built at run time is read when its first literal names the operator, no literal
+# holds "eval", and the run-time pieces only fill the operator's arguments, as in the repo's own
+# examples ("( change-ship-class !" .. name .. "! ... )"; W86-1). A variable could still smuggle
+# an operator into a name slot, but only crafted data does that, not a mistake.
+_SEXP_OP = re.compile(r"\s*\(\s*[A-Za-z][\w-]*")
+_SEXP_LITERALS = re.compile(r"([\"'])((?:(?!\1)[^\n])*)\1")
 _FILE_LOADERS = ("loadfile", "dofile")       # take a path the check can read
 # A path literal right after the loader, read from the ORIGINAL text at the blanked text's
 # offsets: optional "(", then "..." / '...' (no escapes but a doubled backslash, see _path_of),
@@ -334,7 +341,7 @@ def _literal_arg(code: str, bare: str, at: int, lines: bool = False) -> str | No
     q = _QUOTED.match(code, at)
     if q:
         # the closing character is read where comments are blanked (H86-4); same offsets
-        closed = not q.group(1) or bare[q.end():q.end() + 200].lstrip()[:1] in (")", ",")
+        closed = not q.group(1) or bare[q.end():q.end() + _LOOK].lstrip()[:1] in (")", ",")
         plain = "\\" not in q.group(3).replace("\\\\", "")
         return _path_of(q.group(3)) if closed and plain else None
     m = _LONG_ARG.match(code, at)
@@ -346,10 +353,34 @@ def _literal_arg(code: str, bare: str, at: int, lines: bool = False) -> str | No
     text = code[m.end():close]
     # Lua drops a newline that comes right after the opening bracket
     text = text[1:] if text.startswith("\n") else text
-    after = bare[close + len(m.group(2)) + 2:close + len(m.group(2)) + 200].lstrip()[:1]
+    after = bare[close + len(m.group(2)) + 2:close + len(m.group(2)) + _LOOK].lstrip()[:1]
     closed = not m.group(1) or after in (")", ",")
     # a path has no line break; sexp text may span lines (lines=True, G86-5)
     return text if closed and (lines or "\n" not in text) else None
+
+
+def _built_sexp_read(code: str, bare: str, at: int) -> bool:
+    """True when the sexp text passed at `at` (just after the runner's name) is built from
+    literals and run-time pieces the way _SEXP_OP's comment allows; False otherwise (listed)."""
+    open_at = bare.find("(", at, at + _LOOK)
+    if open_at < 0 or bare[at:open_at].strip():
+        return False
+    depth, end = 0, open_at
+    for end in range(open_at, min(len(bare), open_at + 4 * _LOOK)):   # bounded scan
+        depth += {"(": 1, ")": -1}.get(bare[end], 0)
+        if depth == 0:
+            break
+    if depth:
+        return False
+    argument = code[open_at + 1:end]
+    literals = [lit for _, lit in _SEXP_LITERALS.findall(argument)]
+    return (argument.lstrip()[:1] in "\"'" and bool(literals) and bool(_SEXP_OP.match(literals[0]))
+            and not any("eval" in lit.lower() for lit in literals))
+
+
+def _self_alias(name: str, bare: str) -> bool:
+    """True for `local dofile = dofile`: the local holds the global loader itself."""
+    return bool(re.search(rf"\blocal\s+{name}\s*=\s*{name}\b", bare))
 
 
 def _declares(bare: str, m: re.Match) -> bool:
@@ -357,7 +388,7 @@ def _declares(bare: str, m: re.Match) -> bool:
     target or table key), not used."""
     # pos/endpos, not a slice: the lookbehind must see the character before the window, or a
     # window starting inside register_function( reads as "function (" (H86-1; probed)
-    return bool(_DECLARED_BEFORE.search(bare, max(0, m.start() - 200), m.start())
+    return bool(_DECLARED_BEFORE.search(bare, max(0, m.start() - _LOOK), m.start())
                 or _ASSIGNED_AFTER.match(bare, m.end()))
 
 
@@ -380,13 +411,17 @@ def _loads(code: str, bare: str) -> tuple[list[str], list[str]]:
             continue
         if what == "sexp":
             text = _literal_arg(code, bare, m.end(), lines=True)
+            if text is None and _built_sexp_read(code, bare, m.end()):
+                continue
             if text is None or "eval" in text.lower():
                 written = "".join(m.group(0).split())     # mn.runSEXP or Mission.runSEXP
                 unread.append(f"{written} at line {line} (sexp text that can run Lua "
                               "through script-eval)")
             continue
         name = m.group(1)
-        if _declares(bare, m):
+        # a loader name the code binds as its own local is that local from then on (W86-2;
+        # check 1's _rebound rule), unless the local is the loader itself
+        if _declares(bare, m) or (_rebound(name, bare) and not _self_alias(name, bare)):
             continue
         path = _literal_arg(code, bare, m.end()) if name in _FILE_LOADERS else None
         if path is not None:
