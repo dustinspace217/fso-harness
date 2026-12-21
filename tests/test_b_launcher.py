@@ -764,7 +764,7 @@ def test_gone_reads_the_state_after_the_last_paren(tmp_path, monkeypatch, stat_t
     assert launcher.procs.gone(123) is gone
 
 
-@pytest.mark.real_scope    # signals or reads the group of its own child process (issue #87)
+@pytest.mark.real_scope    # the real in_group, on a pid that does not exist (issue #87)
 def test_gone_and_in_scope_on_a_pid_that_does_not_exist():
     # QA MU-2/MU-4: a missing pid is gone, and never "in scope" (it must not be signalled).
     missing = 2 ** 22 + 7          # above the kernel's pid_max ceiling (4194304)
@@ -772,7 +772,7 @@ def test_gone_and_in_scope_on_a_pid_that_does_not_exist():
     assert launcher.procs.in_group(missing, "fso-harness-sab12") is False
 
 
-@pytest.mark.real_scope    # signals or reads the group of its own child process (issue #87)
+@pytest.mark.real_scope    # the real in_group, on this test's own process (issue #87)
 def test_in_scope_matches_this_process_in_its_own_scope():
     # QA MU-4: the positive path, on whatever cgroup this test runs in.
     last = Path("/proc/self/cgroup").read_text().splitlines()[-1].rsplit("/", 1)[-1]

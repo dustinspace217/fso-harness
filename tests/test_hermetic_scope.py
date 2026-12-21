@@ -4,6 +4,7 @@ most were fakes calling into the real scope functions with a stubbed answer unde
 real `systemctl is-active` or `list-units` in a few), and on CI's Windows job 8 tests made real
 job-object lookups (the #82 class), among them 4 stop tests and the bridge install tests."""
 import ast
+import contextlib
 from pathlib import Path
 
 import pytest
@@ -23,12 +24,39 @@ def test_the_lists_are_the_pinned_ones():
     assert set(conftest._REAL_TIERS) == _TIERS
 
 
-@pytest.mark.parametrize("module,name", [(launcher.scope, n) for n in sorted(_SCOPE)]
-                         + [(launcher.procs, n) for n in sorted(_PROCS)])
-def test_each_call_is_a_tripwire_in_a_unit_test(module, name):
-    if not hasattr(module, name):
-        pytest.skip(f"this system's module has no {name}")
+def _owners() -> list:
+    """(module, name) for every name, on the module of the pair that must have it (G87-9: a
+    rename must fail here, not skip)."""
+    from fsoctl import scope  # noqa: PLC0415
+    from fsoctl.platform import linux_procs, win_procs, win_scope  # noqa: PLC0415
+    windows_only, linux_only = {"run"}, {"_kill"}
+    out = [(m, n) for m in (scope, win_scope) for n in sorted(_SCOPE)
+           if not (m is scope and n in windows_only) and not (m is win_scope and n in linux_only)]
+    return out + [(m, n) for m in (linux_procs, win_procs) for n in sorted(_PROCS)]
+
+
+@pytest.mark.parametrize("module,name", _owners())
+def test_each_call_is_a_tripwire_on_both_systems_modules(module, name):
+    assert hasattr(module, name), f"{module.__name__}.{name} was renamed: update the lists"
     assert getattr(module, name).__code__.co_name == "tripwire", name
+
+
+def test_the_fixture_fails_a_test_whose_tripwire_was_swallowed():
+    # G87-3: the teardown check is what catches a raise the product swallowed
+    mp = pytest.MonkeyPatch()
+    try:
+        body = conftest.guard(mp, real=False)
+        next(body)
+        with contextlib.suppress(BaseException):  # the swallow the teardown must still see
+            launcher.scope.state("fso-harness-sx")
+        with pytest.raises(AssertionError, match="reached real scope calls"):
+            next(body)
+    finally:
+        mp.undo()
+    real = conftest.guard(pytest.MonkeyPatch(), real=True)
+    next(real)
+    with pytest.raises(StopIteration):
+        next(real)
 
 
 def test_a_tripwire_records_raises_past_except_exception_and_fails_the_check():
@@ -108,6 +136,7 @@ def _stubs_linux_scope_by_name(tree: ast.Module) -> list[int]:
     "from unittest import mock\nfrom fsoctl import scope\ndef t():\n"
     "    with mock.patch.object(scope, 'x'):\n        pass",
     "from fsoctl import scope\ndef t():\n    scope.x = 1",
+    "from unittest import mock\ndef t():\n    with mock.patch('fsoctl.scope.state'):\n        pass",
 ])
 def test_the_stub_check_sees_each_form(src):
     assert _stubs_linux_scope_by_name(ast.parse(src)) != []
@@ -118,6 +147,11 @@ def test_the_stub_check_sees_each_form(src):
     "    monkeypatch.setattr(launcher.scope, 'x', 1)",
     "from fsoctl import bridge_install\ndef t(monkeypatch):\n"
     "    monkeypatch.setattr(bridge_install.scope, 'x', 1)",
+    "def t(monkeypatch):\n    monkeypatch.setattr('fsoctl.platform.scope.state', 1)",
+    "import fsoctl.launcher\ndef t(monkeypatch):\n"
+    "    monkeypatch.setattr(fsoctl.launcher, 'x', 1)",
+    "from fsoctl.platform import scope\ndef t(monkeypatch):\n"
+    "    monkeypatch.setattr(scope, 'x', 1)",
 ])
 def test_the_stub_check_passes_the_platform_module(src):
     assert _stubs_linux_scope_by_name(ast.parse(src)) == []
@@ -129,7 +163,7 @@ def test_no_cross_platform_test_stubs_the_linux_scope_module_by_name():
     # and the test reaches real job calls in CI's Windows job only. Stub <module>.scope instead.
     here = Path(__file__).parent
     found = []
-    for path in sorted([*here.glob("test_*.py"), *here.glob("*helpers*.py")]):
+    for path in sorted(here.glob("*.py")):          # tests and helper modules alike (G87-4)
         if path.name in conftest.LINUX_ONLY_FILES or path.name in _OWN_SUBJECT:
             continue
         lines = _stubs_linux_scope_by_name(ast.parse(path.read_text(encoding="utf-8")))

@@ -176,16 +176,27 @@ def no_update_check(monkeypatch):
 
 
 # The scope and process-group functions that ask the OS themselves (issue #87): systemctl and
-# signals on Linux, the job-object API on Windows. Composites built on them (is_gone) trip
-# through them. What this does NOT see (review F87-3/F87-10): a branch the product runs on one
-# system only (launcher's GROUPS_PER_LOGIN / GROUP_TIME_LIMIT paths ask is_gone on Windows
-# alone, so a test missing that stub fails only in CI's Windows job; test_win_session.py's
-# `windows` fixture is the Linux-side check for those paths), a test that swaps launcher.scope
-# or launcher.procs for another module, systemd-run started by build.py directly, calls made in
-# child processes, and the read-only pid lookups (pid_alive, pid_start, pid_ended).
+# signals on Linux, the job-object API on Windows. They are replaced on BOTH modules of each pair
+# on every system (both import everywhere: the parity test needs them), so a test that calls a
+# Windows module's own function unmarked fails on Linux too (G87-1). Composites (is_gone) trip
+# through them. What this does NOT see, e.g. (F87-3/F87-10, G87-6): a branch the product runs
+# on one system only (launcher's GROUPS_PER_LOGIN / GROUP_TIME_LIMIT paths ask is_gone and stop
+# on Windows alone; build.py starts scope.run behind platform.NAME), and with it the #82 shape:
+# Linux's is_gone reads state() and Windows' reads is_active(), so a test that stubs only one
+# fails only on the other system (test_win_session.py's `windows` fixture is the Linux-side
+# check for those paths); a test that swaps launcher.scope or launcher.procs for another module;
+# systemd-run started by build.py directly; calls made in child processes; and the read-only
+# lookups (pid_alive, pid_start, pid_ended, gone, socket_owner_pids, loaded_libraries).
 _REAL_SCOPE_CALLS = ("start", "run", "is_active", "active_units", "state", "stop", "_kill")
 _REAL_PROCS_CALLS = ("in_group", "ask_stop")
 _REAL_TIERS = ("engine", "qtfred", "vulkan", "sound", "winlive", "real_scope")
+
+
+def _tripwired_modules() -> tuple:
+    """(module, names) for every module of each pair, this system's and the other's."""
+    from fsoctl.platform import linux_procs, win_procs, win_scope  # noqa: PLC0415
+    return ((scope, _REAL_SCOPE_CALLS), (win_scope, _REAL_SCOPE_CALLS),
+            (linux_procs, _REAL_PROCS_CALLS), (win_procs, _REAL_PROCS_CALLS))
 
 
 class RealScopeCall(BaseException):
@@ -194,12 +205,11 @@ class RealScopeCall(BaseException):
 
 
 def install_tripwires(monkeypatch) -> list[str]:
-    """Replace the real scope / process-group calls of this system's modules (launcher.scope,
-    launcher.procs) with tripwires that record the call and raise RealScopeCall; return the
-    record. Each keeps the original's name and signature (functools.wraps; the parity test
-    reads them)."""
+    """Replace the real scope / process-group calls (both modules of each pair) with tripwires
+    that record the call and raise RealScopeCall; return the record. Each keeps the original's
+    name and signature (functools.wraps; the parity test reads them)."""
     reached: list[str] = []
-    for module, names in ((launcher.scope, _REAL_SCOPE_CALLS), (launcher.procs, _REAL_PROCS_CALLS)):
+    for module, names in _tripwired_modules():
         for name in (n for n in names if hasattr(module, n)):
             @functools.wraps(getattr(module, name))
             def tripwire(*args, _name=name, **kwargs):
@@ -215,6 +225,17 @@ def assert_not_reached(reached: list[str]) -> None:
     assert not reached, f"a unit test reached real scope calls: {sorted(set(reached))}"
 
 
+def guard(monkeypatch, real: bool):
+    """The body of no_real_scope as a plain generator, so a test can drive it (G87-3): install
+    the tripwires (unless `real`), yield, then fail if any fired."""
+    if real:
+        yield
+        return
+    reached = install_tripwires(monkeypatch)
+    yield
+    assert_not_reached(reached)
+
+
 @pytest.fixture(autouse=True)
 def no_real_scope(monkeypatch, request):
     """Keep every unit test off the real scope, job and process-group calls (issue #87; two
@@ -225,13 +246,9 @@ def no_real_scope(monkeypatch, request):
     (review F87-7 weighed): one undo stack restores in the reverse order of the setattrs; with
     two, a test stub's undo could put back the tripwire after this fixture had restored the
     real function, and the tripwire would leak into later tests. The cost: a test that calls
-    monkeypatch.undo() mid-test also drops the tripwires for the rest of that test."""
-    if any(request.node.get_closest_marker(m) for m in _REAL_TIERS):
-        yield
-        return
-    reached = install_tripwires(monkeypatch)
-    yield
-    assert_not_reached(reached)
+    monkeypatch.undo() mid-test drops the tripwires, and every other autouse stub, for the rest
+    of that test (none does today)."""
+    yield from guard(monkeypatch, any(request.node.get_closest_marker(m) for m in _REAL_TIERS))
 
 
 @pytest.fixture(autouse=True)
