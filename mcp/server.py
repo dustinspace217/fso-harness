@@ -633,7 +633,8 @@ def checks(id: str, file: str) -> str:
 @mcp.tool()
 def damage(id: str, target: str | None = None, limit: int = 50) -> str:
     """Damage ledger for this run of the mission: target, attacker, weapon, hull and shield
-    damage, hits, lethal hits; largest first. available=false: the build lacks the hook."""
+    damage, hits, lethal hits; largest first. available=false: nothing feeds it here (why: no
+    hook in this build, or a multiplayer client; ask the host's session)."""
     return _ctl("damage", *_opt("target", target), f"--limit={limit}", *_pos(id), timeout=60)
 
 

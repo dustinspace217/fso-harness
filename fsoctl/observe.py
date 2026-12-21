@@ -19,7 +19,8 @@ diverge      compare two sessions' traces and name the first second, and the shi
 Each bridge verb needs a session launched by an fsoctl that installs these commands
 (switches["observe"], launcher.OBSERVE_LEVEL); an older session is refused by name. The hooks
 behind deaths, arrivals and damage exist only in builds that have them (features.HOOKS); a
-build without On Ship Damage has an empty ledger and `damage` says so (available: false).
+build without On Ship Damage has an empty ledger and `damage` says so (available: false), and
+so does a multiplayer client, where the engine never calls the hook (`why` says which).
 """
 import argparse
 import json

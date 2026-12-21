@@ -20,7 +20,20 @@ def _rec(k, t, **fields):
     return {"k": k, "t": t, **fields}
 
 
-RUN = [_rec("mission", 0, mission="sm1-01", epoch=0, i=1),
+# Every optional hook installed, as a current single-player build reports them (issue #83).
+HOOKS = {h: "installed" for h in (
+    "On Load Complete", "On Ship Damage", "On Ship Death Started", "On Ship Arrive",
+    "On Ship Depart", "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
+    "On Mission About To End", "On State End")}
+
+
+def _mission(t=0, **fields):
+    """A run's "mission" record from a session that could record everything, unless `fields`
+    says otherwise (hooks, mp)."""
+    return _rec("mission", t, **{"hooks": HOOKS, "mp": "SINGLEPLAYER", **fields})
+
+
+RUN = [_mission(mission="sm1-01", epoch=0, i=1),
        _rec("arrive", 5, ship="Alpha 1", i=2),
        _rec("goal", 30, name="Destroy cargo", status="complete", was="incomplete", i=3),
        _rec("death", 31, ship="Beta 2", killer="Alpha 1", i=4)]
@@ -74,7 +87,7 @@ def test_after_opens_the_window_after_its_first_match_never_on_it():
 
 
 def test_the_first_after_match_opens_the_window_and_the_first_hit_is_reported():
-    recs = [_rec("mission", 0), _rec("arrive", 10, ship="A"), _rec("death", 15, ship="X"),
+    recs = [_mission(), _rec("arrive", 10, ship="A"), _rec("death", 15, ship="X"),
             _rec("arrive", 20, ship="A"), _rec("death", 25, ship="X"), _rec("mission_end", 40)]
     c = {"name": "x", "after": {"kind": "arrive", "ship": "A"}, "expect": {"kind": "death"},
          "within": 8}
@@ -96,7 +109,7 @@ def test_unless_seen_waives_only_inside_the_window():
     r = _one(c)
     assert (r["verdict"], r["at"]) == ("inconclusive", 30) and "unless_seen" in r["why"]
     # outside the window (before the after match, after its end): no waiver (TA67-11)
-    recs = [_rec("mission", 0), _rec("hud", 1, text="w"), _rec("arrive", 5, ship="A"),
+    recs = [_mission(), _rec("hud", 1, text="w"), _rec("arrive", 5, ship="A"),
             _rec("death", 8, ship="B"), _rec("hud", 30, text="w"), _rec("mission_end", 40)]
     c2 = {"name": "y", "after": {"kind": "arrive", "ship": "A"}, "forbid": {"kind": "death"},
           "within": 10, "unless_seen": {"kind": "hud", "text": "w"}}
@@ -138,8 +151,8 @@ def test_losses_after_the_run_s_start_make_everything_inconclusive():
 
 
 def test_only_the_current_run_counts():
-    old = [_rec("mission", 0, epoch=0), _rec("death", 3, ship="Alpha 1"),
-           _rec("hud", 100, text="x"), _rec("mission_end", 100), _rec("mission", 0, epoch=1),
+    old = [_mission(epoch=0), _rec("death", 3, ship="Alpha 1"),
+           _rec("hud", 100, text="x"), _rec("mission_end", 100), _mission(epoch=1),
            _rec("arrive", 2, ship="Alpha 1")]
     c = {"name": "no losses", "forbid": {"kind": "death", "ship": "Alpha 1"}}
     r = _ev([c], old)
@@ -160,7 +173,7 @@ def test_a_log_with_no_run_judges_nothing():
 
 def test_a_record_without_a_mission_time_counts_only_where_its_time_does_not_matter():
     # QA WP67-5: in the run, so it counts with no window; with one it cannot be placed
-    recs = [_rec("mission", 0), _rec("death", None, ship="A"), _rec("hud", 9, text="x"),
+    recs = [_mission(), _rec("death", None, ship="A"), _rec("hud", 9, text="x"),
             _rec("mission_end", 10)]
     c = {"name": "x", "forbid": {"kind": "death"}}
     assert _one(c, records=recs)["verdict"] == "failed"
@@ -168,7 +181,7 @@ def test_a_record_without_a_mission_time_counts_only_where_its_time_does_not_mat
 
 
 def test_true_does_not_match_one_and_an_absent_field_matches_nothing():
-    recs = [_rec("mission", 0), _rec("message", 3, name="M", builtin=True), _rec("mission_end", 5)]
+    recs = [_mission(), _rec("message", 3, name="M", builtin=True), _rec("mission_end", 5)]
     one = {"name": "x", "expect": {"kind": "message", "builtin": 1}}
     assert _one(one, records=recs)["verdict"] == "failed"
     true = {"name": "y", "expect": {"kind": "message", "builtin": True}}
@@ -289,7 +302,7 @@ def test_run_pages_through_the_log_for_the_kinds_it_needs(tmp_runtime, tmp_path,
     r = checks.run("s123", path)
     assert [a[0] for a in asked] == [0, 2, 4] and r["id"] == "s123" and r["verdict"] == "passed"
     assert all(a[1] == observe._EVENTS_MAX for a in asked)
-    assert asked[0][2] == ("closing_look", "goal", "mission", "mission_end")
+    assert asked[0][2] == ("closing_look", "events_unwatched", "goal", "mission", "mission_end")
 
 
 def test_run_carries_dropped_from_any_page_and_asks_alive_first(tmp_runtime, tmp_path,
@@ -415,3 +428,159 @@ def test_an_engine_that_ends_during_the_read_is_judged_as_stopped(tmp_runtime, t
     monkeypatch.setattr(checks, "_live_clock", lambda sess: (0, 200.0))
     r = checks.run("s1", path)
     assert r["engine_stopped"] is True and r["checks"][0]["verdict"] == "inconclusive", r
+
+
+# ---- issue #83: nothing is decided by the absence of a record the session could not write ----
+def _quiet(**cover):
+    """A run with nothing in it, stopped cleanly after its closing look (no mission_end: that
+    kind is judged here too). Read as stopped, every `forbid` passes and every `expect` fails."""
+    return [_mission(**cover), _rec("goal", 30, name="G", status="complete", was="incomplete"),
+            _rec("closing_look", 60, mission_time=60, state="GS_STATE_GAME_PLAY")]
+
+
+def _both(kind, records, **fields):
+    """The (forbid, expect) results for a matcher of `kind` over `records`, engine stopped."""
+    m = {"kind": kind, **fields}
+    return (_one({"name": "f", "forbid": m}, records, stopped=True),
+            _one({"name": "e", "expect": m}, records, stopped=True))
+
+
+@pytest.mark.parametrize("kind, hook", sorted(checks._HOOK_OF.items()))
+def test_a_kind_whose_hook_is_not_installed_decides_nothing_by_its_absence(kind, hook):
+    forbid, expect = _both(kind, _quiet())
+    assert (forbid["verdict"], expect["verdict"]) == ("passed", "failed")       # the control
+    for status in ("not in this build", "failed: addHook returned false"):
+        forbid, expect = _both(kind, _quiet(hooks={**HOOKS, hook: status}))
+        assert (forbid["verdict"], expect["verdict"]) == ("inconclusive", "inconclusive")
+        assert hook in forbid["why"] and status in forbid["why"] and forbid["why"] == expect["why"]
+    # a hook this bridge never heard of is not "installed" either
+    forbid, _ = _both(kind, _quiet(hooks={h: s for h, s in HOOKS.items() if h != hook}))
+    assert forbid["verdict"] == "inconclusive" and hook in forbid["why"]
+
+
+def test_the_hook_table_covers_what_the_bridge_logs_from_hooks():
+    # every hook named here is one the bridge subscribes to, and every kind it logs from inside
+    # its hook table is in the table under that hook: a record kind moved to a hook, or a hook
+    # renamed, fails here and not as a false verdict
+    src = BRIDGE.read_text(encoding="utf-8")
+    block = src[src.index("H.HOOK_FNS = {"):src.index("-- hook name -> ")]
+    subscribed = set(re.findall(r'^\t\["(On [^"]+)"\]\s*=', block, re.M))
+    assert set(checks._HOOK_OF.values()) <= subscribed
+    entries = re.split(r'^\t\["(On [^"]+)"\]\s*=', block, flags=re.M)[1:]
+    for hook, body in zip(entries[::2], entries[1::2], strict=True):
+        for kind in re.findall(r'H\.log_event\("([a-z_]+)"', body):
+            assert checks._HOOK_OF.get(kind) == hook, (kind, hook)
+    # the three written by a function the table only names
+    assert "on_ship_damage" in block and "H.reseed_lua" in block
+    damage = src[src.index("local function on_ship_damage"):src.index("-- ---- the other hooks")]
+    assert set(re.findall(r'H\.log_event\("([a-z_]+)"', damage)) == {"player_lethal_hit"}
+    assert 'H.log_event("damage"' in src[src.index("local function flush_damage"):src.index(
+        "local function on_ship_damage")]
+    assert {k for k, h in checks._HOOK_OF.items() if h == "On Ship Damage"} == {
+        "damage", "player_lethal_hit"}
+    assert {k for k, h in checks._HOOK_OF.items() if h == "On Load Complete"} == {"lua_seeded"}
+
+
+@pytest.mark.parametrize("mp, seen", [("SINGLEPLAYER", True), ("MULTIPLAYER_MASTER", True),
+                                      ("MULTIPLAYER_CLIENT", False), ("MULTIPLAYER_HOST", False),
+                                      ("MULTIPLAYER_STANDALONE", False), (None, False)])
+def test_damage_is_recorded_only_where_the_engine_applies_it(mp, seen):
+    for kind in ("damage", "player_lethal_hit"):
+        forbid, expect = _both(kind, _quiet(mp=mp))
+        want = ("passed", "failed") if seen else ("inconclusive", "inconclusive")
+        assert (forbid["verdict"], expect["verdict"]) == want, kind
+        if mp is None:
+            assert "older bridge" in forbid["why"]
+        elif not seen:
+            assert mp in forbid["why"] and "MULTIPLAYER_MASTER" in forbid["why"]
+    # the role hides damage only: a death is told to every machine
+    if mp is not None:
+        forbid, _ = _both("death", _quiet(mp=mp))
+        assert forbid["verdict"] == "passed"
+
+
+def test_a_record_that_was_seen_still_decides():
+    recs = [_mission(mp="MULTIPLAYER_CLIENT"), _rec("damage", 5, target="Alpha 1", hull=3),
+            _rec("mission_end", 60)]
+    forbid, expect = _both("damage", recs, target="Alpha 1")
+    assert (forbid["verdict"], forbid["why"]) == ("failed", "seen")
+    assert (expect["verdict"], expect["why"]) == ("passed", "seen")
+    # another target's absence is still not known
+    forbid, expect = _both("damage", recs, target="Beta 1")
+    assert (forbid["verdict"], expect["verdict"]) == ("inconclusive", "inconclusive")
+
+
+def test_a_run_whose_record_does_not_say_what_could_be_recorded():
+    # an older bridge's "mission" record: kinds that need a hook decide nothing by absence, the
+    # kinds the bridge writes from its own frames still do
+    for old in ([_rec("mission", 0), _rec("mission_end", 60)],
+                [_rec("mission", 0, hooks="all"), _rec("mission_end", 60)]):
+        forbid, expect = _both("death", old)
+        assert (forbid["verdict"], expect["verdict"]) == ("inconclusive", "inconclusive")
+        assert "older bridge" in forbid["why"]
+        forbid, expect = _both("goal", old)
+        assert (forbid["verdict"], expect["verdict"]) == ("passed", "failed")
+        forbid, expect = _both("state", old)
+        assert (forbid["verdict"], expect["verdict"]) == ("passed", "failed")
+
+
+def test_a_waiver_or_a_window_start_that_could_not_be_recorded_decides_nothing():
+    client = [_mission(mp="MULTIPLAYER_CLIENT"), _rec("arrive", 5, ship="A"),
+              _rec("death", 9, ship="B"), _rec("mission_end", 60)]
+    hit, dmg = {"kind": "death", "ship": "B"}, {"kind": "damage"}
+    # seen, but the waiver may have happened unseen
+    r = _one({"name": "c", "expect": hit, "unless_seen": dmg}, client)
+    assert r["verdict"] == "inconclusive" and "MULTIPLAYER_CLIENT" in r["why"] and r["at"] == 9
+    r = _one({"name": "c", "forbid": hit, "unless_seen": dmg}, client)
+    assert r["verdict"] == "inconclusive" and "MULTIPLAYER_CLIENT" in r["why"]
+    # the window opens at a record that may have happened unseen
+    r = _one({"name": "c", "expect": hit, "after": dmg}, client)
+    assert r["verdict"] == "inconclusive" and "MULTIPLAYER_CLIENT" in r["why"]
+    # a waiver that WAS seen still waives, and says so
+    seen = [*client[:1], _rec("damage", 3, target="B"), *client[1:]]
+    r = _one({"name": "c", "expect": hit, "unless_seen": dmg}, seen)
+    assert (r["verdict"], r["why"]) == ("inconclusive", '"unless_seen" happened')
+    # and where everything can be recorded nothing changes
+    master = [_mission(mp="MULTIPLAYER_MASTER"), *client[1:]]
+    r = _one({"name": "c", "expect": hit, "unless_seen": dmg}, master)
+    assert (r["verdict"], r["why"]) == ("passed", "seen")
+
+
+def test_the_reason_comes_before_a_window_that_is_still_open():
+    # waiting will not help: say so while the run is on
+    live = [_mission(mp="MULTIPLAYER_CLIENT"), _rec("arrive", 5, ship="A")]
+    r = _one({"name": "c", "forbid": {"kind": "damage"}}, live)
+    assert r["verdict"] == "inconclusive" and "MULTIPLAYER_CLIENT" in r["why"]
+    r = _one({"name": "c", "forbid": {"kind": "death"}}, live)
+    assert r["why"] == "not seen yet; the window is still open"
+
+
+@pytest.mark.parametrize("name", ["", "Kill (all) of them", 'Say "go"', "Wait!", "tab\there",
+                                  "x" * 32, "é" * 16])
+def test_an_event_whose_name_the_bridge_cannot_read_decides_nothing(name):
+    forbid, expect = _both("event", _quiet(), name=name, status="true")
+    assert (forbid["verdict"], expect["verdict"]) == ("inconclusive", "inconclusive")
+    assert "name" in forbid["why"]
+
+
+def test_a_readable_event_name_is_judged_and_unnamed_events_only_when_all_were_watched():
+    forbid, expect = _both("event", _quiet(), name="x" * 31, status="true")
+    assert (forbid["verdict"], expect["verdict"]) == ("passed", "failed")
+    forbid, expect = _both("event", _quiet(), status="false")
+    assert (forbid["verdict"], expect["verdict"]) == ("passed", "failed")
+    # the run's own notice: some events could not be watched, so "no event did X" is not known
+    recs = [*_quiet()[:1], _rec("events_unwatched", 0, count=2, name="Kill (all)",
+                                reason="name cannot be used in a sexp"), *_quiet()[1:]]
+    forbid, expect = _both("event", recs, status="false")
+    assert (forbid["verdict"], expect["verdict"]) == ("inconclusive", "inconclusive")
+    assert "2 event" in forbid["why"] and "Kill (all)" in forbid["why"]
+    # a named, readable event is not one of them
+    forbid, expect = _both("event", recs, name="Wave 2", status="true")
+    assert (forbid["verdict"], expect["verdict"]) == ("passed", "failed")
+    # an earlier run's notice is not this run's
+    forbid, _ = _both("event", [*recs, *_quiet()], status="false")
+    assert forbid["verdict"] == "passed"
+
+
+def test_the_unwatched_notice_is_always_read():
+    assert "events_unwatched" in checks._kinds([{"name": "c", "expect": {"kind": "goal"}}])

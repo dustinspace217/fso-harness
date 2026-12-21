@@ -43,6 +43,16 @@ is failed if any check failed, else inconclusive
 if any was, else passed; `first_unmet` names the first check with the run's verdict (QA CR67-9);
 `final` says the verdict can no longer change. A failed check is a finding, not a failure of the
 command: exit 0 (project rule).
+
+Nothing is decided by the absence of a record the session could not have written (issue #83: a
+`forbid damage` passed on a multiplayer client, where the engine never runs On Ship Damage). The
+run's "mission" record says what the bridge had to go on: `hooks`, the status of each optional
+engine hook, and `mp`, the engine's answer for this machine's part in the game. _cannot_record
+reads them: a kind written from a hook that is not installed, damage where the engine does not
+apply it, and an event the bridge could not watch are inconclusive with that reason when not
+seen, and so is any check whose `after` or `unless_seen` names such a kind (the window's start or
+the waiver may have happened unseen). A record that WAS seen still decides. A "mission" record
+without `hooks` and `mp` (a bridge older than this rule) supports no absence of a hook's kind.
 """
 import argparse
 import json
@@ -51,7 +61,7 @@ import os
 import stat
 from dataclasses import dataclass, field
 
-from . import channel, launcher, observe, session
+from . import channel, game, launcher, observe, session
 from .cli import register
 from .errors import EXIT_FAILED, EXIT_REFUSED, EXIT_USAGE, HarnessError
 
@@ -64,9 +74,10 @@ _PAGE = observe._EVENTS_MAX
 _MAX_PAGES = 2 * (observe.EVENT_FILES * 2 * observe.EVENT_CHUNK) // _PAGE + 2
 _KEYS = {"name", "expect", "forbid", "after", "within", "unless_seen"}
 _MATCHERS = ("expect", "forbid", "after", "unless_seen")
-# Kinds always read, whatever the checks name: a run's start and end, and a clean stop's look.
+# Kinds always read, whatever the checks name: a run's start and end, a clean stop's look, and
+# the run's notice of events it could not watch (_unwatched).
 # (Losses are located by the reader itself, see _read_all, not by marker records: QA FRW67-3.)
-_RUN_KINDS = ("mission", "mission_end", "closing_look")
+_RUN_KINDS = ("mission", "mission_end", "closing_look", "events_unwatched")
 
 # Field types: S a string, N a number, B true or false, T true only (absent when false), a tuple
 # the strings it can be, X not matchable (an object or a list).
@@ -99,7 +110,7 @@ RECORD_FIELDS = {
     "hud": {"text": S},
     "lua_seeded": {"seed": N},
     "message": {"builtin": B, "name": S, "sender": S, "text": S},
-    "mission": {"epoch": N, "mission": S, "seed": N},
+    "mission": {"epoch": N, "mission": S, "seed": N, "hooks": X, "mp": S},
     "mission_end": {},
     "player_lethal_hit": {"attacker": S, "source": S, "via": S, "weapon": S},
     "state": {"from": S, "to": S},
@@ -107,6 +118,67 @@ RECORD_FIELDS = {
     "trace_full": {"checkpoints": N},
     "trace_write_failed": {"checkpoints": N, "chunk": N},
 }
+
+
+# The engine hook that writes each record kind. A kind not listed is written by the bridge's own
+# frames and commands, whatever the build. tests/test_checks_unit.py holds this to the bridge's
+# hook table (H.HOOK_FNS).
+_HOOK_OF = {"arrive": "On Ship Arrive", "damage": "On Ship Damage",
+            "death": "On Ship Death Started", "depart": "On Ship Depart",
+            "hud": "On HUD Message Received", "lua_seeded": "On Load Complete",
+            "message": "On Message Received", "mission_end": "On Mission About To End",
+            "player_lethal_hit": "On Ship Damage", "subsystem": "On Subsystem Destroyed"}
+# The `mp` values under which the engine applies ship damage on this machine, and so runs On
+# Ship Damage: single player, and the machine that runs a multiplayer game (the hook's own
+# description, global_hooks.cpp; the bridge's H.damage_elsewhere is the same rule). A player who
+# hosts a game on a standalone server is MULTIPLAYER_HOST, a client by this rule. WHY only this
+# hook: the engine's source runs the others on clients too (a kill, a departure and a destroyed
+# subsystem arrive as packets that call the same functions; multimsgs.cpp).
+_DAMAGE_SEEN_AS = ("SINGLEPLAYER", "MULTIPLAYER_MASTER")
+_NO_COVER = ("this run's record does not say what the session could record (an older bridge "
+             "wrote it): launch a new session")
+
+
+def _unwatched(m: dict, run: list) -> str | None:
+    """Return why the bridge did not watch the event(s) that matcher `m` (kind "event") asks
+    about in this run, or None when it did. A named event: its name cannot go into the sexp
+    that reads an event's status (the bridge's quoted() and game.check_wait_name; the bridge
+    passes such an event over). No name: the run's `events_unwatched` notice, which counts
+    the events passed over."""
+    name = m.get("name")
+    if name is not None:
+        size = len(name.encode("utf-8", errors="surrogatepass"))
+        if name == "" or size >= game._NAME_MAX_BYTES or game._SEXP_UNSAFE.search(name):
+            return (f"the bridge cannot read the status of an event with the name {name!r} "
+                    "(it cannot go into a sexp), so it is never in the log")
+        return None
+    note = next((r for r in run if r.get("k") == "events_unwatched"), None)
+    if note is None:
+        return None
+    return (f"{note.get('count')} event(s) of this mission could not be watched (the first: "
+            f"{note.get('name')!r}: {note.get('reason')}), so no record is not no event")
+
+
+def _cannot_record(m: dict | None, run: list) -> str | None:
+    """Return why the session could not have written, in this run, the records matcher `m` asks
+    for, or None when it could (and for no matcher). run[0] is the run's "mission" record, which
+    carries what the bridge had to go on (module docstring, issue #83)."""
+    if m is None:
+        return None
+    kind = m["kind"]
+    hook = _HOOK_OF.get(kind)
+    if hook is not None:
+        hooks, mp = run[0].get("hooks"), run[0].get("mp")
+        if not isinstance(hooks, dict) or not isinstance(mp, str):
+            return _NO_COVER
+        if hooks.get(hook) != "installed":
+            return (f"the session could not have recorded a {kind} record: the {hook} hook is "
+                    f"not installed ({hooks.get(hook, 'not known to its bridge')})")
+        if hook == "On Ship Damage" and mp not in _DAMAGE_SEEN_AS:
+            return (f"the session could not have recorded a {kind} record: its part in the game "
+                    f"is {mp}, and the engine applies damage only in single player and on the "
+                    "machine that runs a multiplayer game (MULTIPLAYER_MASTER)")
+    return _unwatched(m, run) if kind == "event" else None
 
 
 @dataclass
@@ -234,6 +306,13 @@ def _judge(c: dict, recs: list, window: tuple, over: bool, trusted: bool) -> tup
         return "inconclusive", '"unless_seen" happened', w
     want = c.get("expect", c.get("forbid"))
     hit = _first(recs, want, lo, end)
+    # issue #83: a waiver the session could not record may have happened unseen, whatever else
+    # was seen; what `expect`/`forbid` names matters only when it was not seen (a seen record
+    # decides). Before "the window is still open": waiting will not change this.
+    cannot = _cannot_record(c.get("unless_seen"), recs) or (
+        _cannot_record(want, recs) if hit is None else None)
+    if cannot:
+        return "inconclusive", cannot, hit
     if hit is not None:
         # what a missed record could change: the waiver, or (with a window) where it starts
         if not trusted and ("unless_seen" in c or ("after" in c and "within" in c)):
@@ -262,6 +341,9 @@ def _one(c: dict, recs: list, last_t: float, over_run: bool, trusted: bool) -> d
     trusted: see the module docstring."""
     lo, start = 1, recs[0]["t"] if _timed(recs[0]) else 0.0
     if "after" in c:
+        cannot = _cannot_record(c["after"], recs)
+        if cannot:        # the window may have opened at a record nobody saw (issue #83)
+            return {"name": c["name"], "verdict": "inconclusive", "why": cannot, "at": None}
         a = _first(recs, c["after"], 1, math.inf)
         if a is None:
             return {"name": c["name"], "verdict": "inconclusive", "why": '"after" never happened',

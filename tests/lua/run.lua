@@ -3604,6 +3604,64 @@ test("a_damage_condition_without_the_damage_hook_is_refused_by_the_bridge", func
 	eq(H.advancing, nil, "and nothing was started for the refused advance")
 end)
 
+-- Issue #83. The engine applies ship damage, and so runs On Ship Damage, only in single player and
+-- on the machine that runs a multiplayer game (the hook's own description in global_hooks.cpp;
+-- ship_do_damage: "multiplayer clients don't do damage"). On a client the hook is installed and
+-- never called: a wait for a hit would wait for ever, and an empty ledger would say nothing.
+test("the_mission_record_says_what_this_session_could_record", function(W)
+	local H = boot(W, { hooks = { "On Ship Arrive" } })
+	W.mp_status = "MULTIPLAYER_CLIENT"
+	frames(H, 1)
+	local m = H.read_events(0, 100, { "mission" }).events[1]
+	eq(m.mp, "MULTIPLAYER_CLIENT", "the engine's own answer for this machine")
+	eq(m.hooks["On Ship Arrive"], "installed", "each hook's status")
+	eq(m.hooks["On Ship Damage"], "not in this build", "and why one is missing")
+	-- as it goes to disk: an object, read back by name
+	local line
+	for _, l in ipairs(H.evfile.lines) do
+		if json.decode(l).k == "mission" then line = l end
+	end
+	truthy(line, "the record waits in the disk copy's next chunk")
+	eq(json.decode(line).hooks["On Ship Damage"], "not in this build", "hooks survive the encoding")
+end)
+
+test("damage_is_refused_where_the_engine_does_not_apply_it", function(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	frames(H, 1)
+	local n = 0
+	local function ask(cmd, args) n = n + 1 return call(W, H, n, cmd, args) end
+	-- MULTIPLAYER_HOST alone: a player who hosts a game that a standalone server runs
+	for _, status in ipairs({ "MULTIPLAYER_CLIENT", "MULTIPLAYER_HOST" }) do
+		W.mp_status = status
+		local c = ask("check", { kind = "damage", value = { since = 0 } })
+		truthy(not c.ok, status .. ": a damage condition is refused"); eq(c.kind, "refused", "as a refusal")
+		has(c.error, status, "naming the role")
+		local a = ask("advance", { seconds = 5, interrupts = { "player_hit" } })
+		truthy(not a.ok, status .. ": and the player_hit interrupt"); eq(a.kind, "refused", "as a refusal")
+		has(a.error, status, "naming the role")
+		eq(H.advancing, nil, "nothing was started")
+		local d = ask("damage", {}).result
+		eq(d.available, false, status .. ": the ledger is not fed here"); has(d.why, status, "and says why")
+	end
+	for _, status in ipairs({ "SINGLEPLAYER", "MULTIPLAYER_MASTER" }) do
+		W.mp_status = status
+		truthy(ask("check", { kind = "damage", value = { since = 0 } }).ok, status .. ": applied here")
+		local d = ask("damage", {}).result
+		eq(d.available, true, status .. ": fed"); eq(d.why, nil, "no reason to give")
+	end
+	-- outside a mission the role is not settled: a host is a client until it creates its game
+	W.mp_status, W.in_mission = "MULTIPLAYER_CLIENT", false
+	truthy(ask("check", { kind = "damage", value = { since = 0 } }).ok, "not judged before the mission")
+end)
+
+test("a_missing_damage_hook_gives_its_own_reason", function(W)
+	local H = boot(W, { hooks = { "On Ship Arrive" } })
+	frames(H, 1)
+	local d = call(W, H, 1, "damage", {}).result
+	eq(d.available, false, "no hook"); has(d.why, "On Ship Damage", "the hook is named")
+	has(d.why, "not in this build", "with its status")
+end)
+
 -- H.INTERRUPT_HOOKS is the only copy of which hook feeds which interrupt. Each row is checked by
 -- name: a dropped row would accept an interrupt that can never fire, a misspelled hook would
 -- refuse it for good.

@@ -88,6 +88,33 @@ end
 -- be driven into multiplayer through the menus).
 function H.in_multiplayer() return ba.getCurrentMPStatus() ~= "SINGLEPLAYER" end
 
+-- nil, or why this session is told of no ship damage in the mission it is in (issue #83). The
+-- engine applies damage, and so runs On Ship Damage, only in single player and on the machine
+-- that runs a multiplayer game (the hook's description in global_hooks.cpp; shiphit.cpp
+-- ship_do_damage: "multiplayer clients don't do damage"): on a client the hook is installed and
+-- never called. getCurrentMPStatus asks MASTER first (scripting/api/libs/base.cpp), so a host
+-- and a standalone server are MULTIPLAYER_MASTER, and a player hosting a game that a standalone
+-- runs is MULTIPLAYER_HOST: a client by this rule. WHY only in a mission: before one, a session
+-- that will run its own game still reads as a client (it becomes the master when it creates the
+-- game), and a refusal then would be wrong.
+function H.damage_elsewhere()
+	if not mn.isInMission() then return nil end
+	local mp = ba.getCurrentMPStatus()
+	if mp == "SINGLEPLAYER" or mp == "MULTIPLAYER_MASTER" then return nil end
+	return "this session is a multiplayer client (" .. tostring(mp) .. "): the engine applies "
+		.. "damage, and tells scripts of it, only on the machine that runs the game"
+end
+
+-- nil, or why the damage ledger, a damage condition and the player_hit interrupt have nothing to
+-- go on here: the build's hook first, then the role.
+function H.damage_blind()
+	local st = H.hooks_status["On Ship Damage"]
+	if st ~= "installed" then
+		return "the On Ship Damage hook is not installed here (" .. tostring(st) .. ")"
+	end
+	return H.damage_elsewhere()
+end
+
 -- Split an error value from pcall into (message, hint, kind). Errors from H.raise are "refused";
 -- H.raise_script and every plain Lua error (a bridge bug, or a runtime error in caller Lua) are
 -- "script_error".
@@ -1150,6 +1177,12 @@ function H.damage_check(f)
 		H.raise("a damage condition needs the On Ship Damage hook, which is not installed here ("
 		        .. tostring(H.hooks_status["On Ship Damage"]) .. ")", "see bridge_info")
 	end
+	-- the hook is installed and the engine never calls it here (issue #83)
+	local elsewhere = H.damage_elsewhere()
+	if elsewhere then
+		H.raise("a damage condition cannot be met here: " .. elsewhere,
+		        "ask the session that runs the game (mp in its mission record: MULTIPLAYER_MASTER)")
+	end
 	local since = tonumber(f.since) or 0
 	local first = math.max(since + 1, H.hit_seq - H.HIT_KEEP + 1)
 	for n = first, H.hit_seq do
@@ -1306,8 +1339,12 @@ function H.track_run(on_frame)
 		-- first simulated frame (a death, damage) runs before the once-a-second pass, and its
 		-- record landed before the run's own marker, filed under the old run by a reader that
 		-- splits the log at "mission" records (issue #32 item 9).
+		-- hooks and mp: what this session can record in this run, for whoever judges that a
+		-- thing did NOT happen (`checks`, issue #83): each optional hook's status, and the
+		-- engine's answer for this machine's part in the game (see H.damage_elsewhere).
 		H.log_event("mission", { mission = m, epoch = H.run_epoch,
-		                         seed = H.switches.seed or json.null })
+		                         seed = H.switches.seed or json.null,
+		                         hooks = H.hooks_status, mp = ba.getCurrentMPStatus() })
 	end
 	R.t = t
 	if on_frame then R.ended = false end
@@ -2860,8 +2897,9 @@ H.handlers.damage = function(args)
 	local limit = math.min(tonumber(args.limit) or 50, 500)
 	local out = {}
 	for i = 1, math.min(#rows, limit) do out[i] = shown(rows[i]) end
-	return { rows = out, total_rows = #rows,
-	         available = H.hooks_status["On Ship Damage"] == "installed" }
+	-- why: only when the ledger is not fed (no hook in this build, or a client: issue #83)
+	local blind = H.damage_blind()
+	return { rows = out, total_rows = #rows, available = blind == nil, why = blind }
 end
 
 -- ---- sitrep ------------------------------------------------------------------------------------
@@ -3125,6 +3163,12 @@ local function interrupt_matcher(list)
 				        .. " hook, which is not installed here (" .. tostring(H.hooks_status[need[1]]) .. ")",
 				        "see bridge_info; use player_hull_below:N or a wait_for condition instead")
 			end
+		end
+		-- its hook is installed and never called on a client (issue #83)
+		local elsewhere = r.name == "player_hit" and H.damage_elsewhere()
+		if elsewhere then
+			H.raise("the player_hit interrupt cannot fire here: " .. elsewhere,
+			        "use player_hull_below:N, which reads the hull each frame")
 		end
 	end
 	local function match_rec(rec)

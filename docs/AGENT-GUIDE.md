@@ -104,7 +104,11 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
   events. Cheaper than `state` for a fighter's-eye view.
 - **Who hurt whom:** `damage` (optionally `target`), totals for this run of the mission.
-  `available: false` means the build has no On Ship Damage hook (FSO before 2026-11-07).
+  `available: false` means nothing feeds the ledger here, and `why` says which: the build has no
+  On Ship Damage hook (FSO before 2026-11-07), or the session is a multiplayer client (the
+  engine applies damage only in single player and on the machine that runs the game: ask the
+  host's session). A damage `wait_for`, a damage condition of `advance` and its `player_hit`
+  interrupt are refused on a client for the same reason.
   To wait for a hit: `wait_for` kind `damage`, value `any` or comma-separated
   `target=SHIP`, `attacker=SHIP`, `lethal=1|0` (a name containing a comma cannot be given);
   met by the first matching hit after the call,
@@ -222,12 +226,25 @@ A check file is a JSON list of checks:
   multiplayer standalone runs no bridge frames and logs no goals or events: `checks` refuses it;
   judge the host's or a client's session.
 - Each check is `passed`, `failed` or `inconclusive`: `after` never happened, `unless_seen`
-  happened, the window is still open, records after the run's start were lost, or the engine
+  happened, the window is still open, records after the run's start were lost, the session
+  could not have recorded what was not seen (next point), or the engine
   stopped before the run's end was logged other than through a clean `stop` (a crash: the disk
   copy can be up to a second short). The reply's
   `verdict` is `failed` if any check failed, else `inconclusive` if any was; `first_unmet`
   names the first check with that verdict; `run` names the run judged; `final` says the verdict
   can no longer change. A failed check is a finding: the command still exits 0.
+- Nothing is decided by the absence of a record the session could not have written. A run's
+  `mission` record says what the bridge had to go on: `hooks` (each optional engine hook's
+  status) and `mp` (this machine's part in the game, as the engine names it). Not seen, and
+  `inconclusive` with the reason: a kind whose hook is not installed (arrive, death, depart,
+  subsystem, message, hud, damage, mission_end); `damage` and `player_lethal_hit` anywhere but
+  single player and the machine that runs a multiplayer game (`mp` MULTIPLAYER_MASTER; a
+  client's hook is never called); an event whose name cannot go into a sexp, or, with no name
+  given, any event when the run has an `events_unwatched` record. The same holds for a check
+  whose `after` or `unless_seen` names such a kind, whatever was seen: the window's start or
+  the waiver may have happened unseen. A record that was seen still decides. A `mission`
+  record without `hooks` and `mp` (a session launched before this rule) decides nothing by the
+  absence of a hook's kind: launch a new session.
 - Only the current run counts (records from its last `mission` record on); a log with no such
   record judges nothing. A run is over at its `mission_end` record or when the engine stops.
 
