@@ -239,8 +239,10 @@ class Advance:
     timeout: float | None = None
 
 
-def _until(sid: str, kind: str, value: Any) -> dict:
-    """Return the bridge's `until` for a wait_for condition, checked as wait_for checks it."""
+def _until(sid: str | None, kind: str, value: Any) -> dict:
+    """Return the bridge's `until` for a wait_for condition, checked as wait_for checks it. No
+    check here asks the session (check_wait_name takes sid but does not use it), so
+    check_advance runs it with no session, before any engine starts."""
     game.check_wait_kind(kind)
     if kind == "log":
         raise HarnessError(EXIT_USAGE, "advance cannot stop on a log line",
@@ -327,10 +329,12 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
     return HarnessError(EXIT_TIMEOUT, f"{err.message}; {note}", hint, details=details)
 
 
-def check_advance(req: Advance) -> None:
-    """Raise EXIT_USAGE for what can be told wrong without a session: no seconds and no until,
-    seconds not a number in (0, max], interrupts not a list of known ones, an unknown until_kind
-    or "log". A scenario checks its advance steps with it before the engine starts (#85)."""
+def check_advance(req: Advance) -> dict | None:
+    """Return the bridge's `until` (None without until_kind), or raise for what can be told
+    wrong without a session: no seconds and no until, seconds not a number in (0, max],
+    interrupts not a list of known ones, pause_after not a bool, a timeout not a positive
+    number, an until condition wait_for would refuse (kind, value, name). A scenario checks its
+    advance steps with it before the engine starts (#85)."""
     if req.seconds is None and req.until_kind is None:
         raise HarnessError(EXIT_USAGE, "give seconds, an until condition, or both",
                            "e.g. advance <id> --seconds 10")
@@ -341,11 +345,15 @@ def check_advance(req: Advance) -> None:
     if not isinstance(req.interrupts, list):
         raise HarnessError(EXIT_USAGE, "interrupts is a list", 'e.g. ["player_hit"]')
     check_interrupts(req.interrupts)
-    if req.until_kind is not None:
-        game.check_wait_kind(req.until_kind)
-        if req.until_kind == "log":
-            raise HarnessError(EXIT_USAGE, "advance cannot stop on a log line",
-                               "use wait_for for log lines")
+    # the bridge reads anything but a literal false as true ("false" would still pause)
+    if not isinstance(req.pause_after, bool):
+        raise HarnessError(EXIT_USAGE, "pause_after must be true or false",
+                           f"got {req.pause_after!r}")
+    timeout_ok = isinstance(req.timeout, int | float) and not isinstance(req.timeout, bool)
+    if req.timeout is not None and not (timeout_ok and req.timeout > 0):
+        raise HarnessError(EXIT_USAGE, "timeout must be a positive number of seconds",
+                           f"got {req.timeout!r}")
+    return None if req.until_kind is None else _until(None, req.until_kind, req.until_value)
 
 
 def advance(sid: str, req: Advance) -> dict:
@@ -361,13 +369,12 @@ def advance(sid: str, req: Advance) -> dict:
     if sess.role is not None:
         raise HarnessError(EXIT_REFUSED, "advance pauses the game, which a multiplayer session "
                            "cannot do alone", "use wait_for and pilot in a match")
-    check_advance(req)
-    args: dict[str, Any] = {"pause_after": req.pause_after,
-                            "interrupts": check_interrupts(list(req.interrupts))}
+    until = check_advance(req)
+    args: dict[str, Any] = {"pause_after": req.pause_after, "interrupts": list(req.interrupts)}
     if req.seconds is not None:
         args["seconds"] = req.seconds
-    if req.until_kind is not None:
-        args["until"] = _until(sid, req.until_kind, req.until_value)
+    if until is not None:
+        args["until"] = until
     timeout = req.timeout
     if timeout is None:
         timeout = req.seconds * 10 + 30 if req.seconds is not None else ADVANCE_UNTIL_ONLY_SEC

@@ -260,10 +260,12 @@ def check_flight(controls: dict) -> Flight:
     check_pilot_args(pitch=flight.pitch, heading=flight.heading, bank=flight.bank,
                      forward=flight.forward, seconds=flight.seconds)
     # The bridge only skips the stop for a literal false, so "false" or 0 would still stop on
-    # contact: refuse anything but a bool (QA CR-10).
-    if not isinstance(flight.stop_on_collision, bool):
-        raise HarnessError(EXIT_USAGE, "stop_on_collision must be true or false",
-                           f"got {flight.stop_on_collision!r}")
+    # contact (QA CR-10); it fires for anything but false/nil, so "false" fired the guns (#85,
+    # G85-4): refuse anything but a bool.
+    for name in ("stop_on_collision", "primary", "secondary", "cm"):
+        if not isinstance(getattr(flight, name), bool):
+            raise HarnessError(EXIT_USAGE, f"{name} must be true or false",
+                               f"got {getattr(flight, name)!r}")
     return flight
 
 

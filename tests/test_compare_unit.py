@@ -30,6 +30,19 @@ from fsoctl.errors import EXIT_FAILED, EXIT_USAGE, HarnessError
     ([{"advance": {"seconds": 1, "expect_stop": "expired"}}], "step 0"),
     ([{"pilot": {"seconds": 1, "stop_on_collision": False, "expect_stop": "collision"}}],
      "step 0"),
+    # G85-3/4/9: more of what the commands refuse after launch, refused before it
+    ([{"advance": {"until_kind": "mission_time"}}], "step 0"),
+    ([{"advance": {"until_kind": "mission_time", "until_value": "soon"}}], "step 0"),
+    ([{"advance": {"seconds": 1, "pause_after": "false"}}], "step 0"),
+    ([{"advance": {"seconds": 1, "timeout": "x"}}], "step 0"),
+    ([{"advance": {"seconds": 1, "expect_stop": "interrupt"}}], "step 0"),
+    ([{"advance": {"seconds": 1, "expect_stop": "condition"}}], "step 0"),
+    ([{"pilot": {"seconds": 1, "primary": "false"}}], "step 0"),
+    ([{"time": {"pause": True, "resume": True}}], "step 0"),
+    ([{"time": {}}], "step 0"),
+    ([{"time": {"compression": "200"}}], "step 0"),
+    ([{"time": {"compression": 5}}], "step 0"),
+    ([{"time": {"pause": "false"}}], "step 0"),
 ])
 def test_scenario_validation_names_the_bad_step(steps, where):
     with pytest.raises(HarnessError) as e:
@@ -43,7 +56,7 @@ def test_scenario_validation_accepts_every_step_kind():
              {"autopilot": True}, {"time": {"compression": 200}}, {"keys": ["t"]},
              {"sleep": 0.5}, {"snapshot": "t5"},
              {"advance": {"seconds": 5, "until_kind": "event_true", "until_value": "E",
-                          "expect_stop": "interrupt"}},
+                          "interrupts": ["player_hit"], "expect_stop": "interrupt"}},
              {"pilot": {"forward": 1, "seconds": 3, "expect_stop": "collision"}}]
     assert scenario.validate(steps) == steps
 
@@ -169,7 +182,8 @@ def test_every_step_error_names_the_step_and_keeps_the_snapshots(monkeypatch):
     with pytest.raises(HarnessError) as e:
         scenario.run("s1", [{"snapshot": "t0"}, {"wait_for": {"kind": "state", "value": "x"}}])
     assert e.value.code == 7 and e.value.details["step"] == 1
-    assert list(e.value.details["snapshots"]) == ["t0"] and "outcome" not in e.value.details
+    # labels only: an error's details reach the CLI/MCP output (G85-2)
+    assert e.value.details["snapshots_taken"] == ["t0"] and "snapshots" not in e.value.details
 
 
 def test_the_stop_words_are_the_bridges():
@@ -189,3 +203,41 @@ def test_the_stop_words_are_the_bridges():
     assert '.stop("cancelled")' in lua
     assert set(scenario._STOPS["pilot"]) == pilot
     assert set(scenario._STOPS["advance"]) == advance
+
+
+def test_a_refusal_names_the_step_once_and_keeps_the_commands_hint():
+    # G85-8 / G85-10 c: the step prefix appears once; check_flight's hint survives
+    with pytest.raises(HarnessError) as e:
+        scenario.validate([{"sleep": 0}, {"pilot": {"wobble": 1}}])
+    assert e.value.message.startswith("scenario step 1: bad pilot argument")
+    assert e.value.message.count("scenario step") == 1 and "pitch" in e.value.message
+    with pytest.raises(HarnessError) as e:
+        scenario.validate([{"advance": {"seconds": 1, "expect_stop": "nope"}}])
+    assert e.value.message == ("scenario step 0: advance expect_stop must be one of time, "
+                               "condition, interrupt, mission_end, player_dead, popup, "
+                               "left_gameplay, could_not_resume")
+
+
+def test_a_reply_without_applied_or_a_resume_short_of_gameplay_fails(monkeypatch):
+    # G85-10 d and G85-5
+    _run_with(monkeypatch)
+    monkeypatch.setattr(scenario.game, "autopilot", lambda sid, on: {"on": on})
+    with pytest.raises(HarnessError):
+        scenario.run("s1", [{"autopilot": True}])
+    monkeypatch.setattr(scenario.game, "set_time", lambda sid, c, pause, resume:
+                        {"paused": False, "state": "GS_STATE_POPUP"})
+    with pytest.raises(HarnessError) as e:
+        scenario.run("s1", [{"time": {"resume": True}}])
+    assert "'GS_STATE_POPUP', not GS_STATE_GAME_PLAY" in e.value.message
+
+
+def test_the_hint_is_json_and_only_for_a_word_a_step_may_expect(monkeypatch):
+    # G85-11
+    _run_with(monkeypatch, pilot_reply={"stopped_because": "collision"})
+    with pytest.raises(HarnessError) as e:
+        scenario.run("s1", [{"pilot": {"seconds": 1}}])
+    assert '"expect_stop": "collision"' in e.value.hint
+    _run_with(monkeypatch, pilot_reply={"stopped_because": "cancelled"})
+    with pytest.raises(HarnessError) as e:
+        scenario.run("s1", [{"pilot": {"seconds": 1}}])
+    assert "expect_stop" not in e.value.hint

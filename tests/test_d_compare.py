@@ -449,3 +449,66 @@ def test_any_other_step_error_still_ends_the_comparison(monkeypatch):
     with pytest.raises(HarnessError) as e:
         compare._run_once("/a", {}, [], "opengl")
     assert e.value.code == 7 and e.value.details["step"] == 0
+
+
+def _outcome(step, why="collision"):
+    return {"step": step, "message": f"scenario step {step} (pilot) stopped because {why!r}, "
+            "not 'time': the steps after it did not run", "reply": {"stopped_because": why}}
+
+
+def test_compare_reports_both_runs_step_outcomes(fake_runs, monkeypatch):
+    # G85-10 a/b: the reply carries both runs' outcomes and the verdict names run b's
+    once = compare._run_once
+    monkeypatch.setattr(compare, "_run_once",
+                        lambda *a: {**once(*a), "step_outcome": _outcome(1) if a[0] == "/b"
+                                    else None})
+    fake_runs({"t": _state()}, {"t": _state()})
+    r = _compare()
+    assert r["step_outcomes"] == {"a": None, "b": _outcome(1)}
+    assert r["not_identical_because"] == [f"run b: {_outcome(1)['message']} (step_outcomes)"]
+
+
+def test_the_same_ending_in_both_runs_is_one_line_and_no_snapshot_is_explained():
+    # G85-6
+    a = {**_run("sa000000"), "display_server": "x", "step_outcome": _outcome(2)}
+    b = {**_run("sb000000"), "display_server": "x", "step_outcome": _outcome(2)}
+    why = compare._verdict(a, b, {}, compare._DEFAULT_TOL)["not_identical_because"]
+    assert why == [f"both runs: {_outcome(2)['message']} (step_outcomes)",
+                   "no snapshot was taken by both runs; a step ended the run before its "
+                   "snapshots (step_outcomes)"]
+    b["step_outcome"] = _outcome(2, "player_dead")
+    why = compare._verdict(a, b, {}, compare._DEFAULT_TOL)["not_identical_because"]
+    assert why[:2] == [f"run a: {_outcome(2)['message']} (step_outcomes)",
+                       f"run b: {_outcome(2, 'player_dead')['message']} (step_outcomes)"]
+
+
+def test_renderer_compare_warns_of_a_step_outcome(tmp_runtime, monkeypatch):
+    sb = session.new_session(kind="game", binary="/bin/true", fs2path="/tmp", mods=[],
+                             mission=None, renderer="vulkan", width=1, height=1, switches={},
+                             allow_eval=False, extra_args=[])
+    runs = [{**_run("sa000000", t=_state()), "display_server": "x", "warnings": []},
+            {**_run(sb.id, t=_state()), "display_server": "x", "warnings": [],
+             "step_outcome": _outcome(0)}]
+    monkeypatch.setattr(compare, "_run_once", lambda *a: runs.pop(0))
+    monkeypatch.setattr(compare.programs, "find", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(compare, "diff_images", lambda a, b, out: {"mean_abs_diff": 0.0,
+                                                                   "diff_image": out})
+    r = compare.renderer_compare("/a", {}, [{"snapshot": "t"}])
+    assert r["step_outcomes"] == {"opengl": None, "vulkan": _outcome(0)}
+    assert r["warnings"] == [f"vulkan: {_outcome(0)['message']}"]
+
+
+def test_a_finished_runs_outcome_survives_the_other_runs_error(monkeypatch):
+    # G85-7
+    runs = iter([{**_run("sa000000"), "warnings": [], "step_outcome": _outcome(1)}])
+
+    def run_once(binary, launch, steps, renderer):
+        r = next(runs, None)
+        if r is None:
+            raise HarnessError(EXIT_ENGINE, "engine gone")
+        return r
+    monkeypatch.setattr(compare, "_run_once", run_once)
+    with pytest.raises(HarnessError) as e:
+        compare._run_both({"a": ("/a", "opengl"), "b": ("/b", "opengl")}, {}, [],
+                          compare._DEFAULT_TOL)
+    assert e.value.details["run"] == "b" and e.value.details["step_outcomes"] == {"a": _outcome(1)}

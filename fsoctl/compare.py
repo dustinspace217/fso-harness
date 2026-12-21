@@ -215,6 +215,12 @@ def _diff_runs(a: dict, b: dict, tol: dict) -> dict:
     return out
 
 
+def _stop_of(outcome: dict) -> object:
+    """How a step outcome ended (the reply's stopped_because, or the whole reply)."""
+    reply = outcome.get("reply")
+    return reply.get("stopped_because", reply) if isinstance(reply, dict) else reply
+
+
 def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
     """Decide whether two runs match, and say why not.
 
@@ -231,11 +237,17 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
         # GPU (Weston) and software (Xvfb) pixels differ for the same build (QA CR-1).
         why.append(f"the runs used different displays (a: {a.get('display_server')}, b: "
                    f"{b.get('display_server')}); give both the same --display")
-    for name, run in (("a", a), ("b", b)):
-        if run.get("step_outcome"):
-            why.append(f"run {name}: {run['step_outcome']['message']} (step_outcome)")
+    oa, ob = a.get("step_outcome"), b.get("step_outcome")
+    if oa and ob and oa["step"] == ob["step"] and _stop_of(oa) == _stop_of(ob):
+        # the same ending in both runs is not a difference, but what follows was not compared
+        why.append(f"both runs: {oa['message']} (step_outcomes)")
+    else:
+        why += [f"run {name}: {o['message']} (step_outcomes)"
+                for name, o in (("a", oa), ("b", ob)) if o]
     if not snaps:
-        why.append("no snapshot was taken by both runs; add a snapshot step")
+        why.append("no snapshot was taken by both runs; " + (
+            "a step ended the run before its snapshots (step_outcomes)" if oa or ob
+            else "add a snapshot step"))
     if only_a or only_b:
         why.append(f"snapshot labels differ (only in a: {only_a}, only in b: {only_b})")
     for label, s in snaps.items():
@@ -313,6 +325,9 @@ def _run_both(runs: dict[str, tuple[str, str]], launch: dict, steps: list,
             done[failed] = {"warnings": e.details.pop("launch_warnings", None)}
         if warned := _launch_warnings(done):
             e.details["launch_warnings"] = warned
+        # a run that finished with a step outcome before the other one failed (G85-7)
+        if outcomes := {n: r["step_outcome"] for n, r in done.items() if r.get("step_outcome")}:
+            e.details["step_outcomes"] = outcomes
         raise
 
 
