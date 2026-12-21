@@ -592,7 +592,9 @@ remove it.
 5. Read both sides: `log(<client>)`; the standalone answers no bridge command (it runs no
    frames), so read its `<prefs>/<mod>/data/multi.log` and `event.log` from the run folder
    (`status` shows the paths) and, once it has stopped, `events(<standalone>)`: its hooks
-   still log damage, deaths, arrivals and the mission's end.
+   still log damage, deaths, arrivals, goals (FSO 2025-01 or later) and the mission's end.
+   Stop it with `stop`: killed or crashed mid-mission, it keeps only what was written with its
+   last decided goal.
 6. `match_remove(<id>)` stops every session in the match first, then the match.
 
 Facts: a session's port is in `launch`'s result and a client's default `connect` is the match's

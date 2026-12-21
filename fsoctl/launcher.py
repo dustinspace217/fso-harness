@@ -1326,7 +1326,8 @@ def _hooks_for(feats: dict, scanned: bool,
     offered, unread = docs.reference_for(sha)
     if offered is None:
         return hooks, "scan", [], unread
-    mismatch = [h for h in hooks if h not in offered]
+    # over everything the scan found, not this role's share: it judges the reference
+    mismatch = [h for h in feats["hooks"] if h not in offered]
     if mismatch:
         return hooks, "scan", mismatch, None
     return [h for h in wanted if h in offered], "reference", [], None

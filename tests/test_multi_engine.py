@@ -201,14 +201,19 @@ def test_the_standalone_runs_the_mission_its_client_carries(engine_env, live_mat
 
 
 def test_the_standalone_logs_the_goals_it_decides(engine_env, live_match):
-    """Issue #89's last kind. M-01's first goal is given a formula that is met after 3 s; the
-    standalone decides it (its own log, from the hook), and the client learns of it by packet
-    and logs it from its once-a-second look: the same goal and status in both logs, once each."""
+    """Issue #89's last kind. M-01's two goals are given formulas that are met after 3 s and
+    never; the standalone decides both (its own log, from the hook), and the client learns of
+    them by packet and logs them from its once-a-second look: the same goals and statuses in both
+    logs, once each. Tied to retail M-01's goals: another FSO_TEST_MP_MISSION fails by name."""
     fs2, fso = engine_env
-    goal = "Destroy The Nosferatu"
+    want = [("Destroy The Nosferatu", "complete"), ("Disable Nosferatu", "failed")]
     mod = _mission_copy(Path(fs2), "hgoal.fs2",
-                        r"\$Formula: \( and \r\n[^#$]*?\+Score: 200",
-                        "$Formula: ( has-time-elapsed 3 )\r\n+Score: 200")
+                        r"\$Formula: \( and \r\n[^#$]*?\+Score: 200[^#]*?\$Formula: \( or "
+                        r"\r\n[^#$]*?\+Invalid",
+                        "$Formula: ( has-time-elapsed 3 )\r\n+Score: 200\r\n\r\n"
+                        "$Type: Secondary\r\n+Name: Disable Nosferatu\r\n"
+                        "$MessageNew: XSTR(\"x\", -1)\r\n"
+                        "$end_multi_text\r\n$Formula: ( false )\r\n")
     srv = cli = None
     try:
         srv = launcher.launch(LaunchRequest(binary=str(fso), mods=[mod["name"], *MODS],
@@ -221,6 +226,8 @@ def test_the_standalone_logs_the_goals_it_decides(engine_env, live_match):
         wait_hb(cli["id"], lambda h: (h.get("mission_time") or 0) >= 7, "7 s of mission time",
                 timeout=300)
         seen = observe.events(cli["id"], 0, 500, ["goal"])["events"]
+        # already on disk while the mission runs: a standalone killed now keeps them (CR-6)
+        early = observe.events_from_files(srv["id"], 0, 1000, ["goal"])["events"]
     finally:
         try:
             for s in (cli, srv):
@@ -230,9 +237,10 @@ def test_the_standalone_logs_the_goals_it_decides(engine_env, live_match):
             scratch.remove(mod["name"])
     log = observe.events(srv["id"], 0, 1000, ["mission", "goal"])["events"]
     assert log[0]["hooks"]["On Mission Goal Status Changed"] == "installed", log
-    assert [(e["name"], e["status"]) for e in log[1:]] == [(goal, "complete")], log
-    assert 3 <= log[1]["t"] <= 5, log
-    assert [(e["name"], e["status"]) for e in seen] == [(goal, "complete")], seen
+    for got in (log[1:], early, seen):
+        assert sorted((e["name"], e["status"]) for e in got) == sorted(want), got
+    met = next(e for e in log[1:] if e["status"] == "complete")
+    assert 3 <= met["t"] <= 3.5, log                # the decision's own time, not a look's
 
 
 def test_holder_death_is_detected_and_containment_holds(engine_env, live_match):
