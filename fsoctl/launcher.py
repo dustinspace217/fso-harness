@@ -1294,11 +1294,12 @@ def resolve_seed(req: LaunchRequest) -> int | None:
     return req.seed
 
 
-def _hooks_for(feats: dict, scanned: bool) -> tuple[list[str] | None, str | None, list[str],
-                                                   str | None]:
+def _hooks_for(feats: dict, scanned: bool,
+               role: str | None) -> tuple[list[str] | None, str | None, list[str], str | None]:
     """Return (the optional hooks to hand the bridge, where the list is from, the names of a
     disbelieved reference, why a cached reference gave no list: docs.reference_seen), for a
-    scan result `feats`.
+    scan result `feats` and a session with multiplayer role `role` (features.hooks_for: only
+    the hooks that session uses are listed, or missed).
 
     A file the scan could not read as an engine gets no list (None, None), as before: its hooks
     stay off. Otherwise the list is the scan's ("scan"), and, when api_docs has made a
@@ -1310,24 +1311,26 @@ def _hooks_for(feats: dict, scanned: bool) -> tuple[list[str] | None, str | None
     wrapper ran when api_docs was called, and a hook of another engine ends the session
     (release.engine_of's QA FR-1 is the same hazard).
     WHY a reference that lacks a name the scan found is not believed: in the engine source
-    each of these ten names is a string literal in one place, its hook's registration (read
+    each of these names is a string literal in one place, its hook's registration (read
     2026-12-21), so the scan's find is evidence the build has the hook. A reference without it
     is not this binary's, or its format changed: the scan's list stands and the launch says so
     (_hook_note).
     """
     if not scanned:
         return None, None, [], None
-    hooks, sha = list(feats["hooks"]), feats.get("sha12")
+    wanted = features.hooks_for(role)
+    hooks, sha = [h for h in feats["hooks"] if h in wanted], feats.get("sha12")
     if not isinstance(sha, str):
         return hooks, "scan", [], None
     from . import docs  # noqa: PLC0415 - docs imports this module
     offered, unread = docs.reference_for(sha)
     if offered is None:
         return hooks, "scan", [], unread
-    mismatch = [h for h in hooks if h not in offered]
+    # over everything the scan found, not this role's share: it judges the reference
+    mismatch = [h for h in feats["hooks"] if h not in offered]
     if mismatch:
         return hooks, "scan", mismatch, None
-    return [h for h in features.HOOKS if h in offered], "reference", [], None
+    return [h for h in wanted if h in offered], "reference", [], None
 
 
 # What a launch says can settle a scan's miss, by why no reference gave the list
@@ -1374,7 +1377,7 @@ def _hook_note(sess: session.Session) -> str | None:
     if sess.kind != "game" or sw.get("hooks_from") != "scan":
         return None
     listed = sw.get("hooks") or []
-    off = [h for h in features.HOOKS if h not in listed]
+    off = [h for h in features.hooks_for(sess.role) if h not in listed]
     mismatch = sw.get("hooks_mismatch") or []
     if not off and not mismatch:
         return None
@@ -1410,7 +1413,7 @@ def _repeat_switches(req: LaunchRequest) -> dict:
         seed = resolve_seed(req)
     else:
         seed = None
-    hooks, source, mismatch, unread = _hooks_for(feats, scanned)
+    hooks, source, mismatch, unread = _hooks_for(feats, scanned, req.role)
     return {"seed": seed, "hooks": hooks, "hooks_from": source,
             # names the scan found that a cached reference does not list (the reference was
             # not believed), and why a cached reference gave no list at all; empty and None in
@@ -2067,7 +2070,7 @@ def _repeatability(sess: session.Session) -> dict | None:
     # builds do (a scan's miss in one, the build's reference in the other): compare warns.
     listed = sess.switches.get("hooks")
     if isinstance(listed, list):
-        out["hooks_off"] = [h for h in features.HOOKS if h not in listed]
+        out["hooks_off"] = [h for h in features.hooks_for(sess.role) if h not in listed]
     if engine_file_changed(sess):
         out["notes"].append("the engine file changed since this session started; this note is "
                             "from the scan made at its launch")

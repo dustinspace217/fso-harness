@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from fsoctl import checks, cli, game, observe
+from fsoctl import checks, cli, features, game, observe
 from fsoctl.errors import EXIT_FAILED, EXIT_USAGE, HarnessError
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -495,6 +495,8 @@ def test_the_hook_table_covers_what_the_bridge_logs_from_hooks():
     assert set(checks._HOOK_OF.values()) <= subscribed
     entries = re.split(r'^\t\["(On [^"]+)"\]\s*=', block, flags=re.M)[1:]
     for hook, body in zip(entries[::2], entries[1::2], strict=True):
+        if hook in features.STANDALONE_HOOKS:
+            continue             # only a standalone subscribes, and run() refuses its session
         for kind in re.findall(r'H\.log_event\("([a-z_]+)"', body):
             assert checks._HOOK_OF.get(kind) == hook, (kind, hook)
     # the kinds written by a function the table only names
