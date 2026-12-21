@@ -20,7 +20,7 @@ from typing import Any
 
 from . import game, launcher, observe, platform, scenario, session
 from .cli import register
-from .errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_USAGE, HarnessError
+from .errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_REFUSED, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
 from .platform import programs
 
@@ -302,6 +302,17 @@ def _run_both(runs: dict[str, tuple[str, str]], launch: dict, steps: list,
         raise
 
 
+def require_seed(launch: dict, binaries: list[str]) -> None:
+    """--require-seed (issue #88): refuse, before any engine starts, an explicit "seed": 0 (no
+    seed) or a build that cannot take the shared seed (launcher.check_takes_seed). The CLI (and
+    so the MCP tools) runs it before compare / renderer_compare; a Python caller calls it."""
+    if launch.get("seed") == 0:
+        raise HarnessError(EXIT_REFUSED, 'launch has "seed": 0 (no seed) and --require-seed',
+                           "drop one of the two")
+    for binary in binaries:
+        launcher.check_takes_seed(binary)
+
+
 def compare(binary_a: str, binary_b: str, launch: dict, steps: list,
             tol: dict | None = None) -> dict:
     """Run the scenario on build A, then build B; return per-snapshot state and image diffs.
@@ -376,12 +387,17 @@ def _cfg_compare(p: argparse.ArgumentParser) -> None:
     p.add_argument("--hull-tol", type=float, default=1.0)
     p.add_argument("--image-tol", type=float, default=0.01,
                    help="largest screenshot mean absolute error (0..1) still called identical")
+    p.add_argument("--require-seed", action="store_true",
+                   help="refuse, before any launch, a build that cannot take the shared seed")
 
 
 @register("compare", "run one scenario on two builds and diff the snapshots", _cfg_compare)
 def _cli_compare(args: argparse.Namespace) -> dict:
     """CLI wrapper for compare()."""
-    return compare(args.a, args.b, _json_arg(args.launch, "launch"), _load_steps(args.steps),
+    launch, steps = _json_arg(args.launch, "launch"), _load_steps(args.steps)
+    if args.require_seed:
+        require_seed(launch, [args.a, args.b])
+    return compare(args.a, args.b, launch, steps,
                    {"pos": args.pos_tol, "hull": args.hull_tol, "image": args.image_tol})
 
 
@@ -390,6 +406,8 @@ def _cfg_rc(p: argparse.ArgumentParser) -> None:
     p.add_argument("--binary", default=os.environ.get("FSO_BIN"))
     p.add_argument("--launch", default="{}")
     p.add_argument("--steps", required=True)
+    p.add_argument("--require-seed", action="store_true",
+                   help="refuse, before any launch, a build that cannot take the shared seed")
 
 
 @register("renderer_compare", "run one scenario on OpenGL and Vulkan and diff them", _cfg_rc)
@@ -397,5 +415,7 @@ def _cli_rc(args: argparse.Namespace) -> dict:
     """CLI wrapper for renderer_compare()."""
     if not args.binary:
         raise HarnessError(EXIT_USAGE, "no engine binary", "pass --binary or export FSO_BIN")
-    return renderer_compare(args.binary, _json_arg(args.launch, "launch"),
-                            _load_steps(args.steps))
+    launch, steps = _json_arg(args.launch, "launch"), _load_steps(args.steps)
+    if args.require_seed:
+        require_seed(launch, [args.binary])
+    return renderer_compare(args.binary, launch, steps)

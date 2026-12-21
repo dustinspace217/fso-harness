@@ -196,6 +196,13 @@ def launch_request_for(sess: session.Session, binary: str | None = None,
     launch (launcher.PILOT_AT_LAUNCH), or for an older record from its private prefs folder.
     """
     from .launcher import LaunchRequest  # noqa: PLC0415 - launcher imports channel imports record
+    if sess.role is not None:
+        # rebuilt here it would be a single-player session, its match and role dropped, and it
+        # would say nothing of that (issue #88); a replay that joins a match needs every player
+        # replayed together, which does not exist yet
+        raise HarnessError(EXIT_REFUSED, f"session {sess.id} was a multiplayer {sess.role}: "
+                           "replaying a match is not supported yet", "replay a single-player "
+                           "recording, or launch the match again by hand")
     sw = sess.switches
     players = session.prefs_dir(sess) / "data" / "players"
     extra, old_seed = split_seed(list(sess.extra_args))
@@ -219,7 +226,9 @@ def launch_request_for(sess: session.Session, binary: str | None = None,
         display=sess.display_server or ("xvfb" if platform.NAME == "linux" else "auto"),
         # The recorded seed, so the replay draws the same random numbers (an unseeded or older
         # record has none: 0 keeps the replay unseeded too, rather than inventing one).
-        seed=sw.get("seed") or old_seed or 0)
+        seed=sw.get("seed") or old_seed or 0,
+        # Sound as recorded: a --sound session replayed silent changed without saying so (#88)
+        sound=sess.sound)
 
 
 def _replay_cwd(sess: session.Session) -> str | None:
@@ -476,6 +485,20 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,
             "released_late": _released_late(new) if held_n else [], "note": REPLAY_NOTE}
 
 
+def require_seed(source_sid: str, binary: str | None = None) -> None:
+    """--require-seed for replay (issue #88): refuse, before the launch, a recording that ran
+    unseeded or a build that cannot take its seed. The CLI (and so the MCP tool) runs it before
+    replay(); a Python caller calls it."""
+    from . import launcher  # noqa: PLC0415 - launcher imports channel imports record
+    # the seed as launch_request_for reads it; not by calling it, which may make a shadow folder
+    sess = session.load(source_sid)
+    if not (sess.switches.get("seed") or split_seed(list(sess.extra_args))[1]):
+        raise HarnessError(EXIT_REFUSED, f"session {source_sid} ran unseeded, so its replay "
+                           "cannot repeat its random numbers (--require-seed)",
+                           "record again on a build that takes -seed")
+    launcher.check_takes_seed(binary or sess.binary)
+
+
 def _released_late(sid: str) -> list:
     """Return the bridge's records of holds it released or dropped off their moment: run in a later
     run of the mission than recorded (hold_released_late), released by their time with no popup up
@@ -513,9 +536,13 @@ def _cfg_replay(p: argparse.ArgumentParser) -> None:
     p.add_argument("--align", choices=ALIGNS, default="time",
                    help="time (default): hold each gameplay action until its recorded mission "
                    "time; frame: until its gameplay frame; wall: recorded wall-clock offsets")
+    p.add_argument("--require-seed", action="store_true",
+                   help="refuse an unseeded recording or a build that cannot take the seed")
 
 
 @register("replay", "launch a new session and re-issue a recorded session's actions", _cfg_replay)
 def _cli_replay(args: argparse.Namespace) -> dict:
     """CLI wrapper for replay()."""
+    if args.require_seed:
+        require_seed(args.source_id, args.binary)
     return replay(args.source_id, args.speed, args.binary, args.renderer, args.align)

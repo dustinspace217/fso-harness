@@ -243,3 +243,67 @@ def test_replay_cancelled_in_its_wait_stops_the_new_session(src, monkeypatch, ca
         record.replay(src["src"].id, speed=1000)
     assert e.value is cancel                       # re-raised unchanged, exit code intact
     assert src["stopped"] == [src["new"].id]
+
+
+# ---- issue #88: a replay is the run it claims to repeat, or says why not ---------------------
+
+def test_a_multiplayer_recording_is_refused_not_replayed_as_single_player(tmp_runtime):
+    s = _s()
+    s.match, s.role = "m1234567", "client"
+    with pytest.raises(HarnessError) as e:
+        record.launch_request_for(s)
+    assert e.value.code == EXIT_REFUSED and "multiplayer client" in e.value.message
+
+
+def test_a_sound_recording_replays_with_sound(tmp_runtime):
+    s = _s()
+    s.sound = True
+    assert record.launch_request_for(s).sound is True
+    assert record.launch_request_for(_s()).sound is False
+
+
+def _seeded(seed):
+    s = _s()
+    s.switches["seed"] = seed
+    session.save(s)
+    return s
+
+
+def test_require_seed_refuses_an_unseeded_recording_or_a_build_without_seed(tmp_runtime,
+                                                                           monkeypatch):
+    seen = []
+    monkeypatch.setattr(launcher, "check_takes_seed", seen.append)
+    with pytest.raises(HarnessError) as e:
+        record.require_seed(_seeded(None).id)
+    assert e.value.code == EXIT_REFUSED and "ran unseeded" in e.value.message and seen == []
+    s = _seeded(1234)
+    record.require_seed(s.id)
+    record.require_seed(s.id, "/other/build")
+    assert seen == ["/bin/true", "/other/build"]
+    assert not list((paths.runtime_root() / "shadows").glob("*"))   # no folder made by asking
+
+
+def test_the_seed_check_reads_the_build_scan(monkeypatch):
+    def scan(flags, scanned=True):
+        monkeypatch.setattr(launcher.features, "of",
+                            lambda b: {"flags": flags, "hooks": [], "scanned": scanned})
+    scan({"-seed": True})
+    launcher.check_takes_seed("/b")
+    scan({})
+    with pytest.raises(HarnessError) as e:
+        launcher.check_takes_seed("/b")
+    assert e.value.code == EXIT_REFUSED and "no -seed" in e.value.message
+    scan({"-seed": True}, scanned=False)
+    with pytest.raises(HarnessError) as e:
+        launcher.check_takes_seed("/b")
+    assert "could not be scanned" in e.value.message
+
+
+def test_the_replay_verb_checks_the_seed_before_it_launches(tmp_runtime, monkeypatch):
+    order = []
+    monkeypatch.setattr(record, "require_seed", lambda sid, b: order.append(("seed", sid, b)))
+    monkeypatch.setattr(record, "replay", lambda *a: order.append(("replay",)) or {})
+    args = type("A", (), {"source_id": "s1", "speed": 1.0, "binary": None, "renderer": None,
+                          "align": "time", "require_seed": True})()
+    record._cli_replay(args)
+    assert order == [("seed", "s1", None), ("replay",)]

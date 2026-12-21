@@ -410,3 +410,23 @@ def test_compare_reports_both_runs_repeatability_and_warns_when_they_differ(fake
     other = features.repeatability(7, [], {**feats, "flags": no_headless})
     assert "repeatability_warning" not in compare._repeat_pair({"repeatability": seeded},
                                                                {"repeatability": other})
+
+
+def test_compare_require_seed_refuses_before_any_launch(monkeypatch):
+    # issue #88: a build without -seed runs unseeded whatever compare asks
+    checked = []
+    monkeypatch.setattr(compare.launcher, "check_takes_seed", checked.append)
+    compare.require_seed({}, ["/a", "/b"])
+    assert checked == ["/a", "/b"]
+    with pytest.raises(HarnessError) as e:
+        compare.require_seed({"seed": 0}, ["/a"])
+    assert "seed" in e.value.message
+    order = []
+    monkeypatch.setattr(compare, "require_seed", lambda launch, bins: order.append(bins))
+    monkeypatch.setattr(compare, "compare", lambda *a: order.append("ran") or {})
+    monkeypatch.setattr(compare, "_load_steps", lambda path: [{"snapshot": "t"}])
+    args = type("A", (), {"a": "/a", "b": "/b", "launch": "{}", "steps": "s.json",
+                          "pos_tol": 1.0, "hull_tol": 1.0, "image_tol": 0.01,
+                          "require_seed": True})()
+    compare._cli_compare(args)
+    assert order == [["/a", "/b"], "ran"]
