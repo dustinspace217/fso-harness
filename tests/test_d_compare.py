@@ -431,6 +431,9 @@ def test_an_unread_part_is_named_as_not_compared_not_as_a_difference():
     snap["state_diffs"] = [{"kind": "status_unknown", "of": "event", "name": f"E{n:02} (x)"}
                            for n in range(12)] * 2
     why = compare._verdict(a, b, {"t": snap}, compare._DEFAULT_TOL)["not_identical_because"]
+    snap10 = {**snap, "state_diffs": snap["state_diffs"][:10]}       # exactly at the cap (W84-4)
+    why10 = compare._verdict(a, b, {"t": snap10}, compare._DEFAULT_TOL)["not_identical_because"]
+    assert "more" not in why10[0] and "E09 (x)" in why10[0]
     assert why == ["t: not compared, " + ", ".join(f"E{n:02} (x)" for n in range(10)) +
                    " and 2 more: the later events of a shared name (the engine reads the first "
                    "one's status only), or a status neither run could read"]

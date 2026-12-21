@@ -30,6 +30,8 @@ Always `stop` sessions you started.
 1. Make sure `VK_ICD_FILENAMES` points at the GPU's Vulkan ICD and the build has Vulkan.
 2. `renderer_compare` with a scenario that reaches the scene in question. The result says which
    renderer each run really used (`renderers`), so a silent fallback cannot fool you.
+   `event_name_shared` and `status_unknown` entries in `state_diffs` are parts neither run could
+   read, not renderer differences (SM1-01 always has two).
 
 ## Write and check a mission or a table in a scratch mod
 
