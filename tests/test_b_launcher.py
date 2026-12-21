@@ -788,7 +788,6 @@ def test_stop_timings_cover_the_runner_and_the_runtime_backstop():
     assert launcher.RUNTIME_BACKSTOP_SEC > 2 * runner._REAP_TIMEOUT
 
 
-@pytest.mark.real_scope    # the real ask_stop, with os.kill stubbed (issue #87)
 def test_stop_stops_waiting_when_the_pid_leaves_the_scope(tmp_runtime, scopes, monkeypatch):
     # QA CR-7: once the pid no longer names a process in the scope (reaped and reused), the
     # runner is gone as far as stop is concerned; waiting out the full deadline would be wrong.
@@ -799,6 +798,8 @@ def test_stop_stops_waiting_when_the_pid_leaves_the_scope(tmp_runtime, scopes, m
     monkeypatch.setattr(launcher.procs, "in_group", lambda pid, unit: next(answers, False))
     monkeypatch.setattr(launcher.procs, "gone", lambda pid: False)     # the pid is alive (reused)
     monkeypatch.setattr(launcher.os, "kill", lambda pid, sig: None)
+    # the wait loop is the subject, not ask_stop (#87 W87-1: no real_scope mark needed)
+    monkeypatch.setattr(launcher.procs, "ask_stop", lambda sess: None)
     monkeypatch.setattr(launcher, "_RUNNER_EXIT_WAIT", 0.5)
     assert launcher.stop(s.id)["runner_first"] == "ok"
 

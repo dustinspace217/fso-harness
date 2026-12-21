@@ -6,11 +6,11 @@ real audit log.
 no_update_check (autouse): fsoctl's update check is off (the switch, inherited by child
 processes) and urlopen is replaced by a stand-in that fails the test at teardown if it is reached.
 fresh_scope_cache (autouse): launcher's per-process scope cache starts empty in every test.
-no_real_scope (autouse): the real scope, job and process-group calls of this system's modules
-(launcher.scope's start, run, is_active, active_units, state, stop, _kill; launcher.procs'
-in_group, ask_stop) fail the test if reached (issue #87); a test that means to call them, or
-tests a twin module's own function against fakes, carries the mark "real_scope". Real tiers
-keep them.
+no_real_scope (autouse): the real scope, job and process-group calls of both modules of each
+pair (fsoctl.scope / win_scope: start, run, is_active, active_units, state, stop, _kill where
+present; linux_procs / win_procs: in_group, ask_stop) fail the test if reached (issue #87); a
+test that means to call them, or tests a twin module's own function against fakes, carries the
+mark "real_scope". Real tiers keep them.
 no_real_runtime (autouse): the harness's own folders are under tmp_path except in the real tiers.
 no_listed_mod_folders (autouse): FSO_HARNESS_MOD_FOLDERS is unset except in the engine tier.
 no_real_pulse (autouse): sound._pactl raises PactlMissing and sound.check_device_names passes
@@ -184,7 +184,9 @@ def no_update_check(monkeypatch):
 # on Windows alone; build.py starts scope.run behind platform.NAME), and with it the #82 shape:
 # Linux's is_gone reads state() and Windows' reads is_active(), so a test that stubs only one
 # fails only on the other system (test_win_session.py's `windows` fixture is the Linux-side
-# check for those paths); a test that swaps launcher.scope or launcher.procs for another module;
+# check for those paths); a test that swaps launcher.scope or launcher.procs for a module other
+# than the twins; calls made at import, at collection or in a module- or session-scoped fixture
+# (outside a test's monkeypatch; none exists today);
 # systemd-run started by build.py directly; calls made in child processes; and the read-only
 # lookups (pid_alive, pid_start, pid_ended, gone, socket_owner_pids, loaded_libraries).
 _REAL_SCOPE_CALLS = ("start", "run", "is_active", "active_units", "state", "stop", "_kill")
@@ -247,7 +249,8 @@ def no_real_scope(monkeypatch, request):
     two, a test stub's undo could put back the tripwire after this fixture had restored the
     real function, and the tripwire would leak into later tests. The cost: a test that calls
     monkeypatch.undo() mid-test drops the tripwires, and every other autouse stub, for the rest
-    of that test (none does today)."""
+    of that test (none does today; as_windows in test_platform_select.py undoes in its own
+    teardown, after the test body, which is harmless)."""
     yield from guard(monkeypatch, any(request.node.get_closest_marker(m) for m in _REAL_TIERS))
 
 

@@ -195,7 +195,8 @@ def test_stop_still_stops_the_group_when_its_marker_cannot_be_written(tmp_runtim
         return real(self, *arguments, **keywords)
     monkeypatch.setattr(pathlib.Path, "touch", touch)
     monkeypatch.setattr(launcher.scope, "stop", lambda unit, *a: stopped.append(unit))
-    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: True)          # issue #87
+    # a group this login can see (False): True would take Windows' out-of-sight path (W87-4)
+    monkeypatch.setattr(launcher.scope, "is_gone", lambda unit: False)         # issue #87
     out = launcher.stop(s.id)
     assert stopped == [s.scope] and out["status"] == "stopped"
     assert "stop marker could not be written" in out["note"]
