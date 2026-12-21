@@ -188,7 +188,12 @@ def test_sandbox_renders_like_the_private_network(engine_env, tmp_runtime):
                              "private_vs_private": baseline, "private_vs_sandbox": parity,
                              "new_log_problem_lines_in_sandbox": new_lines})
     assert sandboxed["renderer"] == private_a["renderer"] == "opengl"
-    assert parity["verdict"]["states_identical"], parity
+    # no state difference; SM1-01's shared event names are "not compared" and keep
+    # states_identical false (#84), so read the entries and the verdict lines themselves
+    for diffs in parity["state_diffs"].values():                  # exact, per snapshot (W84-1)
+        assert sorted((d["kind"], d.get("name")) for d in diffs) == [
+            ("event_name_shared", "Protect Iota"), ("event_name_shared", "Return To Base")], parity
+    assert all(": not compared, " in why for why in parity["verdict"]["not_identical_because"])
     for label, mae in parity["mae"].items():
         # Within the run-to-run drift of the same build, with a small margin.
         assert mae <= max(0.02, 2 * baseline["mae"][label]), (label, mae, baseline["mae"])
