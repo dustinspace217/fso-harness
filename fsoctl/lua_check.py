@@ -17,11 +17,13 @@ What it checks, against this build's own scripting.json (the api_docs cache):
      end the engine (probe-results section 19; until 2026-12-21 this check let them through and
      its message advised the last). Skipped for a library's name the code gives a value of its
      own (a local, a parameter, a loop variable, `ba =`), or another file of the call sets as a
-     global; and for a full name any text of the call gives a member the library lacks, which may
-     be a table an earlier call made. Not seen: a short name replaced by an earlier call, or by
-     way of _G["ba"] or rawset (refused, though it works); and, passed though fatal, the library
-     under another name (`local m = mn; m.foo = 1`, `_G.mn.foo`) and a key that is a variable, a
-     [[long string]] or has an escape in it.
+     global; and for a full name any text of the call gives a member the library lacks
+     (`Mission.phase = 2`), which may be a table an earlier call made.
+     Refused, though it works: a name replaced by an earlier call when this one only reads it,
+     writes deeper than one key or first in a list (a short name: any use), or replaced by way of
+     _G["ba"] or rawset. Passed, though fatal: the library under another name
+     (`local m = mn; m.foo = 1`, `_G.mn.foo`), and a key that is a variable, a [[long string]] or
+     has an escape in it.
   2. Colon calls (with parentheses or the string/table call forms) on the control_info functions
      whose C++ bindings parse no self argument.
   3. Handle members that exist nowhere: `x.Field` with a capitalised name (FSO properties are
@@ -291,7 +293,7 @@ def _not_said(kinds: list[str], nowhere: list[str]) -> list[str]:
 def own_tables(code: str, bare: str, libs: dict[str, set[str]]) -> set[str]:
     """Return the libraries' full names the text gives a member the library lacks. WHY: Mission or
     Graphics may be a table an earlier call made, and code that writes to it says so; the engine's
-    own would end on that write, which is the one thing this lets through."""
+    own would end on that write. Every other use of the name in the call is let through with it."""
     writes = {(m[1] or m[3], m[2] or m[4]) for m in _DECLARE.finditer(bare)}
     writes |= {(m[1], m[3] if m[4] is None else m[4]) for m in _LIB_KEY.finditer(code)
                if bare[m.start(1)] != " " and _SET.match(bare, m.end())}
@@ -534,7 +536,9 @@ def check(code: str, scripting_json: Path) -> tuple[list[str], list[str]]:
     keys = declared_keys([b for _, b, _ in texts])
     roots = table_roots([b for _, b, _ in texts])
     types = lua_types.Api(api)
-    bound = [lua_types.set_globally(b) | own_tables(text, b, libs) for text, b, _ in texts]
+    # a table a file keeps to itself (`local Mission = {}`) says nothing of the others' Mission
+    bound = [lua_types.set_globally(b) | (own_tables(text, b, libs) - lua_types.bound(b))
+             for text, b, _ in texts]
     found = []
     for i, (text, b, prefix) in enumerate(texts):
         nowhere = member_problems(b, names, keys, roots)

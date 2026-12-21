@@ -65,7 +65,9 @@ def test_library_members_tolerates_missing_keys():
     ("x = 'a'..ba['nope']", "ba['nope']"), ("ba.nope = {}; x = ba.nope", "ba.nope"),
     ("x = Base.nope", "Base.nope"), ("y, ba.nope = 1, 2", "ba.nope"),
     ("Base.GameEvents = 1; x = Base.nope", "Base.nope"),        # a member it has says nothing
-    ("x = Base['GameEvents'] == 1; y = Base.nope", "Base.nope"),
+    ("Base['GameEvents'] = 1; x = Base.nope", "Base.nope"),
+    ("x = Base['nope']", "Base['nope']"), ("x = Base['nope'] == 1", "Base['nope']"),   # reads
+    ("x = y -- Base['q']\n= 1; z = Base.nope", "Base.nope"),                          # a comment
     # read in a list, not set by one
     ("local b1, m1 = ba, mn\ny = 1\nba.nope()", "ba.nope"),
     ("f(ba, x) y = 1 ba.nope()", "ba.nope")])
@@ -107,11 +109,40 @@ def test_a_full_name_one_text_makes_a_table_is_one_for_the_others(tmp_path):
     assert len(lua_check.check(f'dofile("{lib}")', _api_file(tmp_path))[0]) == 1
 
 
+def test_a_table_another_file_keeps_to_itself_does_not_switch_a_full_name_off(tmp_path):
+    lib = _write(tmp_path / "lib.lua", "local Mission = {} function Mission.go() end")
+    found, _ = lua_check.check(f'dofile("{lib}"); x = Mission.nope', _api_file(tmp_path))
+    assert [f.split(":")[0] for f in found] == ["Mission.nope"]
+
+
+def test_every_file_of_the_call_counts_whatever_its_place(tmp_path):
+    # a file that cannot be read ends nothing, a name set in the middle file reaches the first
+    # text, and what each file loads is listed
+    gone = (tmp_path / "gone.lua").as_posix()
+    one = _write(tmp_path / "one.lua", "ba = {}; dofile('/x/a.lua')")
+    two = _write(tmp_path / "two.lua", "y = mn.nope; dofile('/x/b.lua')")
+    code = "".join(f'dofile("{f}"); ' for f in (gone, one, two)) + "x = ba.nope"
+    found, unchecked = lua_check.check(code, _api_file(tmp_path))
+    assert [f.split(": this build")[0] for f in found] == [f"{two}: mn.nope"]
+    assert unchecked == [gone, f"{one}: /x/a.lua", f"{two}: /x/b.lua"]
+
+
+def test_what_a_loaded_file_defines_counts_for_the_sent_code(tmp_path):
+    lib = _write(tmp_path / "lib.lua", "T = {}; function U:Go() end")
+    code = f'dofile("{lib}"); u:Go(); x = T.Elsewhere'
+    assert lua_check.check(code, _api_file(tmp_path))[0] == []
+    assert len(lua_check.check("u:Go(); x = T.Elsewhere", _api_file(tmp_path))[0]) == 2
+
+
 def test_known_limits_of_the_library_check():
     # a short name an earlier call replaced works in the engine and is refused; an alias and a
     # key from a variable are fatal and pass
     assert len(_p("ba.x = 1")) == 1
     assert _p("local b = ba; b.nope = 1; x = ba[k]; y = ba[ [[nope]] ]; _G.ba.nope = 1") == []
+    # so are a full name an earlier call replaced, when this one only reads it (refused), and a
+    # library read in a list that ends in a string (passes)
+    assert len(_p("return Mission.phase")) == 1
+    assert _p('local b, s = ba, "x"\ny = 1\nba.nope()') == []
 
 
 # ---- refusals ---------------------------------------------------------------------------------

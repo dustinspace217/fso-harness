@@ -38,7 +38,9 @@ _GOES_ON = re.compile(r"\s*(?:(?:and|or)\b|[^\sA-Za-z_;])")      # more of an ex
 _ASSIGN = re.compile(r"(?<![\w.:])(local\s+)?([A-Za-z_]\w*)\s*=(?!=)")
 _NAMES = r"[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)"
 # One target of a list assignment, [..] emptied: a name or (..), then members, indexes and calls.
-# Two words side by side are never one target, so a list ends where its statement does.
+# Two words side by side are never one target, so a list ends where its statement does, but for
+# one that ends in a string: strings are blank here, and `local m, s = mn, "x"` runs into the next
+# line's `y =` (mn then counts as set, and its check is off).
 _PAREN = r"\((?:[^()]|\([^()]{0,100}\)){0,100}\)"
 _TARGET = (rf"(?:[A-Za-z_]\w*|{_PAREN})"
            rf"(?:\s*[.:]\s*[A-Za-z_]\w*|\s*\[\s*\]|\s*{_PAREN}){{0,50}}")
