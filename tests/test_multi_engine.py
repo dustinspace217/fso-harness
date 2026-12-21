@@ -6,6 +6,7 @@ death. Run: bounded-run pytest -m engine tests/test_multi_engine.py -p no:xdist
 """
 import errno
 import os
+import re
 import subprocess
 import textwrap
 import time
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import launcher, match, observe, scratch, session, vp, xwin
+from fsoctl import game, launcher, match, observe, scratch, session, vp, xwin
 from fsoctl.errors import HarnessError
 from fsoctl.launcher import LaunchRequest
 from tests.engine_helpers import MODS, launch_in_mission, wait_hb
@@ -190,13 +191,56 @@ def test_the_standalone_runs_the_mission_its_client_carries(engine_env, live_mat
             launcher.stop(cli["id"])
         launcher.stop(srv["id"])
     # the standalone's own log, read once it has stopped: it ran the game, so it holds the run
-    # (probe-results section 32: its hooks log; it runs no bridge frames, so no goals or events)
+    # (probe-results section 32: its hooks log; it runs no bridge frames, so no events)
     # (M-01 has no arrival in its first second, so the run's own records are what this asks for)
     kinds = {e["k"] for e in observe.events(srv["id"], 0, 1000)["events"]}
     assert {"mission", "mission_end"} <= kinds, kinds
     srv_run = observe.events(srv["id"], 0, 1000, ["mission"])["events"][-1]
     assert srv_run["mp"] == "MULTIPLAYER_MASTER" and srv_run["poll_events"] is False, srv_run
     assert srv_run["mission"].lower() == MP_MISSION.lower(), srv_run
+
+
+def test_the_standalone_logs_the_goals_it_decides(engine_env, live_match):
+    """Issue #89's last kind. M-01's two goals are given formulas that are met after 3 s and
+    never; the standalone decides both (its own log, from the hook), and the client learns of
+    them by packet and logs them from its once-a-second look: the same goals and statuses in both
+    logs, once each. Tied to retail M-01's goals: another FSO_TEST_MP_MISSION fails by name."""
+    fs2, fso = engine_env
+    want = [("Destroy The Nosferatu", "complete"), ("Disable Nosferatu", "failed")]
+    mod = _mission_copy(Path(fs2), "hgoal.fs2",
+                        r"\$Formula: \( and \r\n[^#$]*?\+Score: 200[^#]*?\$Formula: \( or "
+                        r"\r\n[^#$]*?\+Invalid",
+                        "$Formula: ( has-time-elapsed 3 )\r\n+Score: 200\r\n\r\n"
+                        "$Type: Secondary\r\n+Name: Disable Nosferatu\r\n"
+                        "$MessageNew: XSTR(\"x\", -1)\r\n"
+                        "$end_multi_text\r\n$Formula: ( false )\r\n")
+    srv = cli = None
+    try:
+        srv = launcher.launch(LaunchRequest(binary=str(fso), mods=[mod["name"], *MODS],
+                                            match=live_match.id, role="standalone",
+                                            skip_movies=True, dismiss_popups=True))
+        cli = launcher.launch(LaunchRequest(
+            binary=str(fso), mods=[mod["name"], *MODS], match=live_match.id, role="client",
+            skip_movies=True, dismiss_popups=True, pilot_mode="create", pilot_name="Alpha",
+            mission="hgoal.fs2", skip_command_briefing=True, skip_briefing=True))
+        wait_hb(cli["id"], lambda h: (h.get("mission_time") or 0) >= 7, "7 s of mission time",
+                timeout=300)
+        seen = observe.events(cli["id"], 0, 500, ["goal"])["events"]
+        # already on disk while the mission runs: a standalone killed now keeps them (CR-6)
+        early = observe.events_from_files(srv["id"], 0, 1000, ["goal"])["events"]
+    finally:
+        try:
+            for s in (cli, srv):
+                if s:
+                    launcher.stop(s["id"])
+        finally:
+            scratch.remove(mod["name"])
+    log = observe.events(srv["id"], 0, 1000, ["mission", "goal"])["events"]
+    assert log[0]["hooks"]["On Mission Goal Status Changed"] == "installed", log
+    for got in (log[1:], early, seen):
+        assert sorted((e["name"], e["status"]) for e in got) == sorted(want), got
+    met = next(e for e in log[1:] if e["status"] == "complete")
+    assert 3 <= met["t"] <= 3.5, log                # the decision's own time, not a look's
 
 
 def test_holder_death_is_detected_and_containment_holds(engine_env, live_match):
@@ -261,25 +305,114 @@ def test_host_role_reaches_gameplay_alone(engine_env, live_match):
         launcher.stop(host["id"])
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception,
-                   reason="a -almission host launches its mission at once, before a "
-                   "client can load and join, and a client cannot join a mission in progress; "
-                   "host-plus-client needs a hold-for-players step (QA TA-2, deferred)")
-def test_client_joins_player_host(engine_env, live_match):
+def _all_play(engine_env, m, first: str, players: int = 2, **opts) -> dict:
+    """Launch session `first` ("host", or "client" beside a running standalone) with the mission
+    and --wait-for-players, then the other clients one by one, the first of them only once the
+    bridge has said it is alone and 5 s have passed (far more than the 2 s after which it would
+    have started without the wait); return every session's heartbeat and `mission` record once
+    all have played for 3 s. Options: `mission` and `mods` in place of the usual ones; `slow`
+    stalls the last client (_STALL)."""
     _, fso = engine_env
-    m = live_match
-    host = _launch(fso, m, "host", pilot_mode="create", pilot_name="Hosty", mission=MP_MISSION,
-                   skip_command_briefing=True, skip_briefing=True)
-    cli = None
+    mission, mods = opts.pop("mission", MP_MISSION), opts.pop("mods", MODS)
+    slow = opts.pop("slow", False)
+    assert not opts, opts
+    ids: list = []
+
+    def start(role, name, **kw):
+        s = launcher.launch(LaunchRequest(
+            binary=str(fso), mods=mods, match=m.id, role=role, skip_movies=True,
+            dismiss_popups=True, pilot_mode="create", pilot_name=name,
+            skip_command_briefing=True, skip_briefing=True, **kw))
+        ids.append(s["id"])
     try:
-        cli = _launch(fso, m, "client", pilot_mode="create", pilot_name="Alpha",
-                      skip_command_briefing=True, skip_briefing=True)
-        wait_hb(cli["id"], lambda h: h.get("state") == "GS_STATE_GAME_PLAY", "GS_STATE_GAME_PLAY",
-                timeout=120)
+        start(first, "Alpha", mission=mission, wait_for_players=players)
+        alone = f"multi mission: 1 of {players} players are in"
+        end = time.monotonic() + 60
+        while not any(e.endswith(alone) for e in launcher.bridge_info(ids[0])["events"]):
+            assert time.monotonic() < end, launcher.bridge_info(ids[0])["events"]
+            time.sleep(0.5)
+        time.sleep(5)
+        hb = launcher.status(ids[0])["heartbeat"]
+        assert hb["state"] == "GS_STATE_MULTI_HOST_SETUP", hb           # it really waits
+        assert hb["switches"]["multi_mission"] == "picking", hb
+        for n in range(1, players):
+            last = slow and n == players - 1
+            start("client", ("Beta", "Gamma")[n - 1], allow_eval=last)
+            if last:
+                game.lua(ids[-1], _STALL)
+        out = {"hb": [], "run": []}
+        for i in ids:
+            out["hb"].append(wait_hb(i, lambda h: (h.get("mission_time") or 0) >= 3,
+                                     "3 s of mission time", timeout=300))
+            out["run"].append(observe.events(i, 0, 500, ["mission"])["events"][-1])
+        for hb in out["hb"]:
+            assert hb["state"] == "GS_STATE_GAME_PLAY" and hb["errors"] == 0, hb
+            assert hb["switches"]["skip_briefing"] == "done", hb
+        assert out["hb"][0]["switches"]["multi_mission"] == "done", out["hb"][0]
+        assert _pressed_when_ready(ids[0])
+        if slow:
+            assert game.lua(ids[-1], "return FSOH_STALLED")["value"] == "true"    # it did stall
+        return out
     finally:
-        if cli:
-            launcher.stop(cli["id"])
-        launcher.stop(host["id"])
+        for i in reversed(ids):
+            launcher.stop(i)
+
+
+# A machine that stalls 3 s a frame between its mission's load and its briefing: it then reads
+# "go to the briefing" and the host's lock in one go, and an engine that gets the lock before its
+# briefing screen has set up the loadout data crashes (multi_ts_sync_interface). The host used to
+# lock on its fifth briefing frame, and this client died there (2026-12-21).
+_STALL = """
+engine.addHook("On Frame", function()
+	if ba.getCurrentGameState().Name ~= "GS_STATE_MULTI_MISSION_SYNC" then return end
+	for i = 1, 12 do
+		local p = ui.MultiGeneral.NetPlayers[i]
+		if p:isValid() and p.State == ba.XSTR("Slot Ack", 808, false) then
+			local t0 = os.clock()
+			while os.clock() - t0 < 3 do end
+			FSOH_STALLED = true
+			return
+		end
+	end
+end)
+return "stalls"
+"""
+
+
+def test_client_joins_player_host(engine_env, live_match):
+    """Issue #90: until 2026-12-21 a strict xfail, since a host given a mission started it at
+    once (-almission) and nobody who comes later gets in."""
+    out = _all_play(engine_env, live_match, "host", players=3)
+    assert [r["mp"] for r in out["run"]] == ["MULTIPLAYER_MASTER", "MULTIPLAYER_CLIENT",
+                                             "MULTIPLAYER_CLIENT"], out
+
+
+def test_a_player_whose_machine_stalls_before_the_briefing_is_waited_for(engine_env, live_match):
+    out = _all_play(engine_env, live_match, "host", slow=True)
+    assert [r["mp"] for r in out["run"]] == ["MULTIPLAYER_MASTER", "MULTIPLAYER_CLIENT"], out
+
+
+def test_two_players_in_a_red_alert(engine_env, live_match):
+    """The red alert screen commits with no lock (the engine exempts it)."""
+    fs2, _ = engine_env
+    mod = _red_alert_copy(Path(fs2))
+    try:
+        _all_play(engine_env, live_match, "host", mission="hra.fs2", mods=[mod["name"], *MODS])
+    finally:
+        scratch.remove(mod["name"])
+
+
+def test_two_players_in_a_standalones_game(engine_env, live_match):
+    """Issue #108: both clients sat at the briefing, whose commit is refused until the ships are
+    locked."""
+    srv = _launch(engine_env[1], live_match, "standalone")
+    try:
+        out = _all_play(engine_env, live_match, "client")
+        assert [r["mp"] for r in out["run"]] == ["MULTIPLAYER_HOST", "MULTIPLAYER_CLIENT"], out
+    finally:
+        launcher.stop(srv["id"])
+    run = observe.events(srv["id"], 0, 1000, ["mission"])["events"][-1]
+    assert run["mp"] == "MULTIPLAYER_MASTER", run
 
 
 def _held_by(port: int, pid: int) -> bool:
@@ -354,20 +487,25 @@ def test_private_session_display_is_reachable_from_the_host(engine_env, tmp_runt
 
 def _red_alert_copy(fs2: Path) -> dict:
     """A scratch mod holding hra.fs2: the coop mission with "+Red Alert: 1" (probe-results 28:
-    that line sets the flag after +Flags is read). The archive entry is matched by its exact file
-    name (QA XFA-9: a suffix glob could pick another mission ending in the same name)."""
+    that line sets the flag after +Flags is read)."""
+    return _mission_copy(fs2, "hra.fs2", r"\+Red Alert: 0", "+Red Alert: 1")
+
+
+def _mission_copy(fs2: Path, name: str, pattern: str, new: str) -> dict:
+    """A scratch mod holding the coop mission as `name`, with the one text that matches `pattern`
+    replaced by `new`. The archive entry is matched by its exact file name (QA XFA-9: a suffix
+    glob could pick another mission ending in the same name)."""
     want = f"{MP_MISSION}.fs2".lower()
     for archive in sorted(p for p in fs2.iterdir() if p.suffix.lower() == ".vp"):
         for hit in vp.list_files(str(archive), f"*{MP_MISSION}.fs2")["files"]:
             if Path(hit["path"]).name.lower() != want:
                 continue
             text = vp.read_file(archive, hit["path"]).decode("latin-1")
-            assert text.count("+Red Alert: 0") == 1, \
-                f"{hit['path']} needs one +Red Alert: 0 line (FSO_TEST_MP_MISSION)"
-            mod = scratch.create("multiplayer red alert test")
+            text, n = re.subn(pattern, lambda _: new, text, flags=re.S)
+            assert n == 1, f"{hit['path']} needs one match of {pattern} (FSO_TEST_MP_MISSION)"
+            mod = scratch.create("multiplayer test mission")
             try:
-                Path(mod["dirs"]["missions"], "hra.fs2").write_bytes(
-                    text.replace("+Red Alert: 0", "+Red Alert: 1").encode("latin-1"))
+                Path(mod["dirs"]["missions"], name).write_bytes(text.encode("latin-1"))
             except BaseException:
                 scratch.remove(mod["name"])     # QA CR-11/XFA-8: no folder left on a failure
                 raise

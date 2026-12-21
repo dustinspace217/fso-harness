@@ -82,7 +82,8 @@ S = "s12345678"
 CASES = {
     "launch": dict(mods="MVPS", mission="m.fs2", pilot="existing:P", pilot_source="/tmp/p",
                    skip_movies=True, interactive=True, runtime=600, extra_args=["-window"],
-                   network="real", sound=True, seed=7, campaign="-camp.fc2"),
+                   network="real", sound=True, seed=7, campaign="-camp.fc2",
+                   wait_for_players=3),
     "status": dict(id=S), "stop": dict(id=S), "list_sessions": {}, "cleanup": {},
     "version": {}, "guide": dict(section="-fly"),
     "screenshot": dict(id=S, crop="10x10+0+0", scale=0.5, full=True),

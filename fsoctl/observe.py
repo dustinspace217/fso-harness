@@ -131,7 +131,9 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
     "dropped": True when the copy skips records (a write that kept failing) or was cut off at
     its cap (QA WP-3). The copy lags the live log by up to about a REAL second, which under time
     compression is that many mission seconds (issue #14); the bridge writes it before every lua,
-    sexp and post_event command, the commands that can end the engine. Files are read through
+    sexp and post_event command, the commands that can end the engine. A standalone runs no
+    frames, so its copy is written only when a goal is decided, at 500 records and at the
+    mission's end: one that died mid-mission can lack far more. Files are read through
     safefs (the engine wrote them); a line that is not a JSON record is skipped."""
     sess = session.load(sid)
     if not sess.switches.get("observe"):
