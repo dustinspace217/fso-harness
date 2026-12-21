@@ -36,8 +36,30 @@ _RUN_DEFAULTS = {"pilot_mode": "create", "skip_movies": True, "dismiss_popups": 
 
 
 def _by_name(items: list[dict]) -> dict[str, dict]:
-    """Index a list of {"name": ...} records by name."""
+    """Index a list of {"name": ...} records by name (ships: FSO keeps ship names unique)."""
     return {x["name"]: x for x in items}
+
+
+def _by_occurrence(items: list[dict]) -> dict[tuple[str, int], dict]:
+    """Index goals or events by (name, how many earlier entries share that name). A mission may
+    give two goals or events one name, and the bridge lists each (it tracks them by index);
+    indexed by name alone, all but the last were never compared (issue #84)."""
+    seen: dict[str, int] = {}
+    out = {}
+    for x in items:
+        n = seen.get(x["name"], 0)
+        seen[x["name"]] = n + 1
+        out[(x["name"], n)] = x
+    return out
+
+
+def _entry(kind_fields: dict, key: tuple[str, int], shared: bool) -> dict:
+    """A diff entry naming a goal or event; `occurrence` (0-based) only for a shared name."""
+    name, n = key
+    out = {**kind_fields, "name": name}
+    if shared:
+        out["occurrence"] = n
+    return out
 
 
 def _ship_diffs(name: str, a: dict, b: dict, pos_tol: float, hull_tol: float) -> list[dict]:
@@ -72,6 +94,9 @@ def diff_states(a: dict, b: dict, pos_tol: float = 1.0, hull_tol: float = 1.0) -
     diffs: list[dict] = []
     if a.get("state") != b.get("state"):
         diffs.append({"kind": "state", "a": a.get("state"), "b": b.get("state")})
+    # two snapshots of different missions are never alike, whatever their lists hold (#84)
+    if a.get("mission") != b.get("mission"):
+        diffs.append({"kind": "mission", "a": a.get("mission"), "b": b.get("mission")})
     sa, sb = _by_name(a.get("ships", [])), _by_name(b.get("ships", []))
     for name in sorted(sa.keys() - sb.keys()):
         diffs.append({"kind": "missing_in_b", "name": name})
@@ -80,15 +105,16 @@ def diff_states(a: dict, b: dict, pos_tol: float = 1.0, hull_tol: float = 1.0) -
     for name in sorted(sa.keys() & sb.keys()):
         diffs += _ship_diffs(name, sa[name], sb[name], pos_tol, hull_tol)
     for key, kind in _LISTS[1:]:
-        ga, gb = _by_name(a.get(key, [])), _by_name(b.get(key, []))
-        for name in sorted(ga.keys() - gb.keys()):
-            diffs.append({"kind": "only_in_a", "of": kind, "name": name})
-        for name in sorted(gb.keys() - ga.keys()):
-            diffs.append({"kind": "only_in_b", "of": kind, "name": name})
-        for name in sorted(ga.keys() & gb.keys()):
-            if ga[name]["status"] != gb[name]["status"]:
-                diffs.append({"kind": kind, "name": name, "a": ga[name]["status"],
-                              "b": gb[name]["status"]})
+        ga, gb = _by_occurrence(a.get(key, [])), _by_occurrence(b.get(key, []))
+        shared = {name for name, n in (ga.keys() | gb.keys()) if n > 0}
+        for k in sorted(ga.keys() - gb.keys()):
+            diffs.append(_entry({"kind": "only_in_a", "of": kind}, k, k[0] in shared))
+        for k in sorted(gb.keys() - ga.keys()):
+            diffs.append(_entry({"kind": "only_in_b", "of": kind}, k, k[0] in shared))
+        for k in sorted(ga.keys() & gb.keys()):
+            if ga[k]["status"] != gb[k]["status"]:
+                diffs.append(_entry({"kind": kind, "a": ga[k]["status"], "b": gb[k]["status"]},
+                                    k, k[0] in shared))
     return diffs
 
 

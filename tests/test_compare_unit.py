@@ -43,6 +43,37 @@ def test_diff_states_tolerances_and_changes():
     assert pos["delta"] == pytest.approx(50.0)
 
 
+def test_same_named_goals_are_compared_by_occurrence():
+    # issue #84: indexed by name, only the last of two "Destroy" goals was compared
+    a, b = _state(), _state()
+    a["goals"] = [{"name": "Destroy", "status": "failed"},
+                  {"name": "Destroy", "status": "complete"}]
+    b["goals"] = [{"name": "Destroy", "status": "incomplete"},
+                  {"name": "Destroy", "status": "complete"}]
+    assert compare.diff_states(a, b) == [{"kind": "goal", "a": "failed", "b": "incomplete",
+                                          "name": "Destroy", "occurrence": 0}]
+    # a changed count of same-named entries is a difference too
+    b["goals"] = b["goals"][:1] + [{"name": "Destroy", "status": "complete"}] * 2
+    b["goals"][0]["status"] = "failed"
+    assert compare.diff_states(a, b) == [{"kind": "only_in_b", "of": "goal", "name": "Destroy",
+                                          "occurrence": 2}]
+    # same-named events too; a unique name keeps the old shape (no occurrence field)
+    a["events"] = [{"name": "E", "status": "pending"}] * 2
+    b["events"] = [{"name": "E", "status": "pending"}, {"name": "E", "status": "true"}]
+    b["goals"] = a["goals"]
+    assert compare.diff_states(a, b) == [{"kind": "event", "a": "pending", "b": "true",
+                                          "name": "E", "occurrence": 1}]
+
+
+def test_snapshots_of_different_missions_differ():
+    # issue #84: the mission name was never compared
+    a, b = _state(), _state()
+    a["mission"], b["mission"] = "sm1-01", "sm1-02"
+    assert {"kind": "mission", "a": "sm1-01", "b": "sm1-02"} in compare.diff_states(a, b)
+    b["mission"] = "sm1-01"
+    assert compare.diff_states(a, b) == []
+
+
 def test_identical_states_have_no_diffs():
     a = _state(A=([1, 2, 3], 80.0))
     assert compare.diff_states(a, a) == []
