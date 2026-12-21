@@ -195,6 +195,30 @@ def _untold(m: dict, mp: str) -> str | None:
             "multiplayer game (MULTIPLAYER_MASTER)")
 
 
+def unwritten(cover, kinds=None) -> dict[str, str]:
+    """Return {kind: why} for the kinds of record a session could not write, or not all of: its
+    hook is not installed, or its part in a multiplayer game is not told of them. `cover` holds
+    "hooks" and "mp" as a run's "mission" record does; {} when it says neither (an older
+    bridge). `kinds`: only these. For the readers of a log (observe.events, observe.sitrep,
+    issue #105), where a kind missing from the reply would read as "it did not happen"."""
+    hooks = cover.get("hooks") if isinstance(cover, dict) else None
+    if not isinstance(hooks, dict):
+        return {}
+    mp, out = cover.get("mp"), {}
+    for kind, hook in _HOOK_OF.items():
+        if kinds and kind not in kinds:
+            continue
+        status = hooks.get(hook, "installed")      # not named: an older bridge, nothing to say
+        if status != "installed":
+            out[kind] = f"the {hook} hook is not installed ({status})"
+        elif isinstance(mp, str) and mp not in _TOLD_AS.get(kind, (mp,)):
+            out[kind] = (f"as {mp} this machine is sent only some builtin messages"
+                         if kind == "message" else
+                         f"as {mp} this machine is not told of damage; the one that runs the game "
+                         "is")
+    return out
+
+
 def _unlooked(run: list) -> str | None:
     """Return why this run's log may lack a goal or event change, or None. A change after the
     bridge's last once-a-second pass (the mission's last second, or last few in a mission of

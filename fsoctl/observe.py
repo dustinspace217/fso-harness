@@ -83,7 +83,9 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
     `since` were pushed out (the log keeps the newest 20,000). When the engine is no longer
     running, the records come from the copy the bridge wrote to disk (events_from_files). That
     copy starts at record 1 unless a write failed, so there `since=0` also reports records
-    lost before the first one kept; the live log's oldest kept record is never a loss."""
+    lost before the first one kept; the live log's oldest kept record is never a loss.
+    "not_recorded" {kind: why}, when there is any, names the kinds asked for that this session
+    could not write (or not all of): their absence says nothing (issue #105)."""
     if since < 0 or not 1 <= limit <= _EVENTS_MAX:
         raise HarnessError(EXIT_USAGE, f"since must be >= 0 and limit 1..{_EVENTS_MAX}",
                            "pass the previous reply's next as since")
@@ -94,7 +96,17 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
     args: dict[str, Any] = {"since": since, "limit": limit}
     if kinds:
         args["kinds"] = list(kinds)
-    return game.call(sid, "events", args, timeout=_READ_TIMEOUT)
+    return _say_not_recorded(game.call(sid, "events", args, timeout=_READ_TIMEOUT), kinds)
+
+
+def _say_not_recorded(reply: dict, kinds: list[str] | None = None) -> dict:
+    """Replace the reply's "cover" (what the session's log rests on, from the bridge or the run's
+    "mission" record) with "not_recorded" when it names a kind the session could not write."""
+    from . import checks  # noqa: PLC0415 - checks imports this module
+    missing = checks.unwritten(reply.pop("cover", None), kinds)
+    if missing:
+        reply["not_recorded"] = missing
+    return reply
 
 
 def _events_file_lines(sid: str, base: Path, n: int) -> list[str] | None:
@@ -138,6 +150,7 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
     prev = 0             # the log starts at record 1, so records lost before the first one kept
                          # are a gap like any other (they were not flagged when this was None)
     prev_lines = 0       # lines in the last file read
+    cover = None         # the newest run's "mission" record read: what the log rests on
     for n in range(EVENT_FILES):
         if full:                        # limit reached: the later files are not read (TA-18)
             break
@@ -172,13 +185,15 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
                 gap = True
                 gap_last = max(gap_last or 0, i - 1)
             prev = i
+            cover = rec if rec.get("k") == "mission" else cover
             if i < since:
                 continue
             last_i = i
             if want is None or rec.get("k") in want:
                 out.append(rec)
-    return {"events": out, "next": last_i + 1, "first": first if first is not None else 1,
-            "dropped": gap, "from_files": True, "gap_last": gap_last}
+    return _say_not_recorded(
+        {"events": out, "next": last_i + 1, "first": first if first is not None else 1,
+         "dropped": gap, "from_files": True, "gap_last": gap_last, "cover": cover}, kinds)
 
 
 def damage(sid: str, target: str | None = None, limit: int = 50) -> dict:
@@ -198,11 +213,15 @@ def sitrep(sid: str, radius: float = 5000.0, limit: int = 8) -> dict:
     if radius <= 0 or not 1 <= limit <= _SITREP_MAX:
         raise HarnessError(EXIT_USAGE, f"radius must be > 0 and limit 1..{_SITREP_MAX}",
                            "e.g. --radius 3000 --limit 5")
-    return game.call(sid, "sitrep", {"radius": radius, "limit": limit}, timeout=_READ_TIMEOUT)
+    # of the kinds its `recent` list shows (the bridge's sitrep handler)
+    return _say_not_recorded(
+        game.call(sid, "sitrep", {"radius": radius, "limit": limit}, timeout=_READ_TIMEOUT),
+        ["death", "message", "player_lethal_hit", "arrive", "depart"])
 
 
 def summary(sid: str) -> dict:
-    """Return the run's outcome: termination, goals, mission time, seed, frames, trace size."""
+    """Return the run's outcome: termination (termination_note: why it may miss the player's
+    death), goals, mission time, seed, frames, trace size."""
     _require_observe(sid)
     return game.call(sid, "summary", {}, timeout=_READ_TIMEOUT)
 

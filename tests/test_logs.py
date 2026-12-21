@@ -100,6 +100,18 @@ def test_read_counts_problems_over_the_whole_log(tmp_runtime, monkeypatch):
     assert out["lines"] == ["Error: e299", "noise"] and "truncated_to_last_bytes" not in out
 
 
+@pytest.mark.parametrize("text, debug, noted", [
+    ("all quiet\n", False, True), ("Error: x\n", False, False), ("all quiet\n", True, False)])
+def test_no_problems_from_a_release_build_is_not_none_happened(tmp_runtime, text, debug, noted):
+    # issue #105: warnings and asserts are compiled out of a release build
+    s = _log_session(tmp_runtime, text)
+    if debug:
+        fso = session.prefs_dir(s) / logs.REL["fso"]
+        fso.parent.mkdir(parents=True, exist_ok=True)
+        fso.write_text(text, encoding="utf-8")
+    assert ("problems_note" in logs.read(s.id, source="engine")) is noted
+
+
 def test_read_past_the_hard_limit_says_it_counted_only_the_end(tmp_runtime, monkeypatch):
     monkeypatch.setattr(logs, "_READ_MAX", 100)
     s = _log_session(tmp_runtime, "".join(f"Error: e{i:03d}\n" for i in range(300)))

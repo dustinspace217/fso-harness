@@ -467,8 +467,13 @@ local function handle_popup()
 	-- dismissing it abandons the join (probe-results 21.1), so dismiss_popups leaves it alone.
 	-- An explicit answer_popup still works, which is how an agent cancels a stuck join.
 	-- Prefix match (QA XFK-4): a build that changes the text's casing or punctuation must not
-	-- turn the guard into a join-cancel loop.
-	local joining = H.popup ~= nil and string.sub(H.popup, 1, 7) == "Joining"
+	-- turn the guard into a join-cancel loop. A translated game shows its own text for the box
+	-- (XSTR 1500, multiui.cpp), so that one is looked for too (issue #105).
+	local joining = false
+	if choice == nil and H.popup ~= nil then
+		local own = ba.XSTR("Joining netgame", 1500, false)
+		joining = string.sub(H.popup, 1, 7) == "Joining" or string.sub(H.popup, 1, #own) == own
+	end
 	if choice == nil and H.switches.dismiss_popups and not joining then
 		choice = 0
 	end
@@ -3252,8 +3257,17 @@ function H.read_events(since, limit, kinds)
 	         open_damage = open }
 end
 
+-- What this session's log rests on: the hooks' status and this machine's part in the run's game
+-- (nil before a run). fsoctl turns it into the reply's `not_recorded` (checks.unwritten, which
+-- has the one table of kinds and hooks) and does not pass it on.
+local function cover()
+	return { hooks = H.hooks_status, mp = H.run_mark.mp }
+end
+
 H.handlers.events = function(args)
-	return H.read_events(args.since, args.limit, args.kinds)
+	local out = H.read_events(args.since, args.limit, args.kinds)
+	out.cover = cover()
+	return out
 end
 
 H.handlers.damage = function(args)
@@ -3393,6 +3407,7 @@ H.handlers.sitrep = function(args)
 		{ "death", "message", "player_lethal_hit", "goal", "collision", "arrive", "depart" })
 	local n = #recent.events
 	for i = math.max(1, n - 9), n do out.recent[#out.recent + 1] = recent.events[i] end
+	out.cover = cover()
 	return out
 end
 
@@ -3406,10 +3421,16 @@ H.handlers.summary = function()
 	end
 	local term = H.termination
 	if not term then term = mn.isInMission() and "running" or "not_in_mission" end
+	-- without the death hook a run the player died in reads "running", then "mission_end"
+	local death, note = H.hooks_status["On Ship Death Started"], json.null
+	if term ~= "player_died" and term ~= "not_in_mission" and death ~= "installed" then
+		note = "the player's death would not show here: the On Ship Death Started hook is not "
+			.. "installed (" .. tostring(death) .. ")"
+	end
 	return { schema = 1, mission = H.run_name(), seed = H.switches.seed or json.null,
 	         fixed_dt = json.null, max_sim_time = json.null,
 	         simulated_seconds = now_t() or json.null, time_limit_reached = false,
-	         termination = term, goals = goals, gameplay_frames = H.gameplay_frames,
+	         termination = term, termination_note = note, goals = goals, gameplay_frames = H.gameplay_frames,
 	         events_logged = H.evlog.next - 1, events_on_disk = H.evfile.written,
 	         events_on_disk_full = H.evfile.full, trace_checkpoints = H.trace.n }
 end

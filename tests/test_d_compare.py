@@ -164,7 +164,20 @@ def test_unreadable_hull_or_position_does_not_crash_the_diff():
     b["ships"][0]["pos"] = None
     kinds = sorted(d["kind"] for d in compare.diff_states(a, b))
     assert kinds == ["hull", "position"]
-    assert compare.diff_states(b, b) == []
+    # nothing can be said when neither run could read it: no difference, and not "identical"
+    assert compare.diff_states(b, b) == [
+        {"kind": "unread", "of": "position", "name": "Alpha 1"},
+        {"kind": "unread", "of": "hull", "name": "Alpha 1"}]
+
+
+def test_a_ship_neither_run_could_read_is_not_identical(fake_runs):
+    a, b = _state(), _state()
+    a["ships"][0]["hull_pct"] = b["ships"][0]["hull_pct"] = None
+    fake_runs({"t": a}, {"t": b})
+    r = _compare()
+    assert r["identical_within_tolerance"] is False and r["states_identical"] is False
+    assert len(r["not_identical_because"]) == 1
+    assert r["not_identical_because"][0].startswith("t: not compared, Alpha 1:"), r
 
 
 def test_ship_list_without_a_truncation_flag_is_not_certified(fake_runs):
@@ -442,7 +455,7 @@ def test_an_unread_part_is_named_as_not_compared_not_as_a_difference():
     assert r["identical_within_tolerance"] is False and r["states_identical"] is False
     assert r["not_identical_because"] == [
         "t: not compared, Wave: the later events of a shared name (the engine reads the first "
-        "one's status only), or a status neither run could read"]
+        "one's status only), or a value neither run could read"]
     # a status_unknown entry is "not compared" too (G84-11 a), and names are listed once each
     # and capped (G84-10 b, G84-11 c)
     snap["state_diffs"] = [{"kind": "status_unknown", "of": "event", "name": f"E{n:02} (x)"}
@@ -453,7 +466,7 @@ def test_an_unread_part_is_named_as_not_compared_not_as_a_difference():
     assert "more" not in why10[0] and "E09 (x)" in why10[0]
     assert why == ["t: not compared, " + ", ".join(f"E{n:02} (x)" for n in range(10)) +
                    " and 2 more: the later events of a shared name (the engine reads the first "
-                   "one's status only), or a status neither run could read"]
+                   "one's status only), or a value neither run could read"]
     snap["state_diffs"].append({"kind": "event", "name": "E", "a": "pending", "b": "true"})
     r = compare._verdict(a, b, {"t": snap}, compare._DEFAULT_TOL)
     assert r["not_identical_because"][0] == "t: 1 state difference(s)"

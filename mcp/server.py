@@ -413,7 +413,8 @@ def screenshot(id: str, crop: str | None = None, scale: float | None = None,
 
 @mcp.tool()
 def log(id: str, source: str = "auto", tail: int = 200, grep: str | None = None) -> str:
-    """Tail the session log (source auto|engine|fso) and list warnings/errors/asserts."""
+    """Tail the session log (source auto|engine|fso) and list warnings/errors/asserts
+    (problems_note: a release build writes no warnings or asserts at all)."""
     return _ctl("log", f"--source={source}", f"--tail={tail}", *_opt("grep", grep), *_pos(id))
 
 
@@ -613,7 +614,8 @@ def bridge_info(id: str) -> str:
 def sitrep(id: str, radius: float = 5000.0, limit: int = 8) -> str:
     """The player's situation in one small reply: hull, shields, energy, afterburner, ammo,
     target; hostiles within radius (nearest first, targeting_me); missiles homing on the player
-    with eta; goals; the last few events (deaths, messages, hits, goals)."""
+    with eta; goals; the last few events (deaths, messages, hits, goals; not_recorded as in
+    `events`)."""
     return _ctl("sitrep", f"--radius={radius}", f"--limit={limit}", *_pos(id), timeout=60)
 
 
@@ -625,7 +627,8 @@ def events(id: str, since: int = 0, limit: int = 200, kinds: list[str] | None = 
     mission_end, final_look (the last look at goals and events was taken), closing_look (a stop
     or quit the engine closes no mission for, e.g. from the pause screen, looked once more),
     events_unwatched (once a run each: events whose names cannot be read, and events that
-    share a name); each with frame f and mission time t."""
+    share a name); each with frame f and mission time t. not_recorded {kind: why}: kinds this
+    session could not write, so their absence says nothing."""
     k = [f"--kinds={','.join(kinds)}"] if kinds else []
     return _ctl("events", f"--since={since}", f"--limit={limit}", *k, *_pos(id), timeout=60)
 
@@ -650,7 +653,8 @@ def damage(id: str, target: str | None = None, limit: int = 50) -> str:
 
 @mcp.tool()
 def summary(id: str) -> str:
-    """The run's outcome: termination (running, player_died, mission_end),
+    """The run's outcome: termination (running, player_died, mission_end; termination_note
+    when the player's death could not show),
     goals, simulated seconds, seed, gameplay frames, events logged, trace checkpoints taken
     (running: up to a real second more than the trace files hold; trace_status and diverge
     write them first)."""

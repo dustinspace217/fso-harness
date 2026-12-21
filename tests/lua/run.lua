@@ -1402,6 +1402,12 @@ test("dismiss_popups_leaves_the_joining_netgame_box_alone", function(W)
 	W.popup_text = "Joining netgame"
 	frames(H, 3, true)
 	eq(#W.submits, 0, "the join box is not answered")
+	-- a translated game shows its own text for the box (issue #105)
+	local english = ba.XSTR
+	ba.XSTR = function(text, id, t) return id == 1500 and "Trete Netzspiel bei" or english(text, id, t) end
+	W.popup_text = "Trete Netzspiel bei"
+	frames(H, 3, true)
+	eq(#W.submits, 0, "nor is a translated one")
 	W.popup_text = "Some other box"
 	frames(H, 1, true)
 	eq(#W.submits, 1, "other boxes still are")
@@ -4302,6 +4308,8 @@ test("sitrep_lists_threats_incoming_and_the_player", function(W)
 	local H = boot(W, { hooks = ALL_HOOKS })
 	fire(W, "On Ship Death Started", { Ship = friend })
 	local r = call(W, H, 1, "sitrep").result
+	eq(r.cover.mp, "SINGLEPLAYER", "what its recent list rests on")
+	eq(type(r.cover.hooks), "table", "and the hooks")
 	local p = r.player
 	eq(p.hull_pct, 50, "hull"); eq(p.shield_pct, 75, "shields"); eq(p.weapon_energy_pct, 80, "energy")
 	eq(p.afterburner_pct, 25, "afterburner"); eq(p.countermeasures, 12, "countermeasures")
@@ -4330,7 +4338,33 @@ test("summary_has_the_sim_result_shape", function(W)
 	eq(r.trace_checkpoints, 1, "trace")
 	W.in_mission = false
 	W.state = "GS_STATE_MAIN_MENU"
-	eq(call(W, H, 2, "summary").result.termination, "not_in_mission", "outside a mission")
+	local out = call(W, H, 2, "summary").result
+	eq(out.termination, "not_in_mission", "outside a mission")
+	eq(out.termination_note, nil, "nothing to say there")
+end)
+
+test("summary_says_when_a_players_death_would_not_show", function(W)
+	-- issue #105: without the death hook a run the player died in reads "running"
+	local H = boot(W, { hooks = ALL_HOOKS })
+	frames(H, 2)
+	eq(call(W, H, 1, "summary").result.termination_note, nil, "the hook is there")
+	local some = {}
+	for _, h in ipairs(ALL_HOOKS) do
+		if h ~= "On Ship Death Started" then some[#some + 1] = h end
+	end
+	H = boot(W, { hooks = some })
+	frames(H, 2)
+	local r = call(W, H, 2, "summary").result
+	eq(r.termination, "running", "as far as it can tell")
+	has(r.termination_note, "On Ship Death Started hook is not installed (not found", "and why")
+end)
+
+test("events_carry_what_the_log_rests_on", function(W)
+	W.mp_status = "MULTIPLAYER_CLIENT"
+	local H = boot(W, { multi_role = "client", hooks = ALL_HOOKS })
+	frames(H, 2)
+	local c = call(W, H, 1, "events", {}).result.cover
+	eq(c.mp, "MULTIPLAYER_CLIENT", "its part"); eq(c.hooks["On Ship Damage"], "installed", "its hooks")
 end)
 
 test("heartbeat_counts_gameplay_frames", function(W)

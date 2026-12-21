@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import channel, features, game, launcher, observe, paths, record, session
+from fsoctl import channel, checks, features, game, launcher, observe, paths, record, session
 from fsoctl.errors import EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
 from fsoctl.platform import safefs
 from tests.fake_bridge import FakeBridge
@@ -669,10 +669,61 @@ def test_replay_lists_the_holds_the_bridge_released_off_their_moment(monkeypatch
     monkeypatch.setattr(observe, "events", events)
     got = record._released_late("s1")
     assert asked == [("s1", 0, ["hold_released_late", "hold_expired", "hold_released_by_time"])]
-    assert got == [{"k": "hold_expired", "seq": 9, "epoch": None, "run_epoch": None,
-                    "hold_t": None, "t": 3.0},
-                   {"k": "hold_released_by_time", "seq": 10, "epoch": None, "run_epoch": None,
-                    "hold_t": 2.5, "t": 4.0}]           # the recorded time kept (FR5-2)
+    assert got == {"released_late": [
+        {"k": "hold_expired", "seq": 9, "epoch": None, "run_epoch": None, "hold_t": None,
+         "t": 3.0},
+        {"k": "hold_released_by_time", "seq": 10, "epoch": None, "run_epoch": None,
+         "hold_t": 2.5, "t": 4.0}]}                     # the recorded time kept (FR5-2)
+
+
+def test_a_replay_whose_log_could_not_be_read_does_not_say_none_was_late(monkeypatch):
+    def events(*_a):
+        raise HarnessError(7, "events file 0 is unusable")
+    monkeypatch.setattr(observe, "events", events)
+    assert record._released_late("s1") == {"released_late": None,
+                                           "released_late_unread": "events file 0 is unusable"}
+
+
+def _mission(mp="SINGLEPLAYER", **hooks):
+    """A run's "mission" record of a session with every hook but those given otherwise."""
+    return {"i": 1, "k": "mission", "mp": mp,
+            "hooks": {**dict.fromkeys(set(checks._HOOK_OF.values()), "installed"), **hooks}}
+
+
+@pytest.mark.parametrize("record_, kinds, want", [
+    (_mission(), None, set()),
+    (_mission("MULTIPLAYER_CLIENT"), None, {"damage", "player_lethal_hit", "message"}),
+    (_mission("MULTIPLAYER_MASTER"), None, {"message"}),
+    (_mission("MULTIPLAYER_CLIENT"), ["damage", "death"], {"damage"}),
+    (_mission(**{"On Message Received": "not found in this build's file"}), None, {"message"}),
+    ({"i": 1, "k": "mission"}, None, set())])                  # an older bridge: nothing to say
+def test_a_stopped_sessions_events_name_the_kinds_it_could_not_write(tmp_runtime, monkeypatch,
+                                                                     record_, kinds, want):
+    # issue #105: the run's own record says it; read even when the page starts after it
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    s = _s()
+    _channel_file(s, "events-0000.txt", json.dumps(record_) + "\n"
+                  + json.dumps({"i": 2, "k": "hud"}) + "\n")
+    for since in (0, 2):
+        r = observe.events(s.id, since, 200, kinds)
+        assert set(r.get("not_recorded", {})) == want and "cover" not in r, r
+        assert ("not_recorded" in r) is bool(want)
+
+
+def test_a_running_sessions_events_and_sitrep_name_them_too(tmp_runtime, monkeypatch):
+    m = _mission("MULTIPLAYER_CLIENT", **{"On Ship Depart": "failed: x"})
+    monkeypatch.setattr(launcher, "alive", lambda sess: True)
+    monkeypatch.setattr(observe.game, "call", lambda *_a, **_k: {
+        "events": [], "next": 1, "cover": {"hooks": m["hooks"], "mp": m["mp"]}})
+    s = _s()
+    r = observe.events(s.id)
+    assert set(r["not_recorded"]) == {"damage", "player_lethal_hit", "message", "depart"}
+    assert r["not_recorded"]["depart"] == "the On Ship Depart hook is not installed (failed: x)"
+    assert "cover" not in r
+    # sitrep: of the kinds its recent list shows
+    assert set(observe.sitrep(s.id)["not_recorded"]) == {"player_lethal_hit", "message", "depart"}
+    monkeypatch.setattr(observe.game, "call", lambda *_a, **_k: {"events": []})   # an older bridge
+    assert observe.events(s.id) == {"events": []}
 
 
 def test_a_stopped_sessions_events_say_when_the_disk_copy_is_incomplete(tmp_runtime, monkeypatch):

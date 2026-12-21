@@ -107,7 +107,9 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   frame `f` and mission time `t`. `kinds` filters. After the engine stops or crashes, `events`
   reads the copy the bridge kept on disk (`from_files: true`, up to about a real second behind:
   under time compression that is more mission time, except before `lua`, `sexp` or
-  `post_event`, which write it first).
+  `post_event`, which write it first). `not_recorded` names the kinds this session could not
+  write, or not all of, and why (a hook its build lacks, a multiplayer client): one of those
+  missing from the reply says nothing. `sitrep` has it for its own list of events.
 - **Where you stand:** `sitrep`: hull, shields, energy, afterburner, ammo, target; hostiles in
   range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
   events. Cheaper than `state` for a fighter's-eye view.
@@ -129,7 +131,8 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   met by the first matching hit after the call,
   and `detail.hit` is that hit (works as `advance`'s `until_kind` too).
 - **How it ended:** `summary`: `termination` (running, player_died, mission_end),
-  goals, simulated seconds, seed.
+  goals, simulated seconds, seed. `termination_note` says when the player's death could not
+  show there (no On Ship Death Started hook).
 
 Deaths, arrivals, departures, subsystems, messages and damage come from engine hooks the build
 must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, "not in this

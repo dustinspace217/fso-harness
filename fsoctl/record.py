@@ -549,7 +549,7 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,  # no
             "skipped": skipped, "uncertain": uncertain,
             "repeatability": launched.get("repeatability"),
             "warnings": launched.get("warnings") or [],
-            "released_late": _released_late(new) if held_n else [], "note": REPLAY_NOTE}
+            **(_released_late(new) if held_n else {"released_late": []}), "note": REPLAY_NOTE}
 
 
 def require_seed(source_sid: str, binary: str | None = None) -> None:
@@ -584,19 +584,21 @@ def _hook_names(sess: session.Session) -> set | None:
     return {h for h in hooks if isinstance(h, str)} if isinstance(hooks, list) else None
 
 
-def _released_late(sid: str) -> list:
-    """Return the bridge's records of holds it released or dropped off their moment: run in a later
-    run of the mission than recorded (hold_released_late), released by their time with no popup up
-    (hold_released_by_time), or expired (hold_expired). Empty when
-    the bridge has no event log; replay's own outcome does not depend on this read (QA FR1-4)."""
+def _released_late(sid: str) -> dict:
+    """Return {"released_late": records}: the holds the bridge released or dropped off their
+    moment: run in a later run of the mission than recorded (hold_released_late), released by
+    their time with no popup up (hold_released_by_time), or expired (hold_expired). When the log
+    could not be read the value is None and "released_late_unread" says why (issue #105);
+    replay's own outcome does not depend on this read (QA FR1-4)."""
     from . import observe  # noqa: PLC0415 - observe -> channel -> this module
     try:
         r = observe.events(sid, 0, 200, ["hold_released_late", "hold_expired",
                                          "hold_released_by_time"])
-    except HarnessError:
-        return []
-    return [{k: e.get(k) for k in ("k", "seq", "epoch", "run_epoch", "hold_t", "t")}
-            for e in r["events"]]
+    except HarnessError as e:
+        return {"released_late": None, "released_late_unread": e.message}
+    return {"released_late": [
+        {k: e.get(k) for k in ("k", "seq", "epoch", "run_epoch", "hold_t", "t")}
+        for e in r["events"]]}
 
 
 def _cfg_journal(p: argparse.ArgumentParser) -> None:

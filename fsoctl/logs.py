@@ -26,6 +26,8 @@ from .errors import EXIT_NOT_FOUND, EXIT_USAGE, HarnessError
 from .platform import safefs
 
 _TAIL_MAX = 5000
+_RELEASE_NOTE = ("no debug log: a release build writes no warnings or asserts, so none here does "
+                 "not mean there were none; a debug build shows them")
 # Bytes of a log scanned at most. Below it, problems are counted over the whole log, as before
 # (QA CR2-2: a 32 MiB tail read had made problems_total a tail count). Above it only the last
 # _READ_MAX bytes are scanned and the result says so (truncated_to_last_bytes). The scan streams
@@ -107,7 +109,8 @@ def read(sid: str, source: str = "auto", tail: int = 200, grep: str | None = Non
     last _READ_MAX bytes when it is larger (then truncated_to_last_bytes is set).
 
     source: "engine" (stdout/stderr), "fso" (debug-build log) or "auto" (fso if it exists).
-    problems holds the first PROBLEMS_MAX; problems_total counts all of them.
+    problems holds the first PROBLEMS_MAX; problems_total counts all of them. problems_note:
+    none were found, and the session's build writes no warnings or asserts anywhere (issue #105).
     """
     sess = session.load(sid)
     if source == "auto":
@@ -129,6 +132,8 @@ def read(sid: str, source: str = "auto", tail: int = 200, grep: str | None = Non
         raise HarnessError(EXIT_NOT_FOUND, f"the {source} log cannot be read: {e}",
                            "it is no longer a plain file") from None
     out = {"source": source, "lines": kept, "problems": found, "problems_total": total}
+    if not total and not exists(sess, "fso"):
+        out["problems_note"] = _RELEASE_NOTE
     if skip:
         out["truncated_to_last_bytes"] = _READ_MAX
     return out
