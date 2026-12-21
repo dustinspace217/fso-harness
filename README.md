@@ -481,8 +481,8 @@ see `fsoctl/scenario.py`.
 list: unknown library functions, colon calls on the no-self `control_info` functions, and any
 capitalised field or method that no class or library in the build's API has are refused (exit 7)
 instead of aborting the engine. So is a real field on the wrong kind of handle, where the code
-itself says what the handle is (`mn.Weapons[1].Name`); a handle that came in as a parameter, from
-a call or through `Target` is not followed. The reply's `lua_check` says whether the check ran.
+itself says what the handle is (`mn.Weapons[1].Name`, or a `local` holding that); a handle from a
+global, a parameter, a call or `Target` is not followed. The reply's `lua_check` says whether the check ran.
 
 ## Example: a scripted pilot
 

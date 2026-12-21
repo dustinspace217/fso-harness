@@ -4,8 +4,8 @@ The examples run only inside the engine, so their behaviour is measured with the
 (examples/pilot/README.md). What can be checked without an engine is checked: the Lua parses
 (luajit, which shares the engine's Lua 5.1 grammar), every library function it calls exists in this
 build's API (lua_check, when an api_docs cache is present), and the docs were finished.
-Honest limit: none of this sees fields or methods on handles (`ship.Foo`, `w:bar()`); a misspelt
-handle field still passes here and aborts the engine (probe-results section 22).
+Honest limit: a field or method that exists on some other kind of handle passes here unless the
+code itself says what the handle is (lua_types), and aborts the engine (probe-results section 22).
 """
 import re
 import shutil
