@@ -171,12 +171,13 @@ def diff_states(a: dict, b: dict, pos_tol: float = 1.0, hull_tol: float = 1.0) -
     entry present in one run only (a goal that exists in one build only is exactly the kind of
     change a comparison is for). Where a name is shared, goal and event entries also carry
     "occurrence": 0-based, in list order (issue #84). {"kind": "renamed", "of": "event", "a",
-    "b"} is an event whose name changed only in case: a difference. Two entries say instead that
+    "b"} is an event whose name changed only in case: a difference. Three entries say instead that
     part of the state could NOT be compared (_NOT_COMPARED), so such a comparison is never
     "identical" either: {"kind": "event_name_shared", "name", "count": {"a", "b"}} once per
     event name that more than one event carries (ASCII case ignored), because the bridge reads
     an event's status by name and the engine answers for the first, so the later ones' statuses
-    are copies; and {"kind": "status_unknown", "of", "name"} where neither run could read it.
+    are copies; {"kind": "status_unknown", "of", "name"} where neither run could read it; and
+    {"kind": "unread", "of": "position" | "hull", "name"} for a ship neither run could read.
     """
     diffs: list[dict] = []
     if a.get("state") != b.get("state"):

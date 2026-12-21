@@ -100,16 +100,32 @@ def test_read_counts_problems_over_the_whole_log(tmp_runtime, monkeypatch):
     assert out["lines"] == ["Error: e299", "noise"] and "truncated_to_last_bytes" not in out
 
 
-@pytest.mark.parametrize("text, debug, noted", [
-    ("all quiet\n", False, True), ("Error: x\n", False, False), ("all quiet\n", True, False)])
-def test_no_problems_from_a_release_build_is_not_none_happened(tmp_runtime, text, debug, noted):
-    # issue #105: warnings and asserts are compiled out of a release build
-    s = _log_session(tmp_runtime, text)
-    if debug:
-        fso = session.prefs_dir(s) / logs.REL["fso"]
-        fso.parent.mkdir(parents=True, exist_ok=True)
-        fso.write_text(text, encoding="utf-8")
-    assert ("problems_note" in logs.read(s.id, source="engine")) is noted
+@pytest.mark.parametrize("role, kind, name", [
+    (None, "game", "fs2_open.log"), ("client", "game", "fs2_open.log"),
+    ("standalone", "game", "fs2_standalone.log"), (None, "qtfred", "fred2_open.log")])
+def test_the_debug_log_has_the_name_the_engine_gives_it(tmp_runtime, role, kind, name):
+    # osapi/outwnd.cpp; without it a release build may have left warnings out (issue #105)
+    s = _log_session(tmp_runtime, "Error: from the engine\n")
+    s.role, s.kind = role, kind
+    session.save(s)
+    r = logs.read(s.id)
+    assert r["source"] == "engine" and r["problems_total"] == 1
+    assert r["problems_note"] == ("no debug log: a release build leaves out most warnings and "
+                                  "every assert")
+    fso = session.prefs_dir(s) / "data" / name
+    fso.parent.mkdir(parents=True, exist_ok=True)
+    fso.write_text("all quiet\n", encoding="utf-8")
+    assert logs.sources(s)["fso"] == fso
+    r = logs.read(s.id)
+    assert r["source"] == "fso" and r["lines"] == ["all quiet"] and "problems_note" not in r
+    assert "problems_note" not in logs.read(s.id, source="engine")
+
+
+def test_a_log_sent_to_the_output_is_not_called_missing(tmp_runtime):
+    s = _log_session(tmp_runtime, "all quiet\n")
+    s.extra_args = ["-stdout_log"]
+    session.save(s)
+    assert "problems_note" not in logs.read(s.id)
 
 
 def test_read_past_the_hard_limit_says_it_counted_only_the_end(tmp_runtime, monkeypatch):

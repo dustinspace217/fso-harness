@@ -20,6 +20,7 @@ import argparse
 import json
 import math
 import secrets
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -584,21 +585,30 @@ def _hook_names(sess: session.Session) -> set | None:
     return {h for h in hooks if isinstance(h, str)} if isinstance(hooks, list) else None
 
 
+_LATE_MAX = 200
+
+
 def _released_late(sid: str) -> dict:
     """Return {"released_late": records}: the holds the bridge released or dropped off their
     moment: run in a later run of the mission than recorded (hold_released_late), released by
     their time with no popup up (hold_released_by_time), or expired (hold_expired). When the log
-    could not be read the value is None and "released_late_unread" says why (issue #105);
-    replay's own outcome does not depend on this read (QA FR1-4)."""
+    could not be read the value is None, and when records of it are lost or left out the list may
+    be short: "released_late_unread" says why (issue #105). Replay's own outcome does not depend
+    on this read (QA FR1-4), so nothing it can raise gets out."""
     from . import observe  # noqa: PLC0415 - observe -> channel -> this module
     try:
-        r = observe.events(sid, 0, 200, ["hold_released_late", "hold_expired",
+        r = observe.events(sid, 0, _LATE_MAX, ["hold_released_late", "hold_expired",
                                          "hold_released_by_time"])
-    except HarnessError as e:
-        return {"released_late": None, "released_late_unread": e.message}
-    return {"released_late": [
+    except (HarnessError, OSError, subprocess.SubprocessError) as e:
+        return {"released_late": None, "released_late_unread": getattr(e, "message", str(e))}
+    out: dict = {"released_late": [
         {k: e.get(k) for k in ("k", "seq", "epoch", "run_epoch", "hold_t", "t")}
         for e in r["events"]]}
+    if r["dropped"] or r["first"] > 1:
+        out["released_late_unread"] = "the event log has lost records, so one may be missing"
+    elif len(r["events"]) >= _LATE_MAX:
+        out["released_late_unread"] = f"only the first {_LATE_MAX} are listed"
+    return out
 
 
 def _cfg_journal(p: argparse.ArgumentParser) -> None:

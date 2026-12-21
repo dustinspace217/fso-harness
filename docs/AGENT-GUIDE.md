@@ -29,8 +29,8 @@ Always `stop` sessions you started.
    For a branch you do not trust add `"network": "sandbox"` to `launch`; without it both run as you.
 3. Look at `state_diffs` (ship list, goals, events are the strong signals; positions drift a
    little between any two runs) and `image.mean_abs_diff` plus the diff image.
-   `event_name_shared` and `status_unknown` entries are not differences but parts neither run
-   could read (`not_identical_because` lists them on their own line); retail SM1-01 always has
+   `event_name_shared`, `status_unknown` and `unread` entries are not differences but parts
+   neither run could read (`not_identical_because` lists them on their own line); retail SM1-01 always has
    two, so no comparison of it is "identical".
 
 ## Check a rendering bug on Vulkan
@@ -38,8 +38,8 @@ Always `stop` sessions you started.
 1. Make sure `VK_ICD_FILENAMES` points at the GPU's Vulkan ICD and the build has Vulkan.
 2. `renderer_compare` with a scenario that reaches the scene in question. The result says which
    renderer each run really used (`renderers`), so a silent fallback cannot fool you.
-   `event_name_shared` and `status_unknown` entries in `state_diffs` are parts neither run could
-   read, not renderer differences (SM1-01 always has two).
+   `event_name_shared`, `status_unknown` and `unread` entries in `state_diffs` are parts neither
+   run could read, not renderer differences (SM1-01 always has two).
 
 ## Write and check a mission or a table in a scratch mod
 
@@ -108,8 +108,9 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   reads the copy the bridge kept on disk (`from_files: true`, up to about a real second behind:
   under time compression that is more mission time, except before `lua`, `sexp` or
   `post_event`, which write it first). `not_recorded` names the kinds this session could not
-  write, or not all of, and why (a hook its build lacks, a multiplayer client): one of those
-  missing from the reply says nothing. `sitrep` has it for its own list of events.
+  write, or not all of, and why (a hook its build lacks, a multiplayer client, a standalone):
+  one of those missing from the reply does not mean it did not happen. `sitrep` and `advance`
+  have it too.
 - **Where you stand:** `sitrep`: hull, shields, energy, afterburner, ammo, target; hostiles in
   range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
   events. Cheaper than `state` for a fighter's-eye view.

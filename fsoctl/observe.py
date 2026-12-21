@@ -85,7 +85,8 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
     copy starts at record 1 unless a write failed, so there `since=0` also reports records
     lost before the first one kept; the live log's oldest kept record is never a loss.
     "not_recorded" {kind: why}, when there is any, names the kinds asked for that this session
-    could not write (or not all of): their absence says nothing (issue #105)."""
+    could not write, or not all of (the reason says which): one of those missing here does not
+    mean it did not happen (issue #105)."""
     if since < 0 or not 1 <= limit <= _EVENTS_MAX:
         raise HarnessError(EXIT_USAGE, f"since must be >= 0 and limit 1..{_EVENTS_MAX}",
                            "pass the previous reply's next as since")
@@ -99,11 +100,12 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
     return _say_not_recorded(game.call(sid, "events", args, timeout=_READ_TIMEOUT), kinds)
 
 
-def _say_not_recorded(reply: dict, kinds: list[str] | None = None) -> dict:
+def _say_not_recorded(reply: dict, kinds: list[str] | None = None,
+                      standalone: bool = False) -> dict:
     """Replace the reply's "cover" (what the session's log rests on, from the bridge or the run's
     "mission" record) with "not_recorded" when it names a kind the session could not write."""
     from . import checks  # noqa: PLC0415 - checks imports this module
-    missing = checks.unwritten(reply.pop("cover", None), kinds)
+    missing = checks.unwritten(reply.pop("cover", None), kinds, standalone)
     if missing:
         reply["not_recorded"] = missing
     return reply
@@ -134,7 +136,8 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
     sexp and post_event command, the commands that can end the engine. A standalone runs no
     frames, so its copy is written only when a goal is decided, at 500 records and at the
     mission's end: one that died mid-mission can lack far more. Files are read through
-    safefs (the engine wrote them); a line that is not a JSON record is skipped."""
+    safefs (the engine wrote them); a line that is not a JSON record is skipped. "not_recorded"
+    goes by the newest "mission" record read, so a page that ends before the first has none."""
     sess = session.load(sid)
     if not sess.switches.get("observe"):
         raise HarnessError(EXIT_REFUSED, f"session {sid} was launched by an fsoctl whose bridge "
@@ -195,7 +198,8 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
                 out.append(rec)
     return _say_not_recorded(
         {"events": out, "next": last_i + 1, "first": first if first is not None else 1,
-         "dropped": gap, "from_files": True, "gap_last": gap_last, "cover": cover}, kinds)
+         "dropped": gap, "from_files": True, "gap_last": gap_last, "cover": cover}, kinds,
+        sess.role == "standalone")
 
 
 def damage(sid: str, target: str | None = None, limit: int = 50) -> dict:
@@ -341,7 +345,7 @@ def _cancel_advance(sess: session.Session, err: HarnessError) -> HarnessError:
             # The advance answered after all: its result is here (QA WP-1). Cut short by the
             # cancel, it ran only part of its time, and the rest wants a larger timeout; ended on
             # its own, running it again would run the mission further (QA FR4-3).
-            details["late_result"] = late["result"]
+            details["late_result"] = _say_not_recorded(late["result"])
             if late["result"].get("stopped_because") in ("cancelled", "expired"):
                 hint = ("it ran details.late_result.ran_seconds before the cancel; advance the "
                         "rest with a larger timeout")
@@ -416,7 +420,7 @@ def advance(sid: str, req: Advance) -> dict:
                    else ADVANCE_UNTIL_ONLY_SEC)
     try:
         args["deadline_sec"] = timeout + game._DEADLINE_SLACK_SEC   # the bridge's own bound
-        return game.call(sid, "advance", args, timeout=timeout)
+        return _say_not_recorded(game.call(sid, "advance", args, timeout=timeout))
     except HarnessError as e:
         if e.code != EXIT_TIMEOUT or e.details.get("fate") != "taken_unknown":
             raise

@@ -8,6 +8,7 @@ it on a timeout; advance and the read verbs check their arguments before the bri
 diverge finds the first second two traces differ.
 """
 import json
+import subprocess
 
 from pathlib import Path
 
@@ -154,14 +155,19 @@ def test_replay_holds_gameplay_actions_and_syncs_before_input(tmp_runtime, monke
     monkeypatch.setattr(record, "_issue", lambda sid, kind, args: issued.append((kind, held())))
     monkeypatch.setattr(game, "call", lambda sid, cmd, args=None, timeout=10:
                         issued.append((cmd, held())))
+    def broken(*_a):
+        raise HarnessError(EXIT_REFUSED, "log broken")
+    monkeypatch.setattr(observe, "events", broken)
     r = record.replay(src.id, speed=1000)
     assert r["repeatability"] == {"level": "seeded"}         # the replay's own run (FR9-4)
     assert r["warnings"] == ["seed 7 was not passed"]      # and what its launch said (#31)
+    assert r["released_late"] is None and "log broken" in r["released_late_unread"]      # #105
     assert (r["held"], r["align"], r["replayed"]) == (2, "time", 3)
     assert issued == [("click", None), ("sexp", {"t": 12.0, "epoch": 0}),
                       ("sync", {"t": 13.0}), ("keys", None)]
     issued.clear()
-    assert record.replay(src.id, speed=1000, align="wall")["held"] == 0
+    r = record.replay(src.id, speed=1000, align="wall")
+    assert (r["held"], r["released_late"]) == (0, []) and "released_late_unread" not in r
     assert all(h is None for _, h in issued)
 
 
@@ -665,7 +671,7 @@ def test_replay_lists_the_holds_the_bridge_released_off_their_moment(monkeypatch
         asked.append((sid, since, kinds))
         return {"events": [{"i": 4, "k": "hold_expired", "seq": 9, "t": 3.0, "f": 7},
                            {"i": 5, "k": "hold_released_by_time", "seq": 10, "hold_t": 2.5,
-                            "t": 4.0}]}
+                            "t": 4.0}], "dropped": False, "first": 1}
     monkeypatch.setattr(observe, "events", events)
     got = record._released_late("s1")
     assert asked == [("s1", 0, ["hold_released_late", "hold_expired", "hold_released_by_time"])]
@@ -676,12 +682,26 @@ def test_replay_lists_the_holds_the_bridge_released_off_their_moment(monkeypatch
          "hold_t": 2.5, "t": 4.0}]}                     # the recorded time kept (FR5-2)
 
 
-def test_a_replay_whose_log_could_not_be_read_does_not_say_none_was_late(monkeypatch):
+@pytest.mark.parametrize("err, why", [
+    (HarnessError(7, "events file 0 is unusable"), "events file 0 is unusable"),
+    (subprocess.TimeoutExpired("systemctl", 5), "timed out"), (OSError("gone"), "gone")])
+def test_a_replay_whose_log_could_not_be_read_does_not_say_none_was_late(monkeypatch, err, why):
     def events(*_a):
-        raise HarnessError(7, "events file 0 is unusable")
+        raise err
     monkeypatch.setattr(observe, "events", events)
-    assert record._released_late("s1") == {"released_late": None,
-                                           "released_late_unread": "events file 0 is unusable"}
+    got = record._released_late("s1")
+    assert got["released_late"] is None and why in got["released_late_unread"]
+
+
+@pytest.mark.parametrize("dropped, first, n, why", [
+    (False, 1, 1, None), (True, 1, 1, "lost records"), (False, 2, 1, "lost records"),
+    (False, 1, 199, None), (False, 1, 200, "only the first 200")])
+def test_a_replays_late_list_says_when_it_may_be_short(monkeypatch, dropped, first, n, why):
+    monkeypatch.setattr(observe, "events", lambda *_a: {
+        "events": [{"k": "hold_expired"}] * n, "dropped": dropped, "first": first})
+    got = record._released_late("s1")
+    assert len(got["released_late"]) == n
+    assert (why in got["released_late_unread"]) if why else "released_late_unread" not in got
 
 
 def _mission(mp="SINGLEPLAYER", **hooks):
@@ -690,18 +710,32 @@ def _mission(mp="SINGLEPLAYER", **hooks):
             "hooks": {**dict.fromkeys(set(checks._HOOK_OF.values()), "installed"), **hooks}}
 
 
-@pytest.mark.parametrize("record_, kinds, want", [
-    (_mission(), None, set()),
-    (_mission("MULTIPLAYER_CLIENT"), None, {"damage", "player_lethal_hit", "message"}),
-    (_mission("MULTIPLAYER_MASTER"), None, {"message"}),
-    (_mission("MULTIPLAYER_CLIENT"), ["damage", "death"], {"damage"}),
-    (_mission(**{"On Message Received": "not found in this build's file"}), None, {"message"}),
-    ({"i": 1, "k": "mission"}, None, set())])                  # an older bridge: nothing to say
+GOALS = "On Mission Goal Status Changed"
+
+
+@pytest.mark.parametrize("cell", [
+    (None, _mission(), None, set()),
+    ("client", _mission("MULTIPLAYER_CLIENT"), None, {"damage", "player_lethal_hit", "message"}),
+    ("client", _mission("MULTIPLAYER_HOST"), None, {"damage", "player_lethal_hit", "message"}),
+    ("host", _mission("MULTIPLAYER_MASTER"), None, {"message"}),
+    ("client", _mission("MULTIPLAYER_CLIENT"), ["damage", "death"], {"damage"}),
+    (None, _mission(**{"On Message Received": "not found in this build's file"}), None,
+     {"message"}),
+    # a standalone compares no event states; its goals come from a hook of its own
+    ("standalone", {**_mission("MULTIPLAYER_MASTER", **{GOALS: "installed"}),
+                    "poll_events": False}, None, {"message", "event"}),
+    ("standalone", {**_mission("MULTIPLAYER_MASTER", **{GOALS: "not found"}),
+                    "poll_events": False}, ["goal", "event"], {"goal", "event"}),
+    (None, {**_mission(), "poll_events": False}, None, {"event"}),
+    (None, {"i": 1, "k": "mission"}, None, set())])            # an older bridge: nothing to say
 def test_a_stopped_sessions_events_name_the_kinds_it_could_not_write(tmp_runtime, monkeypatch,
-                                                                     record_, kinds, want):
+                                                                     cell):
+    role, record_, kinds, want = cell
     # issue #105: the run's own record says it; read even when the page starts after it
     monkeypatch.setattr(launcher, "alive", lambda sess: False)
     s = _s()
+    s.role = role
+    session.save(s)
     _channel_file(s, "events-0000.txt", json.dumps(record_) + "\n"
                   + json.dumps({"i": 2, "k": "hud"}) + "\n")
     for since in (0, 2):
@@ -710,20 +744,40 @@ def test_a_stopped_sessions_events_name_the_kinds_it_could_not_write(tmp_runtime
         assert ("not_recorded" in r) is bool(want)
 
 
-def test_a_running_sessions_events_and_sitrep_name_them_too(tmp_runtime, monkeypatch):
+def test_a_running_sessions_replies_name_them_too(tmp_runtime, monkeypatch):
     m = _mission("MULTIPLAYER_CLIENT", **{"On Ship Depart": "failed: x"})
+
+    def says(cover):
+        monkeypatch.setattr(observe.game, "call", lambda *_a, **_k: {
+            "events": [], "next": 1, **({"cover": cover} if cover else {})})
     monkeypatch.setattr(launcher, "alive", lambda sess: True)
-    monkeypatch.setattr(observe.game, "call", lambda *_a, **_k: {
-        "events": [], "next": 1, "cover": {"hooks": m["hooks"], "mp": m["mp"]}})
     s = _s()
+    says({"hooks": m["hooks"], "mp": m["mp"], "poll_events": True})
     r = observe.events(s.id)
     assert set(r["not_recorded"]) == {"damage", "player_lethal_hit", "message", "depart"}
-    assert r["not_recorded"]["depart"] == "the On Ship Depart hook is not installed (failed: x)"
+    assert "On Ship Depart hook is not installed (failed: x)" in r["not_recorded"]["depart"]
+    assert "applies damage only in single player" in r["not_recorded"]["damage"]
+    assert "sent only some builtin messages" in r["not_recorded"]["message"]
     assert "cover" not in r
+    assert set(observe.events(s.id, kinds=["damage", "death"])["not_recorded"]) == {"damage"}
     # sitrep: of the kinds its recent list shows
-    assert set(observe.sitrep(s.id)["not_recorded"]) == {"player_lethal_hit", "message", "depart"}
-    monkeypatch.setattr(observe.game, "call", lambda *_a, **_k: {"events": []})   # an older bridge
-    assert observe.events(s.id) == {"events": []}
+    says({"hooks": dict.fromkeys(m["hooks"], "failed: x"), "mp": "SINGLEPLAYER"})
+    assert set(observe.sitrep(s.id)["not_recorded"]) == {"death", "message", "player_lethal_hit",
+                                                         "arrive", "depart"}
+    r = observe.advance(s.id, observe.Advance(seconds=1.0))
+    assert "death" in r["not_recorded"] and "cover" not in r
+    # before a first run there is no `mp`: only hooks count
+    says({"hooks": m["hooks"], "poll_events": True})
+    assert set(observe.events(s.id)["not_recorded"]) == {"depart"}
+    says(None)                                                      # an older bridge
+    assert observe.events(s.id) == {"events": [], "next": 1}
+
+
+def test_a_hook_the_run_does_not_name_reads_the_same_in_events_and_checks():
+    run = [_mission()]
+    del run[0]["hooks"]["On Ship Death Started"]
+    assert checks.unwritten(run[0]) == {"death": checks._cannot_record({"kind": "death"}, run)}
+    assert "not known to its bridge" in checks.unwritten(run[0])["death"]
 
 
 def test_a_stopped_sessions_events_say_when_the_disk_copy_is_incomplete(tmp_runtime, monkeypatch):

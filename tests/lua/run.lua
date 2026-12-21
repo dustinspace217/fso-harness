@@ -1404,10 +1404,16 @@ test("dismiss_popups_leaves_the_joining_netgame_box_alone", function(W)
 	eq(#W.submits, 0, "the join box is not answered")
 	-- a translated game shows its own text for the box (issue #105)
 	local english = ba.XSTR
-	ba.XSTR = function(text, id, t) return id == 1500 and "Trete Netzspiel bei" or english(text, id, t) end
+	ba.XSTR = function(text, id, t)
+		return id == 1500 and t == false and "Trete Netzspiel bei" or english(text, id, t)
+	end
 	W.popup_text = "Trete Netzspiel bei"
 	frames(H, 3, true)
 	eq(#W.submits, 0, "nor is a translated one")
+	W.popup_text = "Joining the game"               -- a build whose text differs (QA XFK-4)
+	frames(H, 3, true)
+	eq(#W.submits, 0, "nor one that only starts alike")
+	ba.XSTR = function() return "" end              -- an empty translation matches nothing
 	W.popup_text = "Some other box"
 	frames(H, 1, true)
 	eq(#W.submits, 1, "other boxes still are")
@@ -4747,7 +4753,6 @@ test("summary_has_the_sim_result_shape", function(W)
 	W.state = "GS_STATE_MAIN_MENU"
 	local out = call(W, H, 2, "summary").result
 	eq(out.termination, "not_in_mission", "outside a mission")
-	eq(out.termination_note, nil, "nothing to say there")
 end)
 
 test("summary_says_when_a_players_death_would_not_show", function(W)
@@ -4764,6 +4769,18 @@ test("summary_says_when_a_players_death_would_not_show", function(W)
 	local r = call(W, H, 2, "summary").result
 	eq(r.termination, "running", "as far as it can tell")
 	has(r.termination_note, "On Ship Death Started hook is not installed (not found", "and why")
+	W.hv = {}; W.hooks_added["On Mission About To End"]()
+	W.state = "GS_STATE_DEBRIEF"                    -- no gameplay frame follows, which would be a new run
+	r = call(W, H, 3, "summary").result
+	eq(r.termination, "mission_end", "the end"); has(r.termination_note, "Death Started", "still said")
+	H = boot(W, { hooks = {} })
+	W.state = "GS_STATE_MAIN_MENU"; W.in_mission = false
+	frames(H, 1)
+	eq(call(W, H, 4, "summary").result.termination_note, nil, "no run yet: nothing missed")
+	W.state = "GS_STATE_GAME_PLAY"; W.in_mission = true; frames(H, 2)
+	W.state = "GS_STATE_MAIN_MENU"; W.in_mission = false; frames(H, 1)
+	r = call(W, H, 5, "summary").result
+	eq(r.termination, "not_in_mission", "a build with no hooks"); has(r.termination_note, "Death", "said")
 end)
 
 test("events_carry_what_the_log_rests_on", function(W)
@@ -4772,6 +4789,7 @@ test("events_carry_what_the_log_rests_on", function(W)
 	frames(H, 2)
 	local c = call(W, H, 1, "events", {}).result.cover
 	eq(c.mp, "MULTIPLAYER_CLIENT", "its part"); eq(c.hooks["On Ship Damage"], "installed", "its hooks")
+	eq(c.poll_events, false, "and whether it compares event states")
 end)
 
 test("heartbeat_counts_gameplay_frames", function(W)

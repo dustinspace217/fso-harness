@@ -468,11 +468,13 @@ local function handle_popup()
 	-- An explicit answer_popup still works, which is how an agent cancels a stuck join.
 	-- Prefix match (QA XFK-4): a build that changes the text's casing or punctuation must not
 	-- turn the guard into a join-cancel loop. A translated game shows its own text for the box
-	-- (XSTR 1500, multiui.cpp), so that one is looked for too (issue #105).
+	-- (XSTR 1500, multiui.cpp), so that one is looked for too (issue #105). ba.XSTR is older
+	-- (2017) than the popup hook this runs from.
 	local joining = false
-	if choice == nil and H.popup ~= nil then
+	if choice == nil and H.switches.dismiss_popups and H.popup ~= nil then
 		local own = ba.XSTR("Joining netgame", 1500, false)
-		joining = string.sub(H.popup, 1, 7) == "Joining" or string.sub(H.popup, 1, #own) == own
+		joining = string.sub(H.popup, 1, 7) == "Joining"
+			or (own ~= "" and string.sub(H.popup, 1, #own) == own)
 	end
 	if choice == nil and H.switches.dismiss_popups and not joining then
 		choice = 0
@@ -3427,7 +3429,8 @@ end
 -- (nil before a run). fsoctl turns it into the reply's `not_recorded` (checks.unwritten, which
 -- has the one table of kinds and hooks) and does not pass it on.
 local function cover()
-	return { hooks = H.hooks_status, mp = H.run_mark.mp }
+	return { hooks = H.hooks_status, mp = H.run_mark.mp,
+	         poll_events = H.switches.poll_events == true }
 end
 
 H.handlers.events = function(args)
@@ -3587,9 +3590,10 @@ H.handlers.summary = function()
 	end
 	local term = H.termination
 	if not term then term = mn.isInMission() and "running" or "not_in_mission" end
-	-- without the death hook a run the player died in reads "running", then "mission_end"
+	-- without the death hook a run the player died in reads "running", then "mission_end" (or
+	-- "not_in_mission" on a build that lacks that hook too); before a first run nothing is missed
 	local death, note = H.hooks_status["On Ship Death Started"], json.null
-	if term ~= "player_died" and term ~= "not_in_mission" and death ~= "installed" then
+	if H.run_mark.mission ~= nil and death ~= "installed" then
 		note = "the player's death would not show here: the On Ship Death Started hook is not "
 			.. "installed (" .. tostring(death) .. ")"
 	end
@@ -3862,7 +3866,7 @@ local function advance_finish(A)
 		damage_carried_in = A.carried, open_damage = A.open_damage,
 		-- the record after the last one SHOWN: `events` from here goes on with what a cut
 		-- digest left out. (It was the log's end, which skipped them.)
-		cursor = digest.next })
+		cursor = digest.next, cover = cover() })
 end
 
 -- Why a running advance stops on this frame, or nil to keep running (sets A.hit for interrupts).

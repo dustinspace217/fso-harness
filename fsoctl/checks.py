@@ -74,7 +74,7 @@ import os
 import stat
 from dataclasses import dataclass, field
 
-from . import channel, game, launcher, observe, session
+from . import channel, features, game, launcher, observe, session
 from .cli import register
 from .errors import EXIT_FAILED, EXIT_REFUSED, EXIT_USAGE, HarnessError
 
@@ -196,30 +196,6 @@ def _untold(m: dict, mp: str) -> str | None:
             "multiplayer game (MULTIPLAYER_MASTER)")
 
 
-def unwritten(cover, kinds=None) -> dict[str, str]:
-    """Return {kind: why} for the kinds of record a session could not write, or not all of: its
-    hook is not installed, or its part in a multiplayer game is not told of them. `cover` holds
-    "hooks" and "mp" as a run's "mission" record does; {} when it says neither (an older
-    bridge). `kinds`: only these. For the readers of a log (observe.events, observe.sitrep,
-    issue #105), where a kind missing from the reply would read as "it did not happen"."""
-    hooks = cover.get("hooks") if isinstance(cover, dict) else None
-    if not isinstance(hooks, dict):
-        return {}
-    mp, out = cover.get("mp"), {}
-    for kind, hook in _HOOK_OF.items():
-        if kinds and kind not in kinds:
-            continue
-        status = hooks.get(hook, "installed")      # not named: an older bridge, nothing to say
-        if status != "installed":
-            out[kind] = f"the {hook} hook is not installed ({status})"
-        elif isinstance(mp, str) and mp not in _TOLD_AS.get(kind, (mp,)):
-            out[kind] = (f"as {mp} this machine is sent only some builtin messages"
-                         if kind == "message" else
-                         f"as {mp} this machine is not told of damage; the one that runs the game "
-                         "is")
-    return out
-
-
 def _unlooked(run: list) -> str | None:
     """Return why this run's log may lack a goal or event change, or None. A change after the
     bridge's last once-a-second pass (the mission's last second, or last few in a mission of
@@ -313,6 +289,31 @@ def _cannot_record(m: dict | None, run: list, tail: bool = True) -> str | None:
         return (_unlooked(run) if tail else None) or (
             _unwatched(m, run) if kind == "event" else None)
     return None
+
+
+def unwritten(cover, kinds=None, standalone: bool = False) -> dict[str, str]:
+    """Return {kind: why} for the kinds of record a session could not write, or not all of. For
+    the readers of a log (observe.events, sitrep and advance; issue #105), where a kind missing
+    from the reply would read as "it did not happen". The reasons are _cannot_record's, so the
+    two never disagree; left to `checks` are the doubts about single records and about a run's
+    last seconds. `cover` holds "hooks", "mp" and "poll_events" as a run's "mission" record does
+    ("mp" is missing before a live session's first run: only hooks count then); {} when it has
+    no hooks (an older bridge). `kinds`: only these. A standalone runs no frames, so it compares
+    no event states and has its goals from a hook of its own (features.STANDALONE_HOOKS)."""
+    hooks = cover.get("hooks") if isinstance(cover, dict) else None
+    if not isinstance(hooks, dict):
+        return {}
+    run = [{"mp": _ALONE[0], **{k: v for k, v in cover.items() if v is not None}}]
+    out = {kind: _cannot_record({"kind": kind}, run) for kind in _HOOK_OF}
+    if cover.get("poll_events") is False:
+        out["event"] = ("a standalone server compares no event states: read a player's log"
+                        if standalone else _unwatched({"kind": "event"}, run))
+    if standalone:
+        out["goal"] = next((f"a standalone logs goals through the {hook} hook, which is not "
+                            f"installed ({hooks.get(hook, 'not known to its bridge')})"
+                            for hook in features.STANDALONE_HOOKS
+                            if hooks.get(hook) != "installed"), None)
+    return {k: why for k, why in out.items() if why and (not kinds or k in kinds)}
 
 
 @dataclass
