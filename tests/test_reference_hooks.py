@@ -140,6 +140,14 @@ def test_links_are_not_followed(tmp_path, monkeypatch):
     other = _reference(root, "ba9876543210-11111111", [{"name": "On Ship Damage"}])
     (root / f"{SHA}-11111111").symlink_to(other, target_is_directory=True)
     assert docs.reference_hooks(SHA) is None
+
+
+@pytest.mark.symlinks
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="no O_NOFOLLOW (Windows): a file link "
+                    "is followed there, as docs._read_capped says")
+def test_a_file_link_inside_a_reference_is_not_followed(tmp_path, monkeypatch):
+    root = _cache(tmp_path, monkeypatch)
+    other = _reference(root, "ba9876543210-11111111", [{"name": "On Ship Damage"}])
     # a link in place of scripting.json, to a body of the SAME length (so the manifest's size
     # check passes and only the refusal to follow can stop it): "On Ship Arrive" is as long
     real = _reference(root, f"{SHA}-22222222", [{"name": "On Ship Arrive"}])
