@@ -1310,7 +1310,7 @@ def check_takes_seed(binary: str) -> None:
     if not os.path.isfile(binary):
         # the scan reads a missing file as "not scanned"; say what the launch would (C88-4)
         raise HarnessError(EXIT_USAGE, f"no engine file at {binary}",
-                           "pass --binary, or check the path")
+                           "check the engine path given")
     feats = features.of(binary)
     if not feats.get("scanned", True):
         raise HarnessError(EXIT_REFUSED, f"{binary}: could not be scanned (a script or a packed "

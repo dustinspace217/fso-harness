@@ -146,6 +146,12 @@ def load(sid: str) -> list[dict]:
     return out
 
 
+_SPEED_MIN = 0.01        # 100 times slower than recorded at most
+# What a replay's deadline allows beyond its journal's span: the launch's ready wait (240 s by
+# default) and the last entries' own run time.
+_REPLAY_SLACK_SEC = 600
+
+
 def offsets(entries: list[dict], speed: float = 1.0) -> list[float]:
     """Return when to dispatch each entry, in seconds after the first: (t_i - t_0) / speed.
 
@@ -154,8 +160,11 @@ def offsets(entries: list[dict], speed: float = 1.0) -> list[float]:
     and the replay drifted later with every step. Offsets are targets on one clock; replay sleeps
     only what remains until the next target, and not at all when it is already late.
     """
-    if speed <= 0:
-        raise HarnessError(EXIT_USAGE, f"bad speed {speed}", "use a positive number, 1 = real time")
+    # finite and not absurdly slow: nan passed the old check, and a replay's deadline grows
+    # with 1/speed (H88-1)
+    if not (math.isfinite(speed) and speed >= _SPEED_MIN):
+        raise HarnessError(EXIT_USAGE, f"bad speed {speed}",
+                           f"use a number from {_SPEED_MIN} up, 1 = real time")
     if not entries:
         return []
     t0 = entries[0]["t"]
@@ -483,16 +492,20 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,  # no
     entries, skipped, uncertain = _runnable(load(source_sid))
     plan = offsets(entries, speed)
     req = launch_request_for(session.load(source_sid), binary, renderer, sound)
-    if speed < 1:
-        # a slow replay takes longer than the recording did (G88-1)
-        req.runtime_sec = math.ceil(req.runtime_sec / speed)
+    if plan:
+        # the deadline covers what this replay will take: its journal's span at this speed,
+        # plus slack, and never less than the recording's own (G88-1, H88-1: scaling the
+        # deadline by 1/speed grew without bound)
+        req.runtime_sec = max(req.runtime_sec, math.ceil(plan[-1]) + _REPLAY_SLACK_SEC)
     try:
         launched = launcher.launch(req)
     except HarnessError as e:
-        if req.sound and sound is None:
+        if req.sound:
             # the launch's sound errors say "launch without --sound", which replay has no
-            # flag for; name the one it has (G88-2)
-            e.hint = f"{e.hint}; or replay with --no-sound (no_sound=true)".lstrip("; ")
+            # flag for; name the one it has, worded so it is not read as the cause of every
+            # error (G88-2, H88-2)
+            e.hint = (f"{e.hint}; " if e.hint else "") + ("if the sound is what failed, replay "
+                                                         "with --no-sound (no_sound=true)")
         raise
     new = launched["id"]
     held_n = 0

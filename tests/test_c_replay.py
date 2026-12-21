@@ -387,11 +387,34 @@ def test_replay_launches_with_the_sound_and_runtime_it_was_asked_for(tmp_runtime
         seen.append(req)
         raise HarnessError(EXIT_REFUSED, "no sink", "launch without --sound")
     monkeypatch.setattr(launcher, "launch", launch)
+    # a journal whose last entry is 2000 recorded seconds in
+    monkeypatch.setattr(record, "_runnable", lambda rows: ([{"t": 0.0}, {"t": 2000.0}], [], []))
     monkeypatch.setattr(record, "load", lambda sid: [])
     with pytest.raises(HarnessError) as e:
-        record.replay(s.id, speed=0.5)
-    assert seen[-1].sound is True and seen[-1].runtime_sec == 3600
+        record.replay(s.id, speed=0.7)
+    # ceil(2000 / 0.7) + 600 slack; never below the recording's (H88-6: not floor, not 1/speed)
+    assert seen[-1].sound is True and seen[-1].runtime_sec == 2858 + 600
     assert "--no-sound" in e.value.hint and "launch without --sound" in e.value.hint
+    with pytest.raises(HarnessError) as e:
+        record.replay(s.id, speed=2)
+    assert seen[-1].runtime_sec == 1800                      # a fast replay keeps the floor
     with pytest.raises(HarnessError) as e:
         record.replay(s.id, sound=False)
     assert seen[-1].sound is False and "--no-sound" not in e.value.hint
+    quiet = _s()                                             # not a sound recording: no hint
+    session.save(quiet)
+    with pytest.raises(HarnessError) as e:
+        record.replay(quiet.id)
+    assert "--no-sound" not in e.value.hint
+
+
+@pytest.mark.parametrize("speed", [0, -1, float("nan"), float("inf"), 0.001])
+def test_a_speed_that_cannot_be_replayed_is_refused(speed):
+    with pytest.raises(HarnessError) as e:
+        record.offsets([{"t": 0.0}], speed)
+    assert e.value.code == EXIT_USAGE
+
+
+def test_the_replay_floor_is_the_launchs_default():
+    # H88-4: one number in two places
+    assert launcher.LaunchRequest.runtime_sec == record._REPLAY_RUNTIME_MIN
