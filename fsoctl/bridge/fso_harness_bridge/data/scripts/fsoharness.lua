@@ -1728,7 +1728,7 @@ end, "multi_join")
 -- same sync screen (issue #63, test_multi_engine's red-alert host sat there for 300 s), so either
 -- screen marks the briefing as seen.
 H.multi_briefed = false
-H.LAUNCH_READY_SEC = 60               -- real seconds on the sync screen before giving up
+H.LAUNCH_READY_SEC = 60               -- real seconds on the sync screen before it says so
 
 -- True when every player the game lists (this one included) is "Ready To Enter Mission", in the
 -- engine's own words (its strings.tbl text, as the sync screen shows it); else false and why. A
@@ -1748,17 +1748,22 @@ function H.players_ready()
 end
 
 -- The state text of every player the game lists, this one included and a standalone left out
--- (net_player_h::isValid), or nil on a build without the list (FSO before 2024-04-07).
+-- (net_player_h::isValid), and how many of them are not observers (the engine's own count of
+-- players, multi_num_players, leaves those out); nil on a build without the list (FSO before
+-- 2024-04-07). State and Observer came with the handle itself (2024-04-02).
 function H.player_states()
 	if not (H.lib_has(ui, "MultiGeneral") and H.lib_has(ui.MultiGeneral, "NetPlayers")) then
 		return nil
 	end
-	local states = {}
+	local states, pilots = {}, 0
 	for i = 1, 32 do                  -- MAX_PLAYERS is 12 (pstypes.h); past it the handle is invalid
 		local p = ui.MultiGeneral.NetPlayers[i]
-		if p:isValid() then states[#states + 1] = p.State or "" end
+		if p:isValid() then
+			states[#states + 1] = p.State or ""
+			if not p.Observer then pilots = pilots + 1 end
+		end
 	end
-	return states
+	return states, pilots
 end
 
 for _, briefed_state in ipairs({ "GS_STATE_BRIEFING", "GS_STATE_RED_ALERT" }) do
@@ -1798,11 +1803,13 @@ H.on_state("GS_STATE_MULTI_MISSION_SYNC", function()
 	-- first-frame commit, four runs in five sat on the sync screen, 2026-12-21). Lua does not see
 	-- the standalone in the player list, but this host turns ready only on the standalone's
 	-- player-settings packet, which the standalone sends from that screen (multimsgs.cpp).
-	-- After LAUNCH_READY_SEC with a player still not ready: the game's master presses anyway
-	-- (its countdown starts on its own machine); a host that is not the master does NOT press,
-	-- because the standalone would drop it and the latch would make the drop final, and says so
-	-- loudly: a press later (lua ui.MultiSync.startCountdown()) can still work.
-	local start = H.now_real()
+	-- After LAUNCH_READY_SEC with a player still not ready it says so loudly and keeps waiting,
+	-- for as long as the screen is up. Pressed too early, a standalone drops the press and the
+	-- latch makes that final; and a player host's countdown would pull a player who is still in
+	-- the briefing into the mission without the exchange of loadouts, which waits for everyone
+	-- (multi_sync_post_do, multiui.cpp). Only a game's master who is alone presses then: there is
+	-- nobody else to wait for.
+	local start, told = H.now_real(), false
 	H.timers[#H.timers + 1] = {
 		tick = function()
 			if H.in_dialog then return false end
@@ -1811,22 +1818,22 @@ H.on_state("GS_STATE_MULTI_MISSION_SYNC", function()
 				return true
 			end
 			local ready, why = H.players_ready()
-			local waited = H.now_real() - start
-			if not ready and waited < H.LAUNCH_READY_SEC then return false end
 			if ready then
 				ui.MultiSync.startCountdown()
 				H.event("multi launch countdown started")
-			elseif status == "MULTIPLAYER_MASTER" then
+				return true
+			end
+			if told or H.now_real() - start < H.LAUNCH_READY_SEC then return false end
+			if status == "MULTIPLAYER_MASTER" and #(H.player_states() or {}) < 2 then
 				ui.MultiSync.startCountdown()
 				H.note_error("multi launch: pressed without every player ready (" .. why .. ", "
 					.. H.LAUNCH_READY_SEC .. " s)")
-			else
-				H.note_error("multi launch: not pressed: a player was still not ready after "
-					.. H.LAUNCH_READY_SEC .. " s (" .. why .. "); the standalone drops an early "
-					.. "press and the press cannot be repeated, so press it yourself once ready "
-					.. "(lua: ui.MultiSync.startCountdown())")
+				return true
 			end
-			return true
+			told = true
+			H.note_error("multi launch: not pressed: a player was still not ready after "
+				.. H.LAUNCH_READY_SEC .. " s (" .. why .. "); it is pressed once every player is")
+			return false
 		end,
 	}
 end)
@@ -1864,7 +1871,8 @@ end, "multi_join")
 -- only when the game has left host setup for the sync screen with our mission still named. Never
 -- on a dialog frame: a refusal's popup runs dialog frames while the commit is on the stack, and
 -- acting there would commit again inside it. Every wait ends within HOST_SETUP_WAIT_SEC of the
--- bridge's real-time clock and fails by name, except while a popup is up (the heartbeat's
+-- bridge's real-time clock (the wait for players within HOST_PLAYERS_WAIT_SEC) and fails by
+-- name, except while a popup is up (the heartbeat's
 -- `popup` says which; with dismiss_popups it is answered at once). Once per session, like the
 -- join (a second visit
 -- to host setup is a player's own doing). The library names come from FSO PR #6077 (2024-04-02)
@@ -1918,13 +1926,14 @@ local function a_player_is_joining()
 	return false
 end
 
--- Whether as many players are in as the launch asked to wait for (switches.multi_players;
--- issues #90, #108). Once the mission is committed the game takes no one else. Asked only on a
--- build with the player list (the host-setup hook refuses the others by name).
-local function enough_players(P)
-	local want = tonumber(H.switches.multi_players)
+-- Count the players in the game, say so when the number changed, and return whether as many are
+-- in as the launch asked to wait for (switches.wait_for_players; issues #90, #108): observers do
+-- not count, as in the engine. Once the mission is committed the game takes no one else until it
+-- runs. Used only on a build with the player list (the hook below refuses the others by name).
+local function count_players(P)
+	local want = tonumber(H.switches.wait_for_players)
 	if not want then return true end
-	local here = #(H.player_states() or {})
+	local _, here = H.player_states()
 	if here ~= P.players then
 		P.players = here
 		H.event("multi mission: " .. here .. " of " .. want .. " players are in")
@@ -1963,6 +1972,13 @@ local function host_setup_committed(P, now)
 				.. "setup is still up after " .. H.HOST_COMMIT_WAIT_SEC .. " s and " .. P.commits
 				.. " commits" .. (#popups > 0 and (" (popups since: " .. table.concat(popups, "; ")
 				.. ")") or " (no popup: the engine's checks refused it silently)"))
+		end
+		local full = count_players(P)
+		if not full then                    -- one left after a refused commit: wait again, bounded
+			P.committed_at, P.full_at = nil, nil    -- as before by confirmed_at
+			H.switch_status.multi_mission = "picking"
+			H.event("multi mission: a player left before the commit was taken; waiting again")
+			return false
 		end
 		if now - P.last_commit >= H.HOST_RECOMMIT_SEC and not a_player_is_joining() then
 			P.last_commit, P.commits = now, P.commits + 1
@@ -2014,6 +2030,11 @@ local function host_setup_tick(P)
 			.. H.HOST_SETUP_WAIT_SEC .. " s") or (P.want .. " is not among the " .. count
 			.. " multiplayer missions this game lists"))
 	end
+	local seats, players = tonumber(nm.Players) or 0, tonumber(H.switches.wait_for_players) or 0
+	if seats > 0 and players > seats then           -- the engine would refuse the commit, once all
+		return host_setup_fail(nm.Filename .. " takes at most " .. seats .. " players, fewer than "
+			.. "the " .. players .. " to wait for")    -- of them had joined (multi_create_ok_to_commit)
+	end
 	if named ~= string.lower(P.want) then
 		if late then
 			return host_setup_fail("the server did not confirm " .. nm.Filename .. " in "
@@ -2030,9 +2051,11 @@ local function host_setup_tick(P)
 		return false
 	end
 	P.confirmed_at, P.start = P.confirmed_at or now, now    -- a pick lost later has its own wait
-	if not enough_players(P) then
+	local full = count_players(P)
+	if not full then
+		P.full_at = nil                         -- whoever comes instead gets the whole joining wait
 		if now - P.confirmed_at < H.HOST_PLAYERS_WAIT_SEC then return false end
-		return host_setup_fail("only " .. P.players .. " of " .. H.switches.multi_players
+		return host_setup_fail("only " .. P.players .. " of " .. H.switches.wait_for_players
 			.. " players joined in " .. H.HOST_PLAYERS_WAIT_SEC .. " s; nothing was committed")
 	end
 	P.full_at = P.full_at or now
@@ -2040,9 +2063,9 @@ local function host_setup_tick(P)
 	if not settled or joining then                  -- a packet may follow / it would be refused
 		if now - P.full_at < H.HOST_SETUP_WAIT_SEC then return false end
 		return host_setup_fail((joining and "a player was still joining" or "the mission lists "
-			.. "kept changing") .. " " .. H.HOST_SETUP_WAIT_SEC .. " s after the server confirmed "
-			.. nm.Filename .. (H.switches.multi_players and " and the players were in" or "")
-			.. "; nothing was committed")
+			.. "kept changing") .. " " .. H.HOST_SETUP_WAIT_SEC .. " s after "
+			.. (H.switches.wait_for_players and "enough players were in"
+				or ("the server confirmed " .. nm.Filename)) .. "; nothing was committed")
 	end
 	P.file, P.committed_at, P.last_commit, P.commits = nm.Filename, now, now, 1
 	P.committed_frame = H.frames
@@ -2069,7 +2092,7 @@ H.on_state("GS_STATE_MULTI_HOST_SETUP", function()
 			return
 		end
 	end
-	if H.switches.multi_players and not H.player_states() then
+	if H.switches.wait_for_players and not H.player_states() then
 		H.set_switch("multi_mission", "failed: this engine has no ui.MultiGeneral.NetPlayers (FSO "
 			.. "2024-04), so the players cannot be counted; launch without --wait-for-players")
 		return
@@ -2190,26 +2213,57 @@ local function commit_and_report(what)
 	end
 end
 
+-- The states (the engine's texts and string numbers, multiui.cpp) of a player whose machine has
+-- set up its loadout data: every screen from the first one of a mission's briefing on.
+local BRIEFED_STATES = { { "Briefing", 765 }, { "Ship Select", 809 }, { "Weapon Select", 810 },
+	{ "Waiting", 811 }, { "Command Briefing", -1 }, { "Fiction Viewer", -1 }, { "Red Alert", -1 } }
+
+-- True when every state in `states` is one of those; else false and the first that is not.
+local function all_briefed(states)
+	local known = {}
+	for _, s in ipairs(BRIEFED_STATES) do known[ba.XSTR(s[1], s[2], false)] = true end
+	for _, state in ipairs(states) do
+		if not known[state] then return false, state end
+	end
+	return true
+end
+
 -- With more than one player the engine refuses every commit until the ships are locked, which
 -- the game's host does with the Lock button (in team-versus-team, each team's captain does it
--- for the team): multi_ts_commit_pressed answers COMMIT_MULTI_PLAYERS_NO_SHIPS before that, with
--- a popup (issue #108). Setting the netgame's Locked is that button (multi_ts_lock_pressed); from
--- a player who may not press it, it does nothing, so every session presses and waits until its
--- own Locked reads true, which for the others is the host's packet. A red alert needs no lock.
--- Returns true when a commit can be made, or when BRIEFING_LOCK_SEC has passed (the commit then
--- says what is wrong). `Locked` came with the COMMIT_* values (FSO 2024-04-17), hence the check.
-H.BRIEFING_LOCK_SEC = 120             -- for the host to reach its briefing and lock
-local function ships_locked(P)
+-- for the team): multi_ts_commit_pressed opens a popup and answers COMMIT_MULTI_PLAYERS_NO_SHIPS
+-- (issue #108). Setting the netgame's Locked is that button (multi_ts_lock_pressed); from a player
+-- who may not press it, it does nothing, so every session presses and waits until its own Locked
+-- reads true, which for the others is the host's packet. A red alert needs no lock.
+-- Never pressed before every player is on a briefing screen: a machine that gets the packet
+-- earlier reads its loadout data through a null pointer and crashes (multi_ts_sync_interface;
+-- reproduced 2026-12-21, probe-results section 32). A person takes seconds to press; this would
+-- not. Each machine tells the others its state every 2 to 3 s (STATE_SEND_TIME, multi.cpp).
+-- Returns true when a commit can be made, or false, and why once BRIEFING_LOCK_SEC has passed.
+-- `Locked` came with the COMMIT_* values (002783ce7c, 2024-04-17), hence the first check.
+H.BRIEFING_LOCK_SEC = 120             -- for everyone to reach the briefing and the host to lock
+local function lock_ships(P)
 	if not H.in_multiplayer() or rawget(_G, "COMMIT_SUCCESS") == nil then return true end
-	if #(H.player_states() or {}) < 2 then return true end
+	local states, pilots = H.player_states()
+	if not states or pilots < 2 then return true end
 	local net, now = ui.MultiGeneral.getNetGame(), H.now_real()
-	P.start = P.start or now
-	if net.Locked or now - P.start >= H.BRIEFING_LOCK_SEC then return true end
-	if not P.pressed or now - P.pressed >= 1 then
-		P.pressed = now
-		net.Locked = true
+	if net.Locked then return true end
+	if not P.start then
+		P.start = now
+		H.event("skip briefing: waiting for the ships to be locked (" .. pilots .. " players)")
 	end
-	return net.Locked == true
+	local briefed, state = all_briefed(states)
+	if now - P.start >= H.BRIEFING_LOCK_SEC then
+		return false, "the ships were not locked in " .. H.BRIEFING_LOCK_SEC .. " s (" .. (briefed
+			and "the game's host, or this team's captain, did not press Lock" or ("a player is "
+			.. state)) .. "); the briefing is left up: once they are, lua "
+			.. "ui.Briefing.commitToMission()"
+	end
+	if not briefed or (P.pressed and now - P.pressed < 1) then return false end
+	P.pressed = now
+	net.Locked = true
+	if not net.Locked then return false end         -- not this player's to press
+	H.event("skip briefing: locked the ships")
+	return true
 end
 
 H.on_state("GS_STATE_BRIEFING", function()
@@ -2223,9 +2277,13 @@ H.on_state("GS_STATE_BRIEFING", function()
 			if H.in_dialog then return false end
 			seen = seen + 1
 			if seen < H.BRIEFING_COMMIT_FRAME then return false end
-			if not ships_locked(lock) then return false end
-			commit_and_report("skip briefing")
-			return true
+			local locked, why = lock_ships(lock)
+			if locked then
+				commit_and_report("skip briefing")
+			elseif why then                         -- no commit: its refusal is a popup, which
+				H.set_switch("skip_briefing", "failed: " .. why)    -- would then sit there
+			end
+			return locked or why ~= nil
 		end,
 		on_error = function(err)
 			H.set_switch("skip_briefing", "failed: " .. (H.decode_error(err)))

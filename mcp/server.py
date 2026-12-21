@@ -273,8 +273,8 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
     Multiplayer: match_create first, then launch role="standalone" | "host" | "client" with
     match=<id>; each session gets the next free port, clients auto-join `connect` (default the
     match's server); mission on a host/client starts that mission with no human;
-    wait_for_players=N beside it starts only once N players are in (else it starts at once and
-    takes no one later). Sessions use
+    wait_for_players=N beside it starts only once N players are in (without it the mission starts
+    at once and later clients are turned away). Sessions use
     the machine's real network by default, as the stock game does (each gets its own UDP game
     port); network="private" puts the engine in its own loopback-only network instead;
     network="sandbox" adds a bwrap sandbox around the engine for untrusted builds (no home, game

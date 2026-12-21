@@ -61,7 +61,7 @@ _RUNNER_POLL = 0.1
 _SIDE_NAME = re.compile(r"^[0-9a-f]{8}$")   # token_hex(4), how fred/docs/frame_stats name them
 _SWITCH_NAMES = ("skip_movies", "pilot_mode", "pilot_name", "dismiss_popups",
                  "skip_command_briefing", "skip_briefing", "noninteractive",
-                 "pilot_multi", "multi_role", "multi_launch", "multi_mission", "multi_players",
+                 "pilot_multi", "multi_role", "multi_launch", "multi_mission", "wait_for_players",
                  "campaign")
 ROLES = ("standalone", "host", "client")
 DEFAULT_GAME_PORT = 7808                      # DEFAULT_GAME_PORT in the engine's psnet2.h
@@ -100,7 +100,8 @@ class LaunchRequest:
     game_name: str | None = None         # host/standalone: shown in the join list; None = match id
     closed: bool = False                 # host: -closed
     # The session that carries --mission: hold host setup until this many players (itself
-    # included, a standalone not) are in, then start (issues #90, #108). None: do not wait.
+    # included, a standalone and observers not) are in, then start (issues #90, #108). None: do
+    # not wait. Also the bridge's switch of that name.
     wait_for_players: int | None = None
     network: str | None = None           # one of NETWORKS; None = not given (resolve_network)
     sound: bool = False                  # play audio into the session's own sink (sound.py)
@@ -133,15 +134,10 @@ class LaunchRequest:
         (cmdline.cpp), which the join screen checks before -connect (multiui.cpp), so the client
         started a game of its own and the standalone stayed idle with no player and no mission.
         The bridge's host-setup hook does what a player there would: pick, then commit."""
-        picks = self.role == "client" or (self.role == "host" and self.wait_for_players)
+        picks = self.role == "client" or (self.role == "host" and self.wait_for_players is not None)
         if not picks or not self.mission:
             return None
         return self.mission if self.mission.lower().endswith(".fs2") else self.mission + ".fs2"
-
-    @property
-    def multi_players(self) -> int | None:
-        """How many players the bridge waits for on host setup before it commits the mission."""
-        return self.wait_for_players
 
     @property
     def multi_launch(self) -> bool:
@@ -938,7 +934,9 @@ def _check_match_room(req: LaunchRequest) -> None:
 # and no leading "-" or ".": a value starting with "-" is not taken as the flag's value, it is
 # parsed as a flag of its own (cmdline.cpp:745-749; QA SA-1: `--mission -portable_mode`).
 _GAME_NAME_RE = re.compile(r"^[A-Za-z0-9_.'!]+$")
-_MAX_PLAYERS = 12         # MAX_PLAYERS in the engine's pstypes.h
+# The most players a game takes, by who carries the mission: MULTI_MAX_PLAYERS (multi.h) for a
+# player host, one fewer on a standalone, which takes a slot (multi_eval_join_request).
+_MAX_PLAYERS = {"host": 12, "client": 11}
 _CONNECT_RE = re.compile(r"^(\d{1,3}(\.\d{1,3}){3}|\[[0-9A-Fa-f:]+\]):\d{1,5}$")
 _MISSION_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 # Engine buffers (FSO globalincs/pstypes.h MAX_FILENAME_LEN = 32): a longer name overflows a
@@ -1158,10 +1156,11 @@ def _check_multi_values(req: LaunchRequest) -> None:
             raise HarnessError(EXIT_USAGE, "--wait-for-players needs --mission on the session that "
                                "starts the game", "give both to the host, or to the first client "
                                "of a standalone game")
-        if not 2 <= req.wait_for_players <= _MAX_PLAYERS:
+        most = _MAX_PLAYERS[req.role]
+        if not 2 <= req.wait_for_players <= most:
             raise HarnessError(EXIT_USAGE, f"--wait-for-players {req.wait_for_players} is outside "
-                               f"2..{_MAX_PLAYERS}",
-                               "count this session's player, not a standalone")
+                               f"2..{most}", "count this session's player, not a standalone (which "
+                               "takes one of the engine's 12 places)")
 
 
 def _refuse_unavailable(req: LaunchRequest) -> None:
