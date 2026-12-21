@@ -810,3 +810,47 @@ a NUL-delimited string). Measured with `features._scan_file` on three builds (tw
 
 The packed AppImage itself is not readable (the engine sits in compressed squashfs), so a launch
 of the packed file is let through; so is a wrapper script.
+
+
+## 32. Which machine is told of ship damage in multiplayer (2026-12-21, issue #83)
+
+The engine applies ship damage, and so runs On Ship Damage, only in single player and on the
+machine that runs a multiplayer game: the hook's own description (`global_hooks.cpp`), and
+`ship_do_damage` ("multiplayer clients don't do damage", `shiphit.cpp`), where the hook reports
+what the ship lost and returns early when that is nothing. `ba.getCurrentMPStatus()` asks
+MULTIPLAYER_MASTER first (`scripting/api/libs/base.cpp`), so a player host and a standalone
+server both read MASTER, and it never answers MULTIPLAYER_STANDALONE.
+
+Measured on a 26.3 release build (FSO master of 2026-12-20, MediaVPs 4.7.3, retail M-01, private
+matches):
+
+- **A player host alone** (`role host`, `--mission M-01`): the run's `mission` record says `mp`
+  MULTIPLAYER_MASTER; `wait_for damage any` was met after 15.6 s by a real hit; the ledger is fed.
+- **A true client**: a standalone server, and one client launched with no mission, which the
+  server makes the game's host ("Starting netgame as Host on Standalone server" in its
+  multi.log). Its `mp` is MULTIPLAYER_HOST, on the host setup screen and in the mission. In 50 s
+  of the mission its own ship went to 0 of 275 hull and three ships died, and the client wrote
+  3 `arrive`, 3 `death`, 5 `hud`, 1 `event`, 1 `collision` and no `damage` record: the kill and
+  arrival hooks run on a client, the damage hook does not. The standalone's log names the
+  mission ("Entering mission M-01.fs2").
+- **How that client got into a mission** (the harness has no topology for it yet: a client given
+  a mission starts its own game, issue #89; a client cannot join a player host's mission in
+  progress, the expected failure in tests/test_multi_engine.py). From the `lua` verb on the host
+  setup screen: `ui.MultiGeneral.getNetGame():setMission(nm)` with `nm` the entry of
+  `ui.MultiHostSetup.NetMissions` whose `Filename` is the mission (84 entries here), then
+  `ui.MultiHostSetup.closeMultiHostSetup(true)` in a LATER command. In the same command the
+  close did nothing: on a host that is not the master the pick goes to the server and comes
+  back before `Netgame.mission_name` holds it, and the close looks the mission up by that name
+  (`ui.cpp` closeMultiHostSetup; `multi_create_list_set_item`). Three seconds later it went to
+  GS_STATE_MULTI_MISSION_SYNC at once. There the bridge leaves Launch alone for a session with
+  no mission of its own; `ui.MultiSync.startCountdown()` from `lua` started the game.
+
+Not measured: `depart` and `subsystem` records on a client (none happened in the window; the
+source runs both from the packets, `multimsgs.cpp`), and whether a client's goal and event
+records are complete.
+
+One more thing the same runs showed: both release builds (26.1 and 26.3) report On Message
+Received as "not in this build" although the source has it. The name is not in those binaries
+as one string (`strings` shows only its first 16 bytes, "On Message Recei": the optimizer
+builds the 19-character name inline), so the scan in section 31 misses it and no `message`
+record is written there. A debug build of the same source has the whole string.

@@ -94,9 +94,10 @@ function H.in_multiplayer() return ba.getCurrentMPStatus() ~= "SINGLEPLAYER" end
 -- ship_do_damage: "multiplayer clients don't do damage"): on a client the hook is installed and
 -- never called. getCurrentMPStatus asks MASTER first (scripting/api/libs/base.cpp), so a host
 -- and a standalone server are MULTIPLAYER_MASTER, and a player hosting a game that a standalone
--- runs is MULTIPLAYER_HOST: a client by this rule. WHY only in a mission: before one, a session
--- that will run its own game still reads as a client (it becomes the master when it creates the
--- game), and a refusal then would be wrong.
+-- runs is MULTIPLAYER_HOST: a client by this rule (measured on both, probe-results section 32).
+-- WHY only in a mission: before one, a session that will run its own game still reads as a
+-- client (it becomes the master when it creates the game), and a refusal then would be wrong.
+-- The player_hit interrupt needs no such check: fsoctl refuses `advance` in a match.
 function H.damage_elsewhere()
 	if not mn.isInMission() then return nil end
 	local mp = ba.getCurrentMPStatus()
@@ -105,8 +106,7 @@ function H.damage_elsewhere()
 		.. "damage, and tells scripts of it, only on the machine that runs the game"
 end
 
--- nil, or why the damage ledger, a damage condition and the player_hit interrupt have nothing to
--- go on here: the build's hook first, then the role.
+-- nil, or why the damage ledger has nothing to go on here: the build's hook first, then the role.
 function H.damage_blind()
 	local st = H.hooks_status["On Ship Damage"]
 	if st ~= "installed" then
@@ -3163,12 +3163,6 @@ local function interrupt_matcher(list)
 				        .. " hook, which is not installed here (" .. tostring(H.hooks_status[need[1]]) .. ")",
 				        "see bridge_info; use player_hull_below:N or a wait_for condition instead")
 			end
-		end
-		-- its hook is installed and never called on a client (issue #83)
-		local elsewhere = r.name == "player_hit" and H.damage_elsewhere()
-		if elsewhere then
-			H.raise("the player_hit interrupt cannot fire here: " .. elsewhere,
-			        "use player_hull_below:N, which reads the hull each frame")
 		end
 	end
 	local function match_rec(rec)

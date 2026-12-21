@@ -115,8 +115,7 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   `available: false` means nothing feeds the ledger here, and `why` says which: the build has no
   On Ship Damage hook (FSO before 2026-11-07), or the session is a multiplayer client (the
   engine applies damage only in single player and on the machine that runs the game: ask the
-  host's session). A damage `wait_for`, a damage condition of `advance` and its `player_hit`
-  interrupt are refused on a client for the same reason.
+  host's session). A damage `wait_for` is refused on a client for the same reason.
   To wait for a hit: `wait_for` kind `damage`, value `any` or comma-separated
   `target=SHIP`, `attacker=SHIP`, `lethal=1|0` (a name containing a comma cannot be given);
   met by the first matching hit after the call,

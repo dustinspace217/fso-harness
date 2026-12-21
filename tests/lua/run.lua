@@ -3636,10 +3636,6 @@ test("damage_is_refused_where_the_engine_does_not_apply_it", function(W)
 		local c = ask("check", { kind = "damage", value = { since = 0 } })
 		truthy(not c.ok, status .. ": a damage condition is refused"); eq(c.kind, "refused", "as a refusal")
 		has(c.error, status, "naming the role")
-		local a = ask("advance", { seconds = 5, interrupts = { "player_hit" } })
-		truthy(not a.ok, status .. ": and the player_hit interrupt"); eq(a.kind, "refused", "as a refusal")
-		has(a.error, status, "naming the role")
-		eq(H.advancing, nil, "nothing was started")
 		local d = ask("damage", {}).result
 		eq(d.available, false, status .. ": the ledger is not fed here"); has(d.why, status, "and says why")
 	end
