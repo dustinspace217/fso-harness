@@ -765,6 +765,21 @@ def test_a_quoted_path_is_read_only_when_its_text_is_what_the_engine_opens(tmp_p
     assert unchecked == ["dofile at line 1 (a path built at run time, or not a call)"]
 
 
+def test_a_loader_reached_through_another_name_for_its_table_is_not_seen(tmp_path):
+    # KNOWN HOLE (review of PR #104). The scanner knows `_G`, `mn` and `Mission` by those names
+    # only: through another name for the table, a load or a sexp runner is neither read nor
+    # listed, and `lua --require-checked` sends the code. Pinned so that closing the hole is a
+    # change made on purpose, together with the guide's sentence about it.
+    bad = _write(tmp_path / "bad.lua", "ba.nope()")
+    for code in (f'local g = _G; g.dofile("{bad}")',
+                 'local m = mn; m.runSEXP("( script-eval !x! )")',
+                 'local m = Mission\nm.evaluateSEXP("( script-eval !x! )")'):
+        assert lua_check.check(code, _api_file(tmp_path)) == ([], []), code
+    # by the names the scanner knows, the same two are listed
+    for code in (f'_G.dofile("{bad}")', 'mn.runSEXP("( script-eval !x! )")'):
+        assert len(lua_check.check(code, _api_file(tmp_path))[1]) == 1, code
+
+
 def test_a_method_named_like_a_loader_is_not_a_load(tmp_path):
     # C86-7 c (the method check may still refuse an unknown method; it is not a load)
     assert lua_check.check("t:load(); t:require(1)", _api_file(tmp_path))[1] == []

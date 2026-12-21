@@ -38,7 +38,10 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   a loader reached through `_G`/rawget/getfenv/package, sexp text that can run script-eval, and
   whatever a read file loads (unless read already), is listed as not checked, and `lua --require-checked` refuses
   such code (a long-bracket load ended a Windows session 2026-11-17). Still unseen: a loader
-  held in a variable by an alias the text does not show. Never widen an exemption without a
+  held in a variable by an alias the text does not show, and a loader or sexp runner reached
+  through another name for its table (`local g = _G; g.dofile(p)`, `local m = mn;
+  m.runSEXP(text)`; pinned). tests/test_lua_check_luajit.py runs the load forms in LuaJIT and
+  compares; the engine's Lua is 5.1.5, so a lone backslash in a path stays pinned by hand. Never widen an exemption without a
   red test.
 - **The guide is delivered by a `guide` verb/tool**, because the INSTRUCTIONS budget is full and
   prompts cover only some sections. A new agent-facing lesson goes into a docs/AGENT-GUIDE.md

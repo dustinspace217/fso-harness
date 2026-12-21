@@ -651,7 +651,9 @@ every limit and its reason):
   a number, a call (`tostring(x)`, `me:getName()`) or an index (`t[1]`) built in is listed.
   A local that reuses a loader's name (`local load = 0`) is listed wherever it is used.
   `replay` re-sends `lua` without `require_checked`. `lua` with `require_checked` refuses
-  such code instead of sending it.
+  such code instead of sending it. Not seen at all, so sent even then: a load or a sexp runner
+  reached through another name for its table (`local g = _G; g.dofile(p)`, `local m = mn;
+  m.runSEXP(text)`). Call them by their own names.
 - `lua`, `post_event`, and any sexp containing "eval" need a session launched with `allow_eval`.
 - In FSO Lua, the global `error()` ends the game. In `lua` commands the harness swaps it for a
   harmless one; avoid reading fields a handle does not have (that is a fatal engine error).
