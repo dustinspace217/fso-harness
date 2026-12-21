@@ -154,6 +154,11 @@ server.pilot(id=S, seconds=1)
 argv = calls[-1][0][calls[-1][0].index("--json"):]
 assert "--no-stop-on-collision" not in argv, argv
 assert vars(parser.parse_args(argv))["stop_on_collision"] is True, argv
+# lua with require_checked left at its default sends no --require-checked (#86 review G86-6)
+calls.clear()
+server.lua(id=S, code="return 1")
+argv = calls[-1][0][calls[-1][0].index("--json"):]
+assert "--require-checked" not in argv and not vars(parser.parse_args(argv))["require_checked"]
 
 # ---- the two Windows options reach the real parser (plan B Tasks 5 and 9) --------------------
 server.launch(visible=True)

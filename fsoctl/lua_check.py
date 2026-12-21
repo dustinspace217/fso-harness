@@ -30,8 +30,11 @@ or a [[long string]], with or without parentheses) are checked too, one level de
 load is reported back as not checked, so a "passed" never overstates what was looked at
 (issue #86): a path built at run time (a variable, a concatenation), a relative or network path,
 a file that could not be read, code from loadstring / load (text built at run time), modules
-from require, and a loader used as a value (`local f = dofile`). FSO opens every standard Lua
-library (scripting/lua.cpp, luaL_openlibs), so all five loaders exist in the engine.
+from require, a loader used as a value (`local f = dofile`), a loader reached through _G,
+rawget, getfenv or package, sexp text given to mn.runSEXP / evaluateSEXP / evaluateNumericSEXP
+that is not a literal or holds "eval" (script-eval runs Lua), and whatever a read file loads in
+turn. FSO opens every standard Lua library (scripting/lua.cpp, luaL_openlibs), so all five
+loaders exist in the engine. Still unseen: a loader reached by an alias the text does not show.
 """
 import json
 import os
@@ -73,10 +76,16 @@ _OTHER_LOADER = re.compile(r"(?:(?<=\.\.)|(?<![\w.:]))(?:_G\s*\.\s*(?:loadfile|d
                            r"package\s*\.\s*(?:loaders|loadlib|preload)\b)")
 # FSO's own ways to run sexp text, which can hold script-eval and so run Lua the check never
 # reads (a compile error in it aborts the engine, probe-results section on script-eval; C86-5).
-_SEXP_RUN = re.compile(r"(?<![\w.:])mn\s*\.\s*(evaluateSEXP|evaluateNumericSEXP|runSEXP)\s*(?=\()")
+# The library by either name (mn or Mission), after ".." too, and with or without parentheses
+# (`mn.runSEXP"( ... )"` takes one literal): no lookahead for "(" (G86-2). Used as a value
+# (`local r = mn.runSEXP`) it has no literal argument, so it is listed.
+_SEXP_RUN = re.compile(r"(?:(?<=\.\.)|(?<![\w.:]))(?:mn|Mission)\s*\.\s*"
+                       r"(evaluateSEXP|evaluateNumericSEXP|runSEXP)\b")
 # A loader's name being declared, not used (C86-3): `function load(`, `local function load(`,
 # an assignment target or table key (`load = 5`), or a parameter (`function f(require)`).
-_DECLARED_BEFORE = re.compile(r"function\s+$|function\s*[\w.:]*\s*\([^()]*$")
+# "function" as a word of its own, not inside a name such as my_function (G86-1)
+_DECLARED_BEFORE = re.compile(r"(?<![\w.:])function\s+$"
+                              r"|(?<![\w.:])function\b\s*[\w.:]*\s*\([^()]*$")
 _ASSIGNED_AFTER = re.compile(r"\s*=(?!=)")
 _UNCHECKED_MAX = 20      # loads listed as not checked; the rest are counted
 _FILE_LOADERS = ("loadfile", "dofile")       # take a path the check can read
@@ -310,7 +319,7 @@ def _path_of(literal: str) -> str:
     return literal.replace("\\\\", "\\")
 
 
-def _literal_arg(code: str, at: int) -> str | None:
+def _literal_arg(code: str, at: int, lines: bool = False) -> str | None:
     r"""Return the literal passed to the call whose name ends at `at`, or None when the argument
     is anything else (a variable, a concatenation, a call, no argument at all), or a quoted
     literal with an escape other than a doubled backslash: Lua turns "C:\mods" into "C:mods",
@@ -320,7 +329,7 @@ def _literal_arg(code: str, at: int) -> str | None:
     # literal must end the argument (`dofile("x" .. y)` is a path built at run time).
     q = _QUOTED.match(code, at)
     if q:
-        closed = not q.group(1) or code[q.end():q.end() + 1] in "),"
+        closed = not q.group(1) or code[q.end():q.end() + 1] in (")", ",")
         plain = "\\" not in q.group(3).replace("\\\\", "")
         return _path_of(q.group(3)) if closed and plain else None
     m = _LONG_ARG.match(code, at)
@@ -333,8 +342,9 @@ def _literal_arg(code: str, at: int) -> str | None:
     # Lua drops a newline that comes right after the opening bracket
     text = text[1:] if text.startswith("\n") else text
     after = code[close + len(m.group(2)) + 2:close + len(m.group(2)) + 200].lstrip()[:1]
-    closed = not m.group(1) or after in "),"
-    return text if closed and "\n" not in text else None
+    closed = not m.group(1) or after in (")", ",")
+    # a path has no line break; sexp text may span lines (lines=True, G86-5)
+    return text if closed and (lines or "\n" not in text) else None
 
 
 def _declares(bare: str, m: re.Match) -> bool:
@@ -362,9 +372,10 @@ def _loads(code: str, bare: str) -> tuple[list[str], list[str]]:
             unread.append(f"{m.group(0).strip()} at line {line} (a loader by another name)")
             continue
         if what == "sexp":
-            text = _literal_arg(code, m.end())
+            text = _literal_arg(code, m.end(), lines=True)
             if text is None or "eval" in text.lower():
-                unread.append(f"mn.{m.group(1)} at line {line} (sexp text that can run Lua "
+                written = "".join(m.group(0).split())     # mn.runSEXP or Mission.runSEXP
+                unread.append(f"{written} at line {line} (sexp text that can run Lua "
                               "through script-eval)")
             continue
         name = m.group(1)
@@ -416,20 +427,25 @@ def check(code: str, scripting_json: Path) -> tuple[list[str], list[str]]:
     api = json.loads(scripting_json.read_text(encoding="utf-8"))
     libs, names = library_members(api), api_names(api)
     bare = strip_comments_and_strings(code)
-    texts, unchecked = [(code, bare, "")], []
+    texts, unchecked, nested = [(code, bare, "")], [], []
     paths, unread = _loads(code, bare)
-    for i, path in enumerate(p for p in paths if _followed(p)):
+    # what the sent code itself loads comes first, so the cap never hides it (G86-6)
+    unchecked += [p for p in paths if not _followed(p)]  # relative loads are never followed
+    unchecked += unread
+    followed = _loaded_paths(code, bare)
+    for i, path in enumerate(followed):
         text = _read_script(path) if i < _FILES_MAX else None
         if text is None:
             unchecked.append(path)
             continue
         text_bare = strip_comments_and_strings(text)
         texts.append((text, text_bare, f"{path}: "))
-        # one level deep: whatever a loaded file loads in turn is listed, never read (C86-1)
+        # one level deep: whatever a loaded file loads in turn is listed, never read (C86-1),
+        # unless it is a file already read at the first level (G86-3)
         deeper, deeper_unread = _loads(text, text_bare)
-        unchecked += [f"{path}: {entry}" for entry in deeper + deeper_unread]
-    unchecked += [p for p in paths if not _followed(p)]  # relative loads are never followed
-    unchecked += unread
+        nested += [f"{path}: {e}" for e in deeper if e not in followed[:_FILES_MAX] or e == path]
+        nested += [f"{path}: {e}" for e in deeper_unread]
+    unchecked += nested
     if len(unchecked) > _UNCHECKED_MAX:
         unchecked = [*unchecked[:_UNCHECKED_MAX], f"... and {len(unchecked) - _UNCHECKED_MAX} more"]
     decl = declared([b for _, b, _ in texts])

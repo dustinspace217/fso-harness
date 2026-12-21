@@ -311,6 +311,21 @@ def test_require_checked_refuses_code_with_a_load_it_could_not_read(evalsess, wi
     assert len(sent) == 1
 
 
+def test_a_sibling_already_read_is_not_listed_again_and_own_loads_come_first(tmp_path):
+    # G86-3: u.lua is read at the first level, so p.lua loading it lists nothing; G86-6: the
+    # sent code's own unread loads come before what read files load
+    u = _write(tmp_path / "u.lua", "x = 1")
+    p = _write(tmp_path / "p.lua", f'dofile("{u}")\nrequire "deep"')
+    _, unchecked = lua_check.check(f'dofile("{u}"); dofile("{p}")\nrequire "top"',
+                                   _api_file(tmp_path))
+    assert unchecked == ["require at line 2 (code or module loaded at run time)",
+                         f"{p}: require at line 2 (code or module loaded at run time)"]
+    me = _write(tmp_path / "me.lua", "")
+    me_text = f'dofile("{me}")'
+    Path(me).write_text(me_text, encoding="utf-8")                 # loads itself: listed
+    assert lua_check.check(me_text, _api_file(tmp_path))[1] == [f"{me}: {me}"]
+
+
 def test_a_loaded_files_own_loads_are_listed_and_the_list_is_capped(tmp_path):
     # C86-1: one level deep is read; what that file loads is listed, so require_checked refuses
     deeper = _write(tmp_path / "deeper.lua", "ba.nope()")
@@ -322,6 +337,9 @@ def test_a_loaded_files_own_loads_are_listed_and_the_list_is_capped(tmp_path):
     _, unchecked = lua_check.check("\n".join(f"require 'm{n}'" for n in range(25)),
                                    _api_file(tmp_path))
     assert len(unchecked) == 21 and unchecked[-1] == "... and 5 more"
+    _, unchecked = lua_check.check("\n".join(f"require 'm{n}'" for n in range(20)),
+                                   _api_file(tmp_path))
+    assert len(unchecked) == 20 and "more" not in unchecked[-1]       # exactly at the cap
     assert unchecked[19].startswith("require at line 20")
 
 
@@ -344,7 +362,15 @@ def test_require_checked_refuses_when_the_check_could_not_run(evalsess, monkeypa
     with pytest.raises(HarnessError) as e:
         game.lua(s.id, "return 1", require_checked=True)
     assert "no api_docs cache" in e.value.message and sent == []
-    assert "api_docs" not in e.value.hint                 # C86-4: no tool named in the hint
+    assert "run api_docs" in e.value.hint                 # G86-4: not a sandbox, so it helps
+    s.network = "sandbox"
+    monkeypatch.setattr(game, "_require_game", lambda sid: s)
+    with pytest.raises(HarnessError) as e:
+        game.lua(s.id, "return 1", require_checked=True)
+    assert "api_docs" not in e.value.hint and sent == []  # C86-4: never for a sandbox
+    s.network = None
+    monkeypatch.setattr(docs, "cached_reference",
+                        lambda binary, mods, fs2=None, engine_hash=None: None)
 
 
 def test_verb_without_cache_sends_and_says_skipped(evalsess, monkeypatch):
@@ -616,7 +642,8 @@ def test_relative_loads_are_listed_by_the_same_rule(tmp_path, monkeypatch):
     monkeypatch.setattr(lua_check, "_is_absolute", ntpath.isabs)
     _, unchecked = lua_check.check('dofile("C:/no/such.lua") dofile("rel.lua")',
                                    _api_file(tmp_path))
-    assert unchecked == ["C:/no/such.lua", "rel.lua"]   # each named once: missing, relative
+    # each named once; the sent code's own unread loads first (G86-6), then files not read
+    assert unchecked == ["rel.lua", "C:/no/such.lua"]
 
 
 @pytest.mark.parametrize("form", ["dofile([[{p}]])", "dofile [=[{p}]=]", 'dofile "{p}"',
@@ -625,7 +652,10 @@ def test_relative_loads_are_listed_by_the_same_rule(tmp_path, monkeypatch):
                                   # C86-7 a: code after a call without parentheses
                                   'dofile "{p}"; x = 1', "dofile [[{p}]]; x = 1",
                                   # C86-2: right after "..", the concatenation operator
-                                  'x = "a"..dofile("{p}")'])
+                                  'x = "a"..dofile("{p}")',
+                                  # G86-1: "function" inside a name is not a declaration
+                                  'my_function(dofile("{p}"))',
+                                  'functionTable.insert(dofile("{p}"))'])
 def test_every_literal_load_form_is_read(tmp_path, form):
     # issue #86: a long-bracket string and a call without parentheses were neither read nor
     # listed (found 2026-11-17: a live check on Windows used [[...]] and the engine died of the
@@ -651,6 +681,22 @@ def test_every_literal_load_form_is_read(tmp_path, form):
     ("package.loadlib(p, 'f')", "package.loadlib at line 1"),
     ('mn.runSEXP("( script-eval \'x\' )")', "mn.runSEXP at line 1"),  # C86-5
     ("mn.evaluateSEXP(s)", "mn.evaluateSEXP at line 1"),
+    # G86-1: a loader inside an anonymous function's body is a use
+    ("pcall(function() return dofile(p) end)", "dofile at line 1"),
+    ("run_function(load(s))", "load at line 1"),
+    ("if load == nil then x = 1 end", "load at line 1"),   # the loader read as a value
+    # G86-2: the string-call forms, the library's long name, after ".."
+    ('mn.runSEXP"( script-eval \'x\' )"', "mn.runSEXP at line 1"),
+    ("mn.evaluateSEXP[[( script-eval 'x' )]]", "mn.evaluateSEXP at line 1"),
+    ('Mission.runSEXP("( script-eval \'x\' )")', "Mission.runSEXP at line 1"),
+    ('s = "r="..mn.evaluateNumericSEXP("( script-eval-num \'x\' )")',
+     "mn.evaluateNumericSEXP at line 1"),
+    ("local r = mn.runSEXP", "mn.runSEXP at line 1"),
+    ('mn.runSEXP("( SCRIPT-EVAL \'x\' )")', "mn.runSEXP at line 1"),     # case ignored
+    ("getfenv(1).dofile(p)", "getfenv at line 1"),
+    ("package.loaders[2]('m')", "package.loaders at line 1"),
+    ('x = "a"..loadstring(s)()', "loadstring at line 1"),
+    ('dofile("{p}"', "dofile at line 1"),                       # G86-9: unclosed call
 ])
 def test_every_other_load_is_listed_as_not_checked(tmp_path, code, listed):
     # issue #86: a path built at run time, code from loadstring/load and modules from require
@@ -671,6 +717,8 @@ def test_every_other_load_is_listed_as_not_checked(tmp_path, code, listed):
     "t.load(1); t.dofile = nil",                                  # C86-7 c: fields
     'mn.runSEXP("( send-message \'x\' )")',                        # sexp without eval
     'local x = 1; mn.evaluateSEXP([[( true )]])',
+    'mn.runSEXP "( send-message \'x\' )"',                         # G86-2, no parentheses
+    "mn.evaluateSEXP([[\n( true )\n]])",                          # G86-5: sexp over lines
 ])
 def test_what_is_not_a_load_is_not_listed(tmp_path, code):
     found, unchecked = lua_check.check(code, _api_file(tmp_path))

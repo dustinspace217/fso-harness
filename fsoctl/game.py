@@ -180,9 +180,14 @@ def lua(sid: str, code: str, require_checked: bool = False) -> dict:
     if require_checked and (unchecked or not status.startswith("passed")):
         # the hint names no tool when the check did not run: status already says why, and for
         # a sandbox session api_docs would run the build outside the sandbox (C86-4)
-        what, hint = ((f"not read: {', '.join(unchecked)}", "load files by a literal absolute "
-                       "path, or send without --require-checked") if unchecked else
-                      (status, "see the reason above, or send without --require-checked"))
+        if unchecked:
+            what = f"not read: {', '.join(unchecked)}"
+            hint = "send only code the check can read (see the list), or drop --require-checked"
+        elif status.startswith("skipped: no api_docs cache"):
+            # not a sandbox session (that status names the sandbox), so api_docs is safe here
+            what, hint = status, "run api_docs for this build first, or drop --require-checked"
+        else:
+            what, hint = status, "see the reason above, or drop --require-checked"
         raise HarnessError(EXIT_REFUSED, f"Lua refused before sending: --require-checked, and "
                            f"the check could not read all of it ({what})", hint)
     reply = call(sid, "lua", {"code": code})
