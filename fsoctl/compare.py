@@ -48,6 +48,7 @@ _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 # Entry kinds that say a part of the state could not be compared, not that the runs differ:
 # the verdict names them on a line of their own (F84-4).
 _NOT_COMPARED = ("event_name_shared", "status_unknown")
+_UNREAD_NAMED = 10       # names listed in the verdict's "not compared" line; the rest counted
 
 
 def _event_key(name: str) -> str:
@@ -75,11 +76,6 @@ def _by_occurrence(items: list[dict], fold: Callable[[str], str]) -> dict[tuple[
         seen[key] = n + 1
         out[(key, n)] = x
     return out
-
-
-def _name_of(items: dict[tuple[str, int], dict], k: tuple[str, int]) -> str:
-    """The name as the bridge wrote it, for an (folded name, occurrence) key."""
-    return items[k]["name"]
 
 
 def _entry(kind_fields: dict, name: str, n: int, shared: bool) -> dict:
@@ -113,15 +109,13 @@ def _ship_diffs(name: str, a: dict, b: dict, pos_tol: float, hull_tol: float) ->
 
 
 def _status_diff(kind: str, k: tuple[str, int], ea: dict, eb: dict, shared: bool) -> list[dict]:
-    """Return the entries for one goal or event present in both runs: none when they agree; a
-    status_unknown entry when either status could not be read (the bridge says "unknown" for an
-    event whose name cannot go into a sexp, a parenthesis in it say, and for a goal value it
-    does not know: two unknowns are not an agreement, F84-1); else the status change. An event
-    whose spelling changed only in case is reported too (the engine treats it as the same)."""
+    """Return the status entries for one goal or event present in both runs: none when they
+    agree; status_unknown when NEITHER run could read it (the bridge says "unknown" for an event
+    whose name cannot go into a sexp, a parenthesis in it say, and for a goal value it does not
+    know: two unknowns are not an agreement, F84-1); else the status change, one read and one
+    unknown included (that is a difference between the runs, G84-2)."""
     out = []
-    if kind == "event" and ea["name"] != eb["name"]:
-        out.append({"kind": "renamed", "of": kind, "a": ea["name"], "b": eb["name"]})
-    if "unknown" in (ea["status"], eb["status"]):
+    if ea["status"] == eb["status"] == "unknown":
         out.append(_entry({"kind": "status_unknown", "of": kind}, ea["name"], k[1], shared))
     elif ea["status"] != eb["status"]:
         out.append(_entry({"kind": kind, "a": ea["status"], "b": eb["status"]},
@@ -149,6 +143,10 @@ def _list_diffs(items_a: list[dict], items_b: list[dict], kind: str) -> list[dic
         diffs.append(_entry({"kind": "only_in_b", "of": kind}, gb[k]["name"], k[1],
                             k[0] in shared))
     for k in sorted(ga.keys() & gb.keys()):
+        if ga[k]["name"] != gb[k]["name"]:
+            # only events can differ here (their keys ignore case): the engine sees one event,
+            # but a build that parses names differently is worth seeing (F84-5, G84-6)
+            diffs.append({"kind": "renamed", "of": kind, "a": ga[k]["name"], "b": gb[k]["name"]})
         # a later event of a shared name carries the first one's status (diff_states' docstring)
         if kind == "event" and k[1] > 0:
             continue
@@ -168,13 +166,13 @@ def diff_states(a: dict, b: dict, pos_tol: float = 1.0, hull_tol: float = 1.0) -
     status change; {"kind": "only_in_a" | "only_in_b", "of": "goal" | "event", "name"} for an
     entry present in one run only (a goal that exists in one build only is exactly the kind of
     change a comparison is for). Where a name is shared, goal and event entries also carry
-    "occurrence": 0-based, in list order (issue #84). Three entries say that part of the state
-    could NOT be compared, so such a comparison is never "identical": {"kind":
-    "event_name_shared", "name", "count": {"a", "b"}} once per event name that more than one
-    event carries (ASCII case ignored), because the bridge reads an event's status by name and
-    the engine answers for the first, so the later ones' statuses are copies; {"kind":
-    "status_unknown", "of", "name"} where either run's status is "unknown"; and {"kind":
-    "renamed", "of": "event", "a", "b"} for an event whose name changed only in case.
+    "occurrence": 0-based, in list order (issue #84). {"kind": "renamed", "of": "event", "a",
+    "b"} is an event whose name changed only in case: a difference. Two entries say instead that
+    part of the state could NOT be compared (_NOT_COMPARED), so such a comparison is never
+    "identical" either: {"kind": "event_name_shared", "name", "count": {"a", "b"}} once per
+    event name that more than one event carries (ASCII case ignored), because the bridge reads
+    an event's status by name and the engine answers for the first, so the later ones' statuses
+    are copies; and {"kind": "status_unknown", "of", "name"} where neither run could read it.
     """
     diffs: list[dict] = []
     if a.get("state") != b.get("state"):
@@ -331,12 +329,14 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
         differ = [d for d in s["state_diffs"] if d["kind"] not in _NOT_COMPARED]
         if differ:
             why.append(f"{label}: {len(differ)} state difference(s)")
-        unread = [d["name"] for d in s["state_diffs"] if d["kind"] in _NOT_COMPARED]
+        unread = sorted({d["name"] for d in s["state_diffs"] if d["kind"] in _NOT_COMPARED})
         if unread:
-            # not a difference between the runs: parts neither run could read (F84-4)
-            why.append(f"{label}: not compared, the status of {', '.join(sorted(set(unread)))} "
-                       f"cannot be read (a name shared by several events, of which the engine "
-                       f"reads the first; or an \"unknown\" status)")
+            # not a difference between the runs: parts neither run could read (F84-4); named up
+            # to a cap, so a mission with hundreds of unreadable names gives one short line
+            more = f" and {len(unread) - _UNREAD_NAMED} more" if len(unread) > _UNREAD_NAMED else ""
+            why.append(f"{label}: not compared, {', '.join(unread[:_UNREAD_NAMED])}{more}: the "
+                       f"later events of a shared name (the engine reads the first one's "
+                       f"status only), or a status neither run could read")
         for name, one in _LISTS:
             if s[f"{name}_truncated"] is True:
                 # compare's own sessions have ended by now, so the advice is to launch again

@@ -120,8 +120,15 @@ def test_an_unreadable_status_is_never_an_agreement():
     a["events"] = b["events"] = [{"name": "Kill Alpha (wave 2)", "status": "unknown"}]
     assert compare.diff_states(a, b) == [{"kind": "status_unknown", "of": "event",
                                           "name": "Kill Alpha (wave 2)"}]
-    b["goals"] = [{"name": "G", "status": "unknown"}]
-    assert {"kind": "status_unknown", "of": "goal", "name": "G"} in compare.diff_states(a, b)
+    a["goals"] = b["goals"] = [{"name": "G", "status": "unknown"}] * 2      # a shared goal name
+    assert compare.diff_states(a, b)[:2] == [
+        {"kind": "status_unknown", "of": "goal", "name": "G", "occurrence": 0},
+        {"kind": "status_unknown", "of": "goal", "name": "G", "occurrence": 1}]
+    # G84-2: read in one run and not the other is a difference between the runs, values kept
+    a["events"] = [{"name": "Kill Alpha (wave 2)", "status": "true"}]
+    a["goals"] = b["goals"] = []
+    assert compare.diff_states(a, b) == [{"kind": "event", "a": "true", "b": "unknown",
+                                          "name": "Kill Alpha (wave 2)"}]
 
 
 def test_an_event_renamed_only_in_case_is_reported():
@@ -130,6 +137,16 @@ def test_an_event_renamed_only_in_case_is_reported():
     a, b = _state(), _state()
     b["events"] = [{"name": "e", "status": "pending"}]
     assert compare.diff_states(a, b) == [{"kind": "renamed", "of": "event", "a": "E", "b": "e"}]
+    # with a status change, both are reported, under run a's spelling (G84-11 d)
+    b["events"] = [{"name": "e", "status": "true"}]
+    assert compare.diff_states(a, b) == [
+        {"kind": "renamed", "of": "event", "a": "E", "b": "e"},
+        {"kind": "event", "a": "pending", "b": "true", "name": "E"}]
+    # a later occurrence of a shared name is checked for a rename too (G84-6)
+    a["events"] = [{"name": "Wave", "status": "x"}, {"name": "wave", "status": "x"}]
+    b["events"] = [{"name": "Wave", "status": "x"}, {"name": "WAVE", "status": "x"}]
+    assert compare.diff_states(a, b)[0] == {"kind": "renamed", "of": "event", "a": "wave",
+                                            "b": "WAVE"}
 
 
 def test_snapshots_of_different_missions_differ():

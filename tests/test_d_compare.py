@@ -424,8 +424,16 @@ def test_an_unread_part_is_named_as_not_compared_not_as_a_difference():
     r = compare._verdict(a, b, {"t": snap}, compare._DEFAULT_TOL)
     assert r["identical_within_tolerance"] is False and r["states_identical"] is False
     assert r["not_identical_because"] == [
-        't: not compared, the status of Wave cannot be read (a name shared by several events, '
-        'of which the engine reads the first; or an "unknown" status)']
+        "t: not compared, Wave: the later events of a shared name (the engine reads the first "
+        "one's status only), or a status neither run could read"]
+    # a status_unknown entry is "not compared" too (G84-11 a), and names are listed once each
+    # and capped (G84-10 b, G84-11 c)
+    snap["state_diffs"] = [{"kind": "status_unknown", "of": "event", "name": f"E{n:02} (x)"}
+                           for n in range(12)] * 2
+    why = compare._verdict(a, b, {"t": snap}, compare._DEFAULT_TOL)["not_identical_because"]
+    assert why == ["t: not compared, " + ", ".join(f"E{n:02} (x)" for n in range(10)) +
+                   " and 2 more: the later events of a shared name (the engine reads the first "
+                   "one's status only), or a status neither run could read"]
     snap["state_diffs"].append({"kind": "event", "name": "E", "a": "pending", "b": "true"})
     r = compare._verdict(a, b, {"t": snap}, compare._DEFAULT_TOL)
     assert r["not_identical_because"][0] == "t: 1 state difference(s)"

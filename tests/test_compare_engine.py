@@ -24,10 +24,11 @@ def test_same_build_twice_differs_only_by_drift(engine_env, tmp_runtime):
     # SM1-01 is "identical" (#84)
     differ = [d for d in snap["state_diffs"] if d["kind"] not in compare._NOT_COMPARED]
     assert differ == [] and snap["ships_truncated"] is False, snap["state_diffs"]
-    assert {d["name"] for d in snap["state_diffs"]} == {"Protect Iota", "Return To Base"}
+    assert {(d["kind"], d["name"]) for d in snap["state_diffs"]} == {
+        ("event_name_shared", "Protect Iota"), ("event_name_shared", "Return To Base")}
     assert len(r["not_identical_because"]) == 1, r["not_identical_because"]
     why = r["not_identical_because"][0]
-    assert "not compared, the status of Protect Iota, Return To Base" in why
+    assert "not compared, Protect Iota, Return To Base: the later events" in why
     assert 0 <= snap["image"]["mean_abs_diff"] < 0.2
 
 
@@ -40,6 +41,7 @@ def test_opengl_vs_vulkan(engine_env, tmp_runtime):
     assert r["renderers"] == ["opengl", "vulkan"]
     snap = r["snapshots"]["t5"]
     # only SM1-01's shared event names (see above) are left; nothing that differs
-    assert [d for d in snap["state_diffs"] if d["kind"] not in compare._NOT_COMPARED] == []
+    assert {(d["kind"], d["name"]) for d in snap["state_diffs"]} == {
+        ("event_name_shared", "Protect Iota"), ("event_name_shared", "Return To Base")}
     print("opengl vs vulkan MAE", snap["image"]["mean_abs_diff"])
     assert snap["image"]["mean_abs_diff"] < 0.2

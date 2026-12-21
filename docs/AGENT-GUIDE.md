@@ -21,6 +21,9 @@ Always `stop` sessions you started.
    For a branch you do not trust add `"network": "sandbox"` to `launch`; without it both run as you.
 3. Look at `state_diffs` (ship list, goals, events are the strong signals; positions drift a
    little between any two runs) and `image.mean_abs_diff` plus the diff image.
+   `event_name_shared` and `status_unknown` entries are not differences but parts neither run
+   could read (`not_identical_because` lists them on their own line); retail SM1-01 always has
+   two, so no comparison of it is "identical".
 
 ## Check a rendering bug on Vulkan
 
