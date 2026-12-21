@@ -3,19 +3,34 @@
 Each step is a one-key object:
   {"wait_for": {"kind", "value", "timeout"?}}   game.wait_for
   {"sexp": {"expr", "mode"?}}                     game.sexp
-  {"pilot": {pitch, heading, bank, forward, primary, secondary, cm, seconds}}
+  {"pilot": {pitch, heading, bank, forward, primary, secondary, cm, seconds, expect_stop?}}
+  {"advance": {seconds?, until_kind?, until_value?, interrupts?, pause_after?, timeout?,
+               expect_stop?}}                     observe.advance (needs an observe bridge)
   {"autopilot": true|false}
   {"time": {"compression"?, "pause"?, "resume"?}}
   {"keys": ["t", "Return", ...]}
   {"sleep": seconds}                              at most 120
   {"snapshot": "label"}                           full game state + screenshot
+
+A pilot or advance step must end the way it asked (issue #85): a pilot step by its time running
+out, an advance step by its condition when it has one (until_kind) and by its time otherwise,
+unless the step names the stop it expects in expect_stop. Any other ending fails the scenario
+with exit 9, naming the step and its reply: a manoeuvre cut short by a collision used to be
+ignored, and every later step and snapshot then read as if it had happened.
 """
 import time
 
-from . import game, xinput
-from .errors import EXIT_USAGE, HarnessError
+from . import game, observe, xinput
+from .errors import EXIT_FAILED, EXIT_USAGE, HarnessError
 
-_KINDS = ("wait_for", "sexp", "pilot", "autopilot", "time", "keys", "sleep", "snapshot")
+_KINDS = ("wait_for", "sexp", "pilot", "advance", "autopilot", "time", "keys", "sleep",
+          "snapshot")
+# The bridge's stopped_because words (fsoharness.lua flight_stop_reason, advance_stop_reason;
+# docs/AGENT-GUIDE.md), so a misspelt expect_stop is refused before the engine starts.
+_STOPS = {"pilot": ("time", "collision", "player_dead", "mission_end", "cancelled", "paused",
+                    "frame_limit"),
+          "advance": ("time", "condition", "interrupt", "mission_end", "player_dead", "popup",
+                      "left_gameplay", "could_not_resume", "expired", "cancelled")}
 MAX_SLEEP = 120.0
 MAX_STEPS = 1000
 # Keys a step must carry: without them run() would stop mid-scenario with a KeyError, after the
@@ -39,13 +54,53 @@ def _check_step(i: int, step) -> None:
         raise _bad(i, f"sleep must be 0..{MAX_SLEEP:.0f} seconds")
     if kind == "snapshot" and not (isinstance(value, str) and value):
         raise _bad(i, "snapshot needs a non-empty label")
-    if kind in ("wait_for", "sexp", "pilot", "time") and not isinstance(value, dict):
+    if kind in ("wait_for", "sexp", "pilot", "advance", "time") and not isinstance(value, dict):
         raise _bad(i, f"{kind} takes an object")
+    if kind == "autopilot" and not isinstance(value, bool):
+        # bool("false") is True: the string turned autopilot on (issue #85)
+        raise _bad(i, f"autopilot takes true or false, not {value!r}")
+    if kind in _STOPS:
+        _check_expect_stop(i, kind, value)
     if kind == "keys" and not isinstance(value, list):
         raise _bad(i, "keys takes a list of key names")
     missing = [k for k in _REQUIRED.get(kind, ()) if k not in value]
     if missing:
         raise _bad(i, f"{kind} needs {', '.join(missing)}")
+
+
+def _check_expect_stop(i: int, kind: str, value: dict) -> None:
+    """Raise EXIT_USAGE naming step i if its expect_stop is not one of the bridge's words, or an
+    advance step's other fields are not observe.Advance's."""
+    want = value.get("expect_stop")
+    if want is not None and want not in _STOPS[kind]:
+        raise _bad(i, f"{kind} expect_stop must be one of {', '.join(_STOPS[kind])}")
+    if kind == "advance":
+        try:
+            _ = observe.Advance(**_controls(value))
+        except TypeError as e:
+            raise _bad(i, f"bad advance field: {e}") from None
+
+
+def _controls(value: dict) -> dict:
+    """The step's fields minus expect_stop, which is the scenario's and not the command's."""
+    return {k: v for k, v in value.items() if k != "expect_stop"}
+
+
+def _expected_stop(kind: str, value: dict) -> str:
+    """Return the stopped_because a pilot or advance step asks for (see the module docstring)."""
+    if value.get("expect_stop") is not None:
+        return value["expect_stop"]
+    return "condition" if kind == "advance" and value.get("until_kind") else "time"
+
+
+def _require_stop(i: int, kind: str, value: dict, reply: dict) -> None:
+    """Raise EXIT_FAILED naming step i when its reply did not stop the way the step asked."""
+    want, got = _expected_stop(kind, value), reply.get("stopped_because")
+    if got != want:
+        raise HarnessError(EXIT_FAILED, f"scenario step {i} ({kind}) stopped because {got!r}, "
+                           f"not {want!r}: the steps after it did not run",
+                           f"read details.reply; if that ending is what the step is for, say so "
+                           f"with \"expect_stop\": {got!r}", details={"step": i, "reply": reply})
 
 
 def validate(steps) -> list:
@@ -69,16 +124,19 @@ def validate(steps) -> list:
     return steps
 
 
-def _do(sid: str, kind: str, v) -> None:
-    """Run one non-snapshot step."""
-    if kind == "wait_for":
+def _do(sid: str, i: int, kind: str, v) -> None:
+    """Run non-snapshot step i; raise EXIT_FAILED if a pilot or advance step ended otherwise
+    than it asked."""
+    if kind in _STOPS:
+        reply = (game.pilot(sid, **_controls(v)) if kind == "pilot"
+                 else observe.advance(sid, observe.Advance(**_controls(v))))
+        _require_stop(i, kind, v, reply)
+    elif kind == "wait_for":
         game.wait_for(sid, v["kind"], v["value"], v.get("timeout", 60.0))
     elif kind == "sexp":
         game.sexp(sid, v["expr"], v.get("mode", "eval"))
-    elif kind == "pilot":
-        game.pilot(sid, **v)
     elif kind == "autopilot":
-        game.autopilot(sid, bool(v))
+        game.autopilot(sid, v)
     elif kind == "time":
         game.set_time(sid, v.get("compression"), v.get("pause", False), v.get("resume", False))
     elif kind == "keys":
@@ -90,7 +148,7 @@ def _do(sid: str, kind: str, v) -> None:
 def run(sid: str, steps: list) -> dict:
     """Run validated steps; return {label: {"state", "screenshot"}} for each snapshot."""
     snaps = {}
-    for step in validate(steps):
+    for i, step in enumerate(validate(steps)):
         kind, v = next(iter(step.items()))
         if kind == "snapshot":
             # The largest slice the state command gives, in ONE call: compare reads these
@@ -99,6 +157,6 @@ def run(sid: str, steps: list) -> dict:
             snaps[v] = {"state": game.state(sid, limit=game.LIST_LIMIT_MAX),
                         "screenshot": xinput.screenshot(sid)["path"]}
         else:
-            _do(sid, kind, v)
+            _do(sid, i, kind, v)
     return snaps
 
