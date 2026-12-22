@@ -232,12 +232,10 @@ def _magick() -> str:
 
 
 def _png_size(path: str) -> tuple[int, int] | None:
-    """Return a PNG's (width, height) from its header, None for a file that is no readable PNG."""
-    try:
-        with open(path, "rb") as f:
-            head = f.read(24)          # signature (8), chunk length and "IHDR" (8), width, height
-    except OSError:
-        return None
+    """Return a PNG's (width, height) from its header, None for a file that is no PNG. A file that
+    cannot be opened raises: an unknown size must not pass for the same size."""
+    with open(path, "rb") as f:
+        head = f.read(24)              # signature (8), chunk length and "IHDR" (8), width, height
     if len(head) < 24 or not head.startswith(b"\x89PNG\r\n\x1a\n"):
         return None
     return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
@@ -246,7 +244,7 @@ def _png_size(path: str) -> tuple[int, int] | None:
 def diff_images(a_path: str, b_path: str, out_path: str) -> dict:
     """Compare two screenshots; return {"mean_abs_diff" (0..1), "diff_image"}, or both None and
     "sizes" when the pictures are not the same size. WHY looked at first: ImageMagick 7 compares
-    the part the smaller one covers and calls it equal (7.1.2, Linux and Windows, 2026-12-22)."""
+    only the part both have (7.1.2: 0 for a picture and its left half, the right one white)."""
     sizes = [_png_size(a_path), _png_size(b_path)]
     if None not in sizes and sizes[0] != sizes[1]:
         return {"mean_abs_diff": None, "diff_image": None, "sizes": sizes}
@@ -258,7 +256,7 @@ def diff_images(a_path: str, b_path: str, out_path: str) -> dict:
                            f"the screenshots are {a_path} and {b_path}") from None
     if r.returncode not in (0, 1):   # 0 = same, 1 = different, 2 = error
         raise HarnessError(EXIT_LAUNCH, f"magick compare failed: {r.stderr.strip()[:200]}",
-                           "screenshots must have the same size")
+                           f"the screenshots are {a_path} and {b_path}")
     return {"mean_abs_diff": parse_mae(r.stderr), "diff_image": out_path}
 
 

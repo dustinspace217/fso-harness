@@ -156,7 +156,7 @@ def test_image_difference_over_tolerance_is_not_identical(fake_runs):
     fake_runs({"t": _state()}, {"t": _state()}, mae=0.02)
     r = _compare()
     assert r["identical_within_tolerance"] is False and r["states_identical"] is True
-    assert any("image" in x for x in r["not_identical_because"])
+    assert r["not_identical_because"] == ["t: image differs by 0.0200 (tolerance 0.01)"]
 
 
 def test_image_difference_within_tolerance_is_identical(fake_runs):
@@ -240,6 +240,7 @@ def test_on_windows_imagemagick_is_started_by_the_full_path_it_was_found_at(monk
         return compare.subprocess.CompletedProcess(argv, 0, "", "0 (0)")
     monkeypatch.setattr(compare.subprocess, "run", run)
     monkeypatch.setattr(compare.programs, "find", lambda name: rf"C:\tools\{name}.exe")
+    monkeypatch.setattr(compare, "_png_size", lambda path: None)        # no such files here
     monkeypatch.setattr(compare.platform, "NAME", "windows")
     compare.diff_images("a.png", "b.png", "d.png")
     assert seen[0][0] == r"C:\tools\magick.exe"
@@ -349,7 +350,7 @@ def _png(path, width, height) -> str:
 
 
 def test_pictures_of_different_sizes_are_not_compared(tmp_path, monkeypatch):
-    # ImageMagick 7 compares the part the smaller one covers and gives 0 (2026-12-22)
+    # ImageMagick 7 compares only the part both have, and gave 0 (2026-12-22)
     ran = []
     monkeypatch.setattr(compare, "_magick", lambda: "magick")
     monkeypatch.setattr(compare.subprocess, "run", lambda argv, **kw: ran.append(argv)
@@ -361,12 +362,15 @@ def test_pictures_of_different_sizes_are_not_compared(tmp_path, monkeypatch):
             "mean_abs_diff": None, "diff_image": None, "sizes": [(640, 480), size]}
     assert ran == []
     assert compare.diff_images(a, d, "o.png") == {"mean_abs_diff": 0.0, "diff_image": "o.png"}
-    # what is no PNG, cut short or missing is ImageMagick's to judge
+    # what is no PNG or is cut short is ImageMagick's to judge; what cannot be opened is an error
     (tmp_path / "x.png").write_bytes(b"\x89PNG\r\n\x1a\n")
     (tmp_path / "y.png").write_bytes(b"GIF89a" + bytes(40))
-    for bad in ("x.png", "y.png", "none.png"):
+    for bad in ("x.png", "y.png"):
         compare.diff_images(a, str(tmp_path / bad), "o.png")
-    assert len(ran) == 4
+    assert len(ran) == 3
+    with pytest.raises(FileNotFoundError):
+        compare.diff_images(a, str(tmp_path / "none.png"), "o.png")
+    assert len(ran) == 3
 
 
 def test_a_difference_in_size_is_said_and_is_never_identical(fake_runs, monkeypatch):
@@ -387,6 +391,7 @@ def test_a_helper_program_that_hangs_is_a_harness_error(tmp_runtime, monkeypatch
     def hangs(argv, **kw):
         raise subprocess.TimeoutExpired(argv, 5)
     monkeypatch.setattr(subprocess, "run", hangs)
+    monkeypatch.setattr(compare, "_png_size", lambda path: None)        # no such files here
     monkeypatch.setattr(compare, "_magick", lambda: "magick")
     with pytest.raises(HarnessError, match="magick compare gave no answer in") as e:
         compare.diff_images("a.png", "b.png", "d.png")
@@ -400,8 +405,9 @@ def test_a_helper_program_that_hangs_is_a_harness_error(tmp_runtime, monkeypatch
 
 
 def test_renderer_compare_reports_different_displays(fake_runs):
-    # QA XFA-6: renderer_compare never read the displays.
-    fake_runs({"t": _state()}, {"t": _state()})
+    # QA XFA-6: renderer_compare never read the displays. Two renderers' pictures always differ a
+    # little, so a difference in the picture itself is no warning.
+    fake_runs({"t": _state()}, {"t": _state()}, mae=0.5)
     r = compare.renderer_compare("/a", {}, [{"snapshot": "t"}])
     assert r["displays"] == [None, None] and r["warnings"] == []
 
