@@ -489,7 +489,8 @@ see `fsoctl/scenario.py`.
 
 `lua` checks the code before sending it whenever `api_docs` is cached for the build and its mod
 list: names a library does not have, read or written, colon calls on the no-self `control_info` functions, and any
-capitalised field or method that no class or library in the build's API has are refused (exit 7)
+capitalised field or method that no class or library in the build's API has (but for a name looked
+up in a list, `mn.Ships.Alpha`) are refused (exit 7)
 instead of aborting the engine. So is a real field on the wrong kind of handle, where the code
 itself says what the handle is (`mn.Weapons[1].Name`, or a `local` holding that); a handle from a
 global, a parameter or a call is not followed, and one from `Target` may be any object. The reply's `lua_check` says whether the check ran.

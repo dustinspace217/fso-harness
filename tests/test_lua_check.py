@@ -662,6 +662,10 @@ def _index(*kinds):
 # ui.MultiGeneral.NetPlayers and ba.GameEvents as in scripting.json: a sub-library's shortName
 # is empty, and a list is a library with an __indexer
 API_N = {"version": 2, "elements": [
+    {"type": "class", "name": "event", "children": [
+        {"type": "property", "name": "Name", "returnType": "string", "children": []}]},
+    {"type": "class", "name": "wing", "children": [
+        {"type": "property", "name": "Position", "returnType": "vector", "children": []}]},
     _lib("UserInterface", _lib("MultiGeneral", _lib("NetPlayers", _index("number")),
                                {"type": "property", "name": "StatusText", "children": []},
                                {"type": "function", "name": "getNetGame"}), short="ui"),
@@ -679,6 +683,7 @@ def nested(tmp_path):
 def test_every_level_of_the_reference_is_read():
     # Read two levels deep, 40 capitalised names of a 26.3 build were refused though they work.
     assert lua_check.api_names(API_N) == {
+        "event", "Name", "wing", "Position",
         "UserInterface", "ui", "MultiGeneral", "NetPlayers", "StatusText", "getNetGame", "Base",
         "ba", "GameEvents", "Mission", "mn", "Ships", "Weapons", "__indexer"}
     assert lua_check.list_names(lua_types.Api(API_N), []) == {"GameEvents", "Ships"}
@@ -689,7 +694,11 @@ def test_every_level_of_the_reference_is_read():
     "local g = ui.MultiGeneral:getNetGame()",
     "f(ba.GameEvents.GS_EVENT_QUIT_GAME)",
     "local s = mn.Ships.Alpha", "local s = mn . Ships . Alpha",
-    "local e = ba.GameEvents return e.GS_EVENT_QUIT_GAME"])
+    "local e = ba.GameEvents return e.GS_EVENT_QUIT_GAME",
+    "local e; e = ba.GameEvents return e.GS_EVENT_QUIT_GAME",
+    "local e = ba.GameEvents or {} return e.GS_EVENT_QUIT_GAME",
+    "return ba.GameEvents.GS_EVENT_QUIT_GAME.Name",
+    "local g = mn.Ships.Alpha return g.Name"])
 def test_working_code_on_nested_libraries_and_lists_passes(nested, code):
     # x.Name is x["Name"]: run in the engine on ships, classes, goals and events (2026-12-21)
     assert nested(code) == ([], [])
@@ -706,6 +715,17 @@ def test_working_code_on_nested_libraries_and_lists_passes(nested, code):
     ("local e = ba.GameEvents e = ui.MultiGeneral.StatusText return e.Bogus", ".Bogus"),
     ("local e = ba.GameEvents local e = ui.MultiGeneral return e.Bogus", ".Bogus"),
     ("local a, e = ba.GameEvents, f() return e.Bogus", ".Bogus"),       # whose value is whose?
+    # given a value in another way too: a list assignment, a loop, a parameter, a function, `and`
+    ("local e = ba.GameEvents e, x = f(), 1 return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents for _, e in ipairs(t) do g(e.Bogus) end", ".Bogus"),
+    ("local e = ba.GameEvents function h(e) return e.Bogus end", ".Bogus"),
+    ("local e = ba.GameEvents function e() end return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents and ba.GameEvents[1] return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents == 1 return e.Bogus", ".Bogus"),
+    # a member of another class on what the list gives, by a dot as in brackets
+    ("return ba.GameEvents.Fine.Position", ".Position"),
+    ('return ba.GameEvents["Fine"].Position', ".Position"),
+    ("local g = mn.Ships.Alpha return g.Position", ".Position"),
     ("return ba.GameEvents.Fine.Bogus", ".Bogus")])
 def test_a_wrong_name_beside_a_list_is_still_refused(nested, code, word):
     found, _ = nested(code)

@@ -47,11 +47,9 @@ _TARGET = (rf"(?:[A-Za-z_]\w*|{_PAREN})"
 _FOR = re.compile(rf"\bfor\s+({_NAMES}*)\s*(?:=|in\b)")
 _LOCALS = re.compile(rf"\blocal\s+({_NAMES}+)")
 # Where a name gets a value this module does not follow: a parameter, a loop variable, a `local`
-# with no value or with several names; a function's own name; any list assignment.
-_OTHER_BINDINGS = (
-    re.compile(r"\bfunction\b[^()]{0,200}\(([^()]*)\)"),
-    _FOR, _LOCALS,
-    re.compile(r"\blocal\s+(?!function\b)([A-Za-z_]\w*)\b(?!\s*[=,])"))
+# with several names; a function's own name; any list assignment; and a `local` with no value.
+_OTHER_BINDINGS = (re.compile(r"\bfunction\b[^()]{0,200}\(([^()]*)\)"), _FOR, _LOCALS)
+_NO_VALUE = re.compile(r"\blocal\s+(?!function\b)([A-Za-z_]\w*)\b(?!\s*[=,])")
 _FUNCTION = re.compile(r"(\blocal\s+)?\bfunction\s+([A-Za-z_]\w*)\s*\(")    # not `function mn.f()`
 _LIST = re.compile(rf"((?<![\w.:])[A-Za-z_]\w*\s*(?:,\s*{_TARGET}\s*){{1,20}})=(?!=)")
 _AFTER_LOCAL = re.compile(r"\blocal\s+$")
@@ -138,7 +136,8 @@ class Api:
 
     def get(self, cls: str, name: str):
         """Return the type member `name` gives on a handle of `cls`: a type name, None when it is
-        not known, MISSING when neither the class, a parent, nor a derived class has it."""
+        not known, MISSING when neither the class, a parent, nor a derived class has it. On a list
+        that takes a name, any other name is the key: `mn.Wings.Beta` is `mn.Wings["Beta"]`."""
         line = self._line(cls)
         for c in line:
             if name in self.members.get(c, {}):
@@ -147,6 +146,8 @@ class Api:
         given = {self.members[c][name] for c in family if name in self.members[c]}
         if given:
             return given.pop() if len(given) == 1 else None
+        if cls.startswith("lib ") and cls in self.open:
+            return self.index.get(cls)
         known = cls in self.members and not cls.startswith("lib ")
         return None if not known or self.open & {*line, *family} else MISSING
 
@@ -229,12 +230,17 @@ def _plain(targets: str) -> list[str]:
 
 
 def _other(bare: str) -> set[str]:
-    """Return the names given a value this module does not follow, and the two a function binds
-    without saying so: `self` (`function a:b()`) and Lua 5.1's `arg` (`...`)."""
+    """Return the names given a value this module does not follow or none, and the two a function
+    binds without saying so: `self` (`function a:b()`) and Lua 5.1's `arg` (`...`)."""
+    return {"self", "arg", *not_followed(bare), *_NO_VALUE.findall(_without_indexes(bare))}
+
+
+def not_followed(bare: str) -> set[str]:
+    """Return the names given a value in any way but `name = value` (_OTHER_BINDINGS)."""
     flat = _without_indexes(bare)
     named = [n for rx in _OTHER_BINDINGS for m in rx.finditer(flat)
              for n in re.findall(r"[A-Za-z_]\w*", m[1])]
-    return {"self", "arg", *named, *(m[2] for m in _FUNCTION.finditer(flat)),
+    return {*named, *(m[2] for m in _FUNCTION.finditer(flat)),
             *(n for m in _LIST.finditer(flat) for n in _plain(m[1]))}
 
 

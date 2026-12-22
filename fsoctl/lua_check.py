@@ -138,11 +138,11 @@ _LONG_OPEN = re.compile(r"\[(=*)\[")
 # me.Stats.MissionPrimaryFriendlyHits (the crash this check exists for) passed (red test).
 _FIELD_USE = re.compile(r"(?<=[\w)\]])\s*\.(?!\.)\s*([A-Z]\w*)")
 # The name just before a field's dot, for list_names; and an assignment to a plain name with, as
-# group 2, the last name of `lib.Name` when that is the whole of its value (none for any other, and
-# none in a list of values, which may belong to another name).
+# group 2, the last name of `lib.Name` when that is the whole of its value or an `or` follows (none
+# for any other, and none in a list of values, which may belong to another name).
 _LINK_BEFORE = re.compile(r"(\w+)\Z")
 _ASSIGNED = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*=(?!=)\s*"
-                       r"(?:\w+\s*\.\s*(\w+)\b(?!\s*[.:\[(,]))?")
+                       r"(?:\w+\s*\.\s*(\w+)\b(?!\s*(?:[.:\[(,=~<>]|and\b)))?")
 # hv holds whatever variables the running hook passes (hv.Ship, hv.Killer, hv.Beam...), so its
 # members are not in the API listing.
 _DYNAMIC_LIBS = frozenset({"hv", "HookVariables"})
@@ -278,15 +278,17 @@ def _chain_root(bare: str, dot: int) -> str:
 def list_names(types: lua_types.Api, texts: list[str]) -> set[str]:
     """Return the names after whose dot comes a name of the mission's or the tables', not of the
     API: the lists that take a name as the key (mn.Ships, ba.GameEvents, tb.ShipClasses:
-    types.open), and the variables that every assignment in the call's texts sets to one
-    (`local e = ba.GameEvents`). `mn.Ships.Alpha` is `mn.Ships["Alpha"]`, and one that is not in
+    types.open), and the variables that the call's texts set to one and to nothing else
+    (`local e = ba.GameEvents`; a parameter or a loop variable of that name is something else).
+    `mn.Ships.Alpha` is `mn.Ships["Alpha"]`, and one that is not in
     the list gives an invalid handle, no error (run on a 26.3 build, 2026-12-21)."""
     lists = {key.rsplit(".", 1)[1] for key in types.open if "." in key}   # "lib Mission.Ships"
     given: dict[str, bool] = {}                           # variable -> set to nothing but lists
     for bare in texts:
         for m in _ASSIGNED.finditer(bare):
             given[m[1]] = given.get(m[1], True) and m[2] in lists
-    return lists | {name for name, only in given.items() if only}
+    other = set().union(*map(lua_types.not_followed, texts))
+    return lists | {name for name, only in given.items() if only} - other
 
 
 def member_problems(bare: str, names: set[str], keys: set[str],
@@ -297,9 +299,10 @@ def member_problems(bare: str, names: set[str], keys: set[str],
     Receives the blanked code, the API's names, the keys the code defines, the names it builds as
     tables (fields under those are skipped) and the names of lists (list_names; what follows one is
     skipped). Still refused though they work, for want of knowing what the text's name is: a
-    subsystem's name after a dot on a ship (`me.Turret01`), and one after a list that reached its
-    variable any other way than `x = lib.List` (`a, b = mn.Ships, mn.Wings`; `E = E or
-    ba.GameEvents`; a parameter; an earlier call). The message says to use brackets.
+    subsystem's name after a dot on a ship (`me.Turret01`), a submodel's
+    (`model.Submodels.Turret01`), and one after a list that reached its variable any other way than
+    `x = lib.List` (`a, b = mn.Ships, mn.Wings`; `E = E or ba.GameEvents`; a parameter; an earlier
+    call). The message says to use brackets.
     """
     found = set()
     for m in _FIELD_USE.finditer(bare):
