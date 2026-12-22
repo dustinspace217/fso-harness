@@ -1263,7 +1263,7 @@ test("telemetry_around_an_event_returns_every_frame_near_it", function(W)
 	eq(#r.samples, 0, "no rows"); eq(r.event.name, "G", "still names the event")
 	eq(r.first_row_t, 10, "what is held: from"); eq(r.last_row_t, 12, "to")
 	has(call(W, H, 6, "telemetry", { action = "read", around = "arrive" }).error,
-	    "no event arrive in this mission run", "none of the kind")
+	    "no event arrive in the log for this mission run", "none of the kind")
 	-- an earlier run's events are not this run's
 	H.log_event("mission", { name = "m" })
 	has(call(W, H, 7, "telemetry", { action = "read", around = "death" }).error,
@@ -1288,6 +1288,13 @@ test("telemetry_around_refuses_records_written_after_the_fact", function(W)
 	H.log_event("death", { ship = "Beta 1" })
 	H.evlog.buf[H.evlog.next - 1].t = json.null
 	has(call(W, H, 8, "telemetry", { action = "read", around = "death" }).error, "has no mission time")
+	-- every kind it says it takes
+	for _, k in ipairs({ "collision", "death", "player_lethal_hit", "arrive", "depart", "subsystem",
+	                     "message", "hud" }) do
+		H.log_event(k, {})
+		eq(call(W, H, 10, "telemetry", { action = "read", around = k }).result.event.k, k, "takes it")
+	end
+	has(call(W, H, 11, "telemetry", { action = "read", around = "0" }).error, "no event 0 in the log")
 	H.evlog.first = 5
 	has(call(W, H, 9, "telemetry", { action = "read", around = "3" }).error, "3 is no longer kept")
 end)

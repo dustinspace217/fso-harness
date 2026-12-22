@@ -157,6 +157,11 @@ for around in ("collision", 17):
     ns = parser.parse_args(argv)
     assert (ns.around, ns.seconds, ns.hz) == (str(around), 2.0, None), argv
 
+# ... which the SDK checks against the tool's schema before the function sees it
+tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+schema = getattr(tools["telemetry"], "inputSchema", None) or tools["telemetry"].input_schema
+assert {"type": "integer"} in schema["properties"]["around"]["anyOf"]
+
 # pilot with stop_on_collision left at its default must keep the stop on (QA TA-10): the loop
 # above only sees the False case, so a tool that always sent --no-stop-on-collision would pass.
 calls.clear()

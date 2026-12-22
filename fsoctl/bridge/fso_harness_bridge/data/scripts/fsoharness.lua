@@ -1665,7 +1665,7 @@ local function telem_read(seconds, hz)
 end
 
 -- The kinds whose records are written by a hook at the moment the thing happens, so that `t` is that
--- moment. The others are not: damage is summed over a mission second and written with the next hit,
+-- moment. Of the others some are not: damage is summed over a mission second and written with the next hit,
 -- goals and events are looked at once a second or less, and a state record of the next mission's
 -- loading carries a clock that has begun again (issue #97 QA CR-1, CR-3, CR-4, TA-1).
 H.TELEM_MOMENTS = { "collision", "death", "player_lethal_hit", "arrive", "depart", "subsystem",
@@ -1680,16 +1680,16 @@ local function telem_event(around)
 	local kinds = "takes " .. table.concat(H.TELEM_MOMENTS, ", ")
 	if not n and not moment[around] then
 		H.raise("telemetry around " .. kinds .. "; not " .. tostring(around),
-		        "other records are not written at the moment itself")
+		        "only these records are sure to be written at the moment itself")
 	end
-	if n and n < L.first then
+	if n and n >= 1 and n < L.first then
 		H.raise("event " .. n .. " is no longer kept", "the log keeps the last " .. H.EVENT_CAP)
 	end
 	for i = L.next - 1, L.first, -1 do
 		local r = L.buf[i]
 		if i == n and not moment[r.k] then
 			H.raise("telemetry around " .. kinds .. "; record " .. i .. " is of kind " .. r.k,
-			        "such a record is not written at the moment itself")
+			        "only those records are sure to be written at the moment itself")
 		end
 		if i == n or r.k == around then
 			if type(r.t) ~= "number" then
@@ -1699,8 +1699,10 @@ local function telem_event(around)
 		end
 		if r.k == "mission" then break end
 	end
-	H.raise("no event " .. tostring(around) .. " in this mission run",
-	        "in `events`, this run's records are the ones after the last `mission` record")
+	H.raise("no event " .. tostring(around) .. " in the log for this mission run",
+	        "in `events`, this run's records are the ones after the last `mission` record; its "
+	        .. "not_recorded names the kinds this session cannot write, and only the last "
+	        .. H.EVENT_CAP .. " records are kept")
 end
 
 -- Status plus EVERY row within `seconds` of an event (issue #97: a ram lasts less than the 0.1 s
