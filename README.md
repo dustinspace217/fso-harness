@@ -520,17 +520,18 @@ socket), `host` (`-startgame`, a player who hosts), `client` (`-connect`, auto-j
 client of a standalone game becomes the host). Every engine process binds its own port: in a
 private match the sessions get 7808, 7809, ... inside its namespace; in a real match they take
 the next free port on the host, so two real matches never collide, and a client launched before
-its real match has a running server is refused (pass `--connect` to join elsewhere). A `--mission` on a host becomes the engine's
-`-almission`, which the host consumes to start that mission with no human. A client given
-`--mission` joins the standalone plainly and, once it is made the game's host, its bridge picks
-the mission on host setup and commits it (`-almission` would make a client start a game of its
-own, with the standalone left idle). The bridge posts the join-screen, start-game and
-sync-launch events a human would click. Each session is an
-ordinary harness session otherwise (own prefs, pilot, bridge, scope, caps, `stop`); `status`
-adds `match_network: alive|dead` (its `network` is the record's `real|private`), and a dead
-match makes its sessions `dead-network` in `status` and `list`: a private match whose holder
-died, or a real match ended because it was older than a day with no live session (a real match
-has no holder to lose; otherwise it lives until `match remove`).
+its real match has a running server is refused (pass `--connect` to join elsewhere). A
+`--mission` on a host becomes the engine's `-almission`, which the host consumes to start that
+mission at once with no human; with `--wait-for-players` its bridge picks the mission on host
+setup instead, once the players are in. A client given `--mission` joins the standalone plainly
+and, once it is made the game's host, its bridge picks the mission on host setup and commits it
+(`-almission` would make a client start a game of its own, with the standalone left idle). The
+bridge posts the join-screen, start-game and sync-launch events a human would click. Each
+session is an ordinary harness session otherwise (own prefs, pilot, bridge, scope, caps,
+`stop`); `status` adds `match_network: alive|dead` (its `network` is the record's
+`real|private`), and a dead match makes its sessions `dead-network` in `status` and `list`: a
+private match whose holder died, or a real match ended because it was older than a day with no
+live session (a real match has no holder to lose; otherwise it lives until `match remove`).
 
 What a private match is and is not. The containment is IP containment: inside it there is no route out
 and no interface but loopback, so no packet can leave. Pathname unix sockets are not part of a
@@ -672,9 +673,11 @@ sandbox. Rules in your own WirePlumber or pipewire-pulse configuration (`stream.
 after the sound had played, and nothing catches it for capture.
 
 Limits of this version: one server (standalone or host) and one mission-carrying session per
-match; a host launched with `--mission` starts its mission at once, so a client cannot join it
-(a client cannot enter a mission in progress), which is why the recipe uses a standalone and gives
-the mission to the first client; the standalone's web panel (basic auth on its `/api/1/...`
+match. A client must be in before the mission's commit: from there until the mission runs the engine
+refuses joins, and joining a running one is not supported (the engine takes the client, but the
+one time it was tried it never got past the join screen). So with more than one player give the
+session that carries the mission `--wait-for-players N`: it holds
+host setup until N are in, then starts; the standalone's web panel (basic auth on its `/api/1/...`
 paths) never runs with the engine's `admin`/`admin` default or its empty document root (with no
 `+webui_root` the engine serves the whole filesystem unguarded; each standalone gets an empty
 folder of its own instead): every standalone gets a random login

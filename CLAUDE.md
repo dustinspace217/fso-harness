@@ -115,7 +115,12 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   goes to a `host` session only: a client given it starts a game of its own and the standalone
   stays idle (issue #89, found 2026-12-20), so a client carrying the mission joins and its
   bridge picks the mission on host setup (`multi_mission`, commit after the server confirms
-  the pick); the bridge posts the join, start-game and sync-launch events for clients (spec `2026-10-12-fso-harness-multiplayer-design.md`,
+  the pick), as a host's does when it waits for players (`--wait-for-players`; issues #90, #108);
+  with two players or more the ships must be LOCKED before a briefing's commit
+  (`getNetGame().Locked`), which is what COMMIT_MULTI_PLAYERS_NO_SHIPS means, and never before
+  every player is on a briefing screen (the lock packet crashes a machine that is not); the
+  bridge posts the join, start-game and sync-launch events for clients (spec
+  `2026-10-12-fso-harness-multiplayer-design.md`,
   probe-results section 21).
 - **The standalone's web panel never runs with the engine's admin/admin**: every standalone gets
   a random login (launcher.web_login) and, on the real network, a TCP port unique among live

@@ -61,7 +61,8 @@ _RUNNER_POLL = 0.1
 _SIDE_NAME = re.compile(r"^[0-9a-f]{8}$")   # token_hex(4), how fred/docs/frame_stats name them
 _SWITCH_NAMES = ("skip_movies", "pilot_mode", "pilot_name", "dismiss_popups",
                  "skip_command_briefing", "skip_briefing", "noninteractive",
-                 "pilot_multi", "multi_role", "multi_launch", "multi_mission", "campaign")
+                 "pilot_multi", "multi_role", "multi_launch", "multi_mission", "wait_for_players",
+                 "campaign")
 ROLES = ("standalone", "host", "client")
 DEFAULT_GAME_PORT = 7808                      # DEFAULT_GAME_PORT in the engine's psnet2.h
 DEFAULT_WEB_PORT = 8080                       # webapiPort in the engine's multi_options.h
@@ -98,6 +99,10 @@ class LaunchRequest:
     connect: str | None = None           # client: server IP:PORT; None = the match's live server
     game_name: str | None = None         # host/standalone: shown in the join list; None = match id
     closed: bool = False                 # host: -closed
+    # The session that carries --mission: hold host setup until this many players (itself
+    # included, a standalone and observers not) are in, then start (issues #90, #108). None: do
+    # not wait. Also the bridge's switch of that name.
+    wait_for_players: int | None = None
     network: str | None = None           # one of NETWORKS; None = not given (resolve_network)
     sound: bool = False                  # play audio into the session's own sink (sound.py)
     visible: bool = False                # Windows: run on the user's desktop, not a hidden one
@@ -121,13 +126,16 @@ class LaunchRequest:
 
     @property
     def multi_mission(self) -> str | None:
-        """The mission file a CLIENT that carries the match's mission picks on host setup, once
-        the standalone has made it the game's host (issue #89); None for every other session.
+        """The mission file this session's bridge picks on host setup, or None: a CLIENT that
+        carries the match's mission, once the standalone has made it the game's host (issue
+        #89), and a HOST that waits for players (-almission starts its mission at once, before
+        anyone can join; issue #90).
         WHY not -almission, as the host gets: that flag sets Cmdline_start_netgame
         (cmdline.cpp), which the join screen checks before -connect (multiui.cpp), so the client
         started a game of its own and the standalone stayed idle with no player and no mission.
         The bridge's host-setup hook does what a player there would: pick, then commit."""
-        if self.role != "client" or not self.mission:
+        picks = self.role == "client" or (self.role == "host" and self.wait_for_players is not None)
+        if not picks or not self.mission:
             return None
         return self.mission if self.mission.lower().endswith(".fs2") else self.mission + ".fs2"
 
@@ -219,11 +227,12 @@ def _multi_argv(sess: session.Session) -> list[str]:
             out.append("-closed")
     else:
         out += ["-connect", sess.connect]
-    if sess.mission and sess.role == "host":
+    if sess.mission and sess.role == "host" and not sess.switches.get("multi_mission"):
         # -almission takes the mission NAME; the engine adds .fs2 (multi_create_game_do,
         # multiui.cpp). The host consumes it and starts the mission with no human. Never
         # for a client: the flag makes it start a game of its own in place of joining (issue
-        # #89); the client's bridge picks the mission on host setup (multi_mission).
+        # #89); the client's bridge picks the mission on host setup (multi_mission), as does a
+        # host's that waits for players (issue #90).
         name = sess.mission[:-4] if sess.mission.lower().endswith(".fs2") else sess.mission
         out += ["-almission", name]
     return out
@@ -835,8 +844,10 @@ def _check_role(req: LaunchRequest) -> None:
     """Refuse a multiplayer request that is incomplete or points at a dead match."""
     if req.role is None and req.match is None:
         # QA TA-7: multiplayer values without a role used to be dropped silently.
-        if req.port is not None or req.connect is not None or req.game_name or req.closed:
-            raise HarnessError(EXIT_USAGE, "--port/--connect/--game-name/--closed need --match "
+        if req.port is not None or req.connect is not None or req.game_name or req.closed \
+                or req.wait_for_players is not None:
+            raise HarnessError(EXIT_USAGE, "--port/--connect/--game-name/--closed/"
+                               "--wait-for-players need --match "
                                "and --role", "fsoctl match create, then launch --match <id> "
                                "--role standalone|host|client")
         return
@@ -923,6 +934,9 @@ def _check_match_room(req: LaunchRequest) -> None:
 # and no leading "-" or ".": a value starting with "-" is not taken as the flag's value, it is
 # parsed as a flag of its own (cmdline.cpp:745-749; QA SA-1: `--mission -portable_mode`).
 _GAME_NAME_RE = re.compile(r"^[A-Za-z0-9_.'!]+$")
+# The most players a game takes, by who carries the mission: MULTI_MAX_PLAYERS (multi.h) for a
+# player host, one fewer on a standalone, which takes a slot (multi_eval_join_request).
+_MAX_PLAYERS = {"host": 12, "client": 11}
 _CONNECT_RE = re.compile(r"^(\d{1,3}(\.\d{1,3}){3}|\[[0-9A-Fa-f:]+\]):\d{1,5}$")
 _MISSION_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 # Engine buffers (FSO globalincs/pstypes.h MAX_FILENAME_LEN = 32): a longer name overflows a
@@ -1137,6 +1151,16 @@ def _check_multi_values(req: LaunchRequest) -> None:
         raise HarnessError(EXIT_USAGE, f"--port {req.port} is outside {PORT_MIN}..{PORT_MAX}",
                            "the engine silently remaps ports below 1024 and wraps larger ones; "
                            "leave --port unset to take the next free one")
+    if req.wait_for_players is not None:
+        if not req.mission:                 # so never a standalone: _check_role refuses it one
+            raise HarnessError(EXIT_USAGE, "--wait-for-players needs --mission on the session that "
+                               "starts the game", "give both to the host, or to the first client "
+                               "of a standalone game")
+        most = _MAX_PLAYERS[req.role]
+        if not 2 <= req.wait_for_players <= most:
+            raise HarnessError(EXIT_USAGE, f"--wait-for-players {req.wait_for_players} is outside "
+                               f"2..{most}", "count this session's player, not a standalone (which "
+                               "takes one of the engine's 12 places)")
 
 
 def _refuse_unavailable(req: LaunchRequest) -> None:
@@ -2846,6 +2870,9 @@ def _configure_launch(p: argparse.ArgumentParser) -> None:
     p.add_argument("--connect", help="client: server IP:PORT (default: the match's live server)")
     p.add_argument("--game-name", help="host/standalone: game name (default: the match id)")
     p.add_argument("--closed", action="store_true", help="host: start the game closed")
+    p.add_argument("--wait-for-players", type=int, metavar="N",
+                   help="with --mission on a host or a standalone game's first client: start only "
+                        "once N players are in (this one included, the standalone not)")
     p.add_argument("--network", choices=NETWORKS, default=None,
                    help="real: the machine's network, as the stock game (default); private: "
                         "own loopback-only network; sandbox: private plus a bwrap sandbox "
@@ -2883,6 +2910,7 @@ def _cli_launch(args: argparse.Namespace) -> dict:
         kind=kind, runtime_sec=args.runtime,
         ready_timeout=args.ready_timeout, match=args.match, role=args.role, port=args.port,
         connect=args.connect, game_name=args.game_name, closed=args.closed,
+        wait_for_players=args.wait_for_players,
         network=args.network, sound=args.sound, visible=args.visible, display=args.display,
         seed=args.seed, campaign=args.campaign)
     # The update notice is asked for HERE, before a session exists, and only for `fsoctl launch`:
