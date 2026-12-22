@@ -30,9 +30,14 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
 - **The `lua` pre-check (fsoctl/lua_check.py) is the only guard against fatal API names**, and it
   only sees text: library functions, `control_info` colon calls, and capitalised `.Field` /
   `:method(` names that no API class or library has (names the code defines itself are exempt).
-  Its API cache is keyed by binary AND mod list (mods add Lua). Known holes, pinned in
-  tests/test_lua_check.py: a real name on the wrong handle type (`Linked` read on a `weaponbank`
-  aborted a session) and the string-call form `me:f"x"`. Loads (issue #86): loadfile/dofile
+  Its API cache is keyed by binary AND mod list (mods add Lua). A real name on the wrong kind of
+  handle (`Linked` read on a `weaponbank` aborted a session) is refused where the text settles
+  the kind (fsoctl/lua_types.py). It must never refuse working code: globals are not
+  followed (an earlier call may have set them), and before following anything new, run it over
+  the scripts of installed mods and count (its docstring has the last count; a clean count alone
+  proves little: two review seats found working code it refused that no mod happens to hold).
+  Known holes, pinned: a handle the text does not settle (a parameter, a call's result, `.Name`
+  on a missile reached through `Target`) and the string-call form `me:f"x"`. Loads (issue #86): loadfile/dofile
   with a literal path in any form are read, one level deep; every other load named by its
   global name (a path built at run time, loadstring, load, require, a loader used as a value),
   a loader reached through `_G`/rawget/getfenv/package, sexp text that can run script-eval, and
@@ -124,7 +129,12 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   goes to a `host` session only: a client given it starts a game of its own and the standalone
   stays idle (issue #89, found 2026-12-20), so a client carrying the mission joins and its
   bridge picks the mission on host setup (`multi_mission`, commit after the server confirms
-  the pick); the bridge posts the join, start-game and sync-launch events for clients (spec `2026-10-12-fso-harness-multiplayer-design.md`,
+  the pick), as a host's does when it waits for players (`--wait-for-players`; issues #90, #108);
+  with two players or more the ships must be LOCKED before a briefing's commit
+  (`getNetGame().Locked`), which is what COMMIT_MULTI_PLAYERS_NO_SHIPS means, and never before
+  every player is on a briefing screen (the lock packet crashes a machine that is not); the
+  bridge posts the join, start-game and sync-launch events for clients (spec
+  `2026-10-12-fso-harness-multiplayer-design.md`,
   probe-results section 21).
 - **The standalone's web panel never runs with the engine's admin/admin**: every standalone gets
   a random login (launcher.web_login) and, on the real network, a TCP port unique among live

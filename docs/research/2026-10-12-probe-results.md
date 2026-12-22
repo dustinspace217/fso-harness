@@ -425,8 +425,8 @@ posted events from START_GAME. One caveat: a state entered and left inside a pop
   client`, TCP accepted) but stayed in `GS_STATE_MULTI_JOIN_GAME`: the mission was already in
   progress and a plain join cannot enter a running mission; the host deleted the player 19 s
   later. So host-plus-client with `-almission` is an ordering problem: the host must hold in
-  host setup until the clients are in, then launch. Not in this slice (xfail test
-  `test_client_joins_player_host`); the standalone-plus-clients topology does not have the
+  host setup until the clients are in, then launch (`--wait-for-players` does, since
+  2026-12-21: section 32, "Two players play"); the standalone-plus-clients topology does not have the
   problem because the first client IS the host and picks the mission there (section 21.2's
   correction: not through `-almission`).
 
@@ -875,9 +875,9 @@ matches):
   3 `arrive`, 3 `death`, 5 `hud`, 1 `event`, 1 `collision` and no `damage` record: the kill and
   arrival hooks run on a client, the damage hook does not. The standalone's log names the
   mission ("Entering mission M-01.fs2").
-- **How that client got into a mission** (the harness has no topology for it yet: a client given
-  a mission starts its own game, issue #89; a client cannot join a player host's mission in
-  progress, the expected failure in tests/test_multi_engine.py). From the `lua` verb on the host
+- **How that client got into a mission** (by hand, before the harness did it: until
+  2026-12-21 a client given a mission started its own game, issue #89, and a player host started
+  before anyone could join, issue #90). From the `lua` verb on the host
   setup screen: `ui.MultiGeneral.getNetGame():setMission(nm)` with `nm` the entry of
   `ui.MultiHostSetup.NetMissions` whose `Filename` is the mission (84 entries here), then
   `ui.MultiHostSetup.closeMultiHostSetup(true)` in a LATER command. In the same command the
@@ -923,12 +923,10 @@ matches):
   in pieces: the carrier's bridge saw 81 missions, picked, then saw 84 and picked again (a later
   packet had re-selected item 0). A second client launched 1 s after the carrier joined before
   the commit, and both reached the briefing, where `commitToMission` answered
-  COMMIT_MULTI_PLAYERS_NO_SHIPS on both: the second player had no ship, and nothing assigns one
-  (team select is not automated). A second client launched 4 s later arrived after the commit
-  and stayed on the join screen: a game no longer forming takes no one
-  (`multi_eval_join_request`, JOIN_DENY_JR_STATE, multiutil.cpp). So a standalone game with more than one
-  player does not reach gameplay unattended yet.
-
+  COMMIT_MULTI_PLAYERS_NO_SHIPS on both, so that game did not reach gameplay (why, and what
+  changed: "Two players play" below). A second client launched 4 s later arrived after the
+  commit and stayed on the join screen: a game between forming and its mission takes no one
+  (`multi_eval_join_request`, JOIN_DENY_JR_STATE, multiutil.cpp).
 - **Goals in a standalone's log (2026-12-21, FSO PR #6534's hook, 2025-01-18).** On Mission Goal
   Status Changed runs on a standalone: with M-01's first goal changed to `( has-time-elapsed
   3 )` and its second to `( false )`, the standalone's log held one `goal` record for each
@@ -939,6 +937,28 @@ matches):
   `mission_goal_fail_incomplete`, which writes the status directly and runs no hook. A traitor's
   `mission_goal_fail_all` is single-player only. Both GCC release builds hold the hook's name as
   one string, so the scan finds it.
+
+- **Two players play (2026-12-21, issues #90 and #108, the 2026-12-20 build and FSO 26.1, retail
+  M-01).** The engine gives every player a ship before the briefing (`multi_ts_assign_players_all`).
+  With more than one player it refuses each commit until this player's team is locked
+  (`multi_ts_commit_pressed`, multiteamselect.cpp: COMMIT_MULTI_PLAYERS_NO_SHIPS, after a popup;
+  a red alert is exempt). The game's host locks, in team-versus-team each team's captain:
+  `ui.MultiGeneral.getNetGame().Locked = true` is that button (`multi_ts_lock_pressed`, no effect
+  from anyone else), and the others read `Locked` true once the packet arrives. The flag is
+  cleared at each mission's load (`multi_ts_common_level_init`, called from freespace.cpp). A
+  player host started with `-startgame` and no `-almission` lands on host setup and stays there,
+  as MULTIPLAYER_MASTER, so the bridge can wait for players and pick the mission there, as it
+  does for a standalone's host. Three players on a player host, two on a standalone and two in
+  a red alert all played.
+- **An early Lock crashes a slow player (2026-12-21, the 2026-12-20 build).** On the lock packet a
+  client runs `multi_ts_sync_interface`, which reads `*Ss_pool` whatever screen it is on, and
+  that pointer is null until the first briefing-type screen (`common_select_init`). "Go to the
+  briefing" only queues an event, so a client that reads both packets in one frame dies there.
+  Reproduced with a client stalled 3 s a frame on the sync screen, while the host locked on its
+  fifth briefing frame: SIGSEGV in `multi_ts_sync_interface` from `process_pslot_update_packet`.
+  The bridge therefore presses Lock only once every listed player's `State` is one of the
+  briefing screens (or "Waiting", after a commit). A person is slower than the race, but the
+  engine does not guard it.
 
 From the source, not run:
 - **Messages by machine.** A builtin message is queued on a machine only when it is for everyone

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import launcher, match, observe, scratch, session, vp, xwin
+from fsoctl import game, launcher, match, observe, scratch, session, vp, xwin
 from fsoctl.errors import HarnessError
 from fsoctl.launcher import LaunchRequest
 from tests.engine_helpers import MODS, launch_in_mission, wait_hb
@@ -305,25 +305,114 @@ def test_host_role_reaches_gameplay_alone(engine_env, live_match):
         launcher.stop(host["id"])
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception,
-                   reason="a -almission host launches its mission at once, before a "
-                   "client can load and join, and a client cannot join a mission in progress; "
-                   "host-plus-client needs a hold-for-players step (QA TA-2, deferred)")
-def test_client_joins_player_host(engine_env, live_match):
+def _all_play(engine_env, m, first: str, players: int = 2, **opts) -> dict:
+    """Launch session `first` ("host", or "client" beside a running standalone) with the mission
+    and --wait-for-players, then the other clients one by one, the first of them only once the
+    bridge has said it is alone and 5 s have passed (far more than the 2 s after which it would
+    have started without the wait); return every session's heartbeat and `mission` record once
+    all have played for 3 s. Options: `mission` and `mods` in place of the usual ones; `slow`
+    stalls the last client (_STALL)."""
     _, fso = engine_env
-    m = live_match
-    host = _launch(fso, m, "host", pilot_mode="create", pilot_name="Hosty", mission=MP_MISSION,
-                   skip_command_briefing=True, skip_briefing=True)
-    cli = None
+    mission, mods = opts.pop("mission", MP_MISSION), opts.pop("mods", MODS)
+    slow = opts.pop("slow", False)
+    assert not opts, opts
+    ids: list = []
+
+    def start(role, name, **kw):
+        s = launcher.launch(LaunchRequest(
+            binary=str(fso), mods=mods, match=m.id, role=role, skip_movies=True,
+            dismiss_popups=True, pilot_mode="create", pilot_name=name,
+            skip_command_briefing=True, skip_briefing=True, **kw))
+        ids.append(s["id"])
     try:
-        cli = _launch(fso, m, "client", pilot_mode="create", pilot_name="Alpha",
-                      skip_command_briefing=True, skip_briefing=True)
-        wait_hb(cli["id"], lambda h: h.get("state") == "GS_STATE_GAME_PLAY", "GS_STATE_GAME_PLAY",
-                timeout=120)
+        start(first, "Alpha", mission=mission, wait_for_players=players)
+        alone = f"multi mission: 1 of {players} players are in"
+        end = time.monotonic() + 60
+        while not any(e.endswith(alone) for e in launcher.bridge_info(ids[0])["events"]):
+            assert time.monotonic() < end, launcher.bridge_info(ids[0])["events"]
+            time.sleep(0.5)
+        time.sleep(5)
+        hb = launcher.status(ids[0])["heartbeat"]
+        assert hb["state"] == "GS_STATE_MULTI_HOST_SETUP", hb           # it really waits
+        assert hb["switches"]["multi_mission"] == "picking", hb
+        for n in range(1, players):
+            last = slow and n == players - 1
+            start("client", ("Beta", "Gamma")[n - 1], allow_eval=last)
+            if last:
+                game.lua(ids[-1], _STALL)
+        out = {"hb": [], "run": []}
+        for i in ids:
+            out["hb"].append(wait_hb(i, lambda h: (h.get("mission_time") or 0) >= 3,
+                                     "3 s of mission time", timeout=300))
+            out["run"].append(observe.events(i, 0, 500, ["mission"])["events"][-1])
+        for hb in out["hb"]:
+            assert hb["state"] == "GS_STATE_GAME_PLAY" and hb["errors"] == 0, hb
+            assert hb["switches"]["skip_briefing"] == "done", hb
+        assert out["hb"][0]["switches"]["multi_mission"] == "done", out["hb"][0]
+        assert _pressed_when_ready(ids[0])
+        if slow:
+            assert game.lua(ids[-1], "return FSOH_STALLED")["value"] == "true"    # it did stall
+        return out
     finally:
-        if cli:
-            launcher.stop(cli["id"])
-        launcher.stop(host["id"])
+        for i in reversed(ids):
+            launcher.stop(i)
+
+
+# A machine that stalls 3 s a frame between its mission's load and its briefing: it then reads
+# "go to the briefing" and the host's lock in one go, and an engine that gets the lock before its
+# briefing screen has set up the loadout data crashes (multi_ts_sync_interface). The host used to
+# lock on its fifth briefing frame, and this client died there (2026-12-21).
+_STALL = """
+engine.addHook("On Frame", function()
+	if ba.getCurrentGameState().Name ~= "GS_STATE_MULTI_MISSION_SYNC" then return end
+	for i = 1, 12 do
+		local p = ui.MultiGeneral.NetPlayers[i]
+		if p:isValid() and p.State == ba.XSTR("Slot Ack", 808, false) then
+			local t0 = os.clock()
+			while os.clock() - t0 < 3 do end
+			FSOH_STALLED = true
+			return
+		end
+	end
+end)
+return "stalls"
+"""
+
+
+def test_client_joins_player_host(engine_env, live_match):
+    """Issue #90: until 2026-12-21 a strict xfail, since a host given a mission started it at
+    once (-almission) and nobody who comes later gets in."""
+    out = _all_play(engine_env, live_match, "host", players=3)
+    assert [r["mp"] for r in out["run"]] == ["MULTIPLAYER_MASTER", "MULTIPLAYER_CLIENT",
+                                             "MULTIPLAYER_CLIENT"], out
+
+
+def test_a_player_whose_machine_stalls_before_the_briefing_is_waited_for(engine_env, live_match):
+    out = _all_play(engine_env, live_match, "host", slow=True)
+    assert [r["mp"] for r in out["run"]] == ["MULTIPLAYER_MASTER", "MULTIPLAYER_CLIENT"], out
+
+
+def test_two_players_in_a_red_alert(engine_env, live_match):
+    """The red alert screen commits with no lock (the engine exempts it)."""
+    fs2, _ = engine_env
+    mod = _red_alert_copy(Path(fs2))
+    try:
+        _all_play(engine_env, live_match, "host", mission="hra.fs2", mods=[mod["name"], *MODS])
+    finally:
+        scratch.remove(mod["name"])
+
+
+def test_two_players_in_a_standalones_game(engine_env, live_match):
+    """Issue #108: both clients sat at the briefing, whose commit is refused until the ships are
+    locked."""
+    srv = _launch(engine_env[1], live_match, "standalone")
+    try:
+        out = _all_play(engine_env, live_match, "client")
+        assert [r["mp"] for r in out["run"]] == ["MULTIPLAYER_HOST", "MULTIPLAYER_CLIENT"], out
+    finally:
+        launcher.stop(srv["id"])
+    run = observe.events(srv["id"], 0, 1000, ["mission"])["events"][-1]
+    assert run["mp"] == "MULTIPLAYER_MASTER", run
 
 
 def _held_by(port: int, pid: int) -> bool:

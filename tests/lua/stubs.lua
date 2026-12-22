@@ -212,6 +212,7 @@ function M.install()
 
 	FLIGHT_CONTROL_NORMAL, FLIGHT_CONTROL_LUA_FULL = "NORMAL", "FULL"
 	COMMIT_SUCCESS, COMMIT_FAIL = "COMMIT_SUCCESS", "COMMIT_FAIL"
+	COMMIT_MULTI_PLAYERS_NO_SHIPS = "COMMIT_MULTI_PLAYERS_NO_SHIPS"
 
 	ba = {
 		-- the engine's text by id; the stub's strings.tbl is the English text itself
@@ -332,7 +333,19 @@ function M.install()
 			end,
 			WarningCount = 0, ErrorCount = 0,
 		},
-		Briefing = { commitToMission = function() W.committed = true return COMMIT_SUCCESS end },
+		-- multi_ts_commit_pressed: with two players or more (observers not counted) the engine
+		-- refuses until the ships are locked, except in a red alert; not in single player
+		Briefing = { commitToMission = function()
+			W.commit_calls = (W.commit_calls or 0) + 1
+			local pilots = 0
+			for i = 1, #(W.net_players or {}) do
+				if not (W.observers or {})[i] then pilots = pilots + 1 end
+			end
+			if W.mp_status ~= "SINGLEPLAYER" and W.state ~= "GS_STATE_RED_ALERT" and pilots > 1
+				and not W.locked then return COMMIT_MULTI_PLAYERS_NO_SHIPS end
+			W.committed = true
+			return COMMIT_SUCCESS
+		end },
 		MultiSync = { startCountdown = function() W.countdowns = (W.countdowns or 0) + 1 end },
 		-- Host setup (issue #89): the mission list as net_mission handles, and the commit.
 		-- The engine's behaviour the stub keeps: the netgame names a pick only when the test says
@@ -345,7 +358,8 @@ function M.install()
 		MultiHostSetup = {
 			NetMissions = setmetatable({}, { __index = function(_, i)
 				local f = (W.net_missions or {})[i]
-				return { isValid = function() return f ~= nil end, Filename = f }
+				return { isValid = function() return f ~= nil end, Filename = f,
+				         Players = (W.mission_seats or {})[f] or 12 }
 			end }),
 			NetCampaigns = setmetatable({}, { __index = function(_, i)
 				local f = (W.net_campaigns or {})[i]
@@ -366,7 +380,8 @@ function M.install()
 			-- (nil: this one player, ready); a slot past the list is an invalid handle
 			NetPlayers = setmetatable({}, { __index = function(_, i)
 				local st = (W.net_players or { "Ready To Enter Mission" })[i]
-				return { isValid = function() return st ~= nil end, State = st }
+				return { isValid = function() return st ~= nil end, State = st,
+				         Observer = (W.observers or {})[i] == true }
 			end }),
 			getNetGame = function()
 			return setmetatable({
@@ -379,6 +394,23 @@ function M.install()
 				end,
 			}, { __index = function(_, k)
 				if k == "MissionFilename" then return W.netgame_mission or "" end
+				if k == "Locked" and COMMIT_SUCCESS ~= nil then return W.locked == true end
+				-- any other name, or Locked on an engine from before it (it came with COMMIT_*)
+				W.fatal = W.fatal or ("read netgame." .. tostring(k))
+			end,
+			-- Locked is the Lock button (multi_ts_lock_pressed): it does nothing from a player who
+			-- is not the game's host (or, W.captain, a team's captain), and cannot unlock. Pressed
+			-- while a player's machine is not on a briefing screen yet, it crashes that machine
+			-- (multi_ts_sync_interface): recorded as W.crashed_player.
+			__newindex = function(_, k, v)
+				if k ~= "Locked" then W.fatal = "wrote netgame." .. tostring(k) return end
+				W.lock_presses = (W.lock_presses or 0) + 1
+				local may = W.mp_status == "MULTIPLAYER_HOST" or W.mp_status == "MULTIPLAYER_MASTER"
+				if not v or not (may or W.captain) then return end
+				for _, st in ipairs(W.net_players or {}) do
+					if st == "Slot Ack" or st == "Mission Sync" then W.crashed_player = st end
+				end
+				W.locked = true
 			end })
 		end,
 		},

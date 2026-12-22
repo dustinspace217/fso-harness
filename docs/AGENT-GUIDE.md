@@ -48,6 +48,8 @@ Always `stop` sessions you started.
    have one, and `mission` to also load it into gameplay. Read `warnings`, `problems`, `popups`;
    `aborted: true` means validation stopped early: `abort_reason.kind` says whether the engine
    died (`engine_died`) or did not get there in time (`timeout`); read `problems` either way.
+   To see what a mission holds, `mission_inspect` reads its ships, wings, goals and events from the
+   file, no launch needed (`section` or `name` for the conditions). It evaluates and checks nothing.
 3. `fred_open` the mission (absolute path is fine), then `fred_check` for the editor's own error
    check. Fix, repeat. `scratch_mod remove` when done.
 
@@ -325,18 +327,22 @@ A check file is a JSON list of checks:
      no class or library in the build's API has (`Stats.MissionPrimaryFriendlyHits`, real name
      `...FriendlyHit`), including in files loaded with `loadfile("/abs/path")`, whenever
      `api_docs` is cached for the build AND its mod list (the reply's `lua_check` says `passed`,
-     `passed (against the engine as launched ...)` after its file was rebuilt, or `skipped: <why>`;
-     if it says the engine file changed, launch again; otherwise run `api_docs` with the
-     session's `mods` if it says skipped, but never for a
-     build that runs with `network` "sandbox": it would run outside the sandbox; README, "What the sandbox does not cover"). It cannot see
-     handle types: a real name on the wrong handle still passes (`Linked` is a field of the bank
-     LIST, `weaponbanktype`; read on one `weaponbank` it ended the session), so check which
-     `@class` a name belongs to in `api_docs` `scripting.lua` before using it. Keep reads you repeat in a
-     checked file and `loadfile` it. Compare handles with `getSignature()`, never `.Name`:
-     a ship's `Target` or a weapon's `HomingObject` can be a missile, and reading `.Name` on a
-     weapon is fatal. Read ship-only fields after `getBreedName() == "Ship"`. Call
-     `control_info` functions with a dot (`ci.useButtonControl(-1, "SHIELD_EQUALIZE")`); a colon
-     passes the handle as argument 1 and aborts the engine.
+     `passed (against the engine as launched ...)` after its file was rebuilt, or `skipped:
+     <why>`; if it says the engine file changed, launch again; otherwise run `api_docs` with the
+     session's `mods` if it says skipped, but never for a build that runs with `network`
+     "sandbox": it would run outside the sandbox; README, "What the sandbox does not cover"). A
+     real name on the wrong kind of handle is refused only where the code itself says the kind:
+     a chain from a library or `hv.Player` (`mn.Weapons[1].Name`), or a `local` that only ever
+     holds such a chain, inside its block (`Linked` is a field of the bank LIST,
+     `weaponbanktype`; read on one `weaponbank` it ended a session). A global, a parameter, a
+     loop variable and a call's result are not followed, and a name read on a `Target` passes
+     when any kind of object has it, so check which `@class` a name belongs to in `api_docs`
+     `scripting.lua` before using it there. Keep reads you repeat in a checked file and
+     `loadfile` it. Compare handles with `getSignature()`, never `.Name`: a ship's `Target` or a
+     weapon's `HomingObject` can be a missile, and reading `.Name` on a weapon is fatal. Read
+     ship-only fields after `getBreedName() == "Ship"`. Call `control_info` functions with a dot
+     (`ci.useButtonControl(-1, "SHIELD_EQUALIZE")`); a colon passes the handle as argument 1 and
+     aborts the engine.
    - **Player keys from Lua:** `ci.useButtonControl(-1, name)` presses any one-shot bound control
      (names: `plr_commands` in control_info.cpp, e.g. TARGET_NEXT_CLOSEST_HOSTILE, SHIELD_EQUALIZE,
      INCREASE_WEAPON, LAUNCH_COUNTERMEASURE, END_MISSION) after
@@ -578,15 +584,17 @@ never enabled. Create one, launch a server and clients into it, drive them like 
 remove it.
 
 1. `match_create()` -> `{"id": "m...", "network": "real", ...}`.
-2. Server: `launch(match=<id>, role="standalone")` (no window; `status` shows `listening`), or a
-   player host: `launch(match=<id>, role="host", pilot="create:Host", mission="M-01.fs2")`.
-3. Clients: `launch(match=<id>, role="client", pilot="create:Alpha", skip_movies=true,
-   dismiss_popups=true)`; each gets the next free port and auto-joins the server (launch the
-   server first: in a real match a client with no running server to join is refused). The first
-   client of a standalone game is the game host; give it `mission="M-01.fs2"` (a multiplayer
-   mission; retail coop missions are M-01..M-04) plus `skip_briefing=true` and the bridge takes
-   it from the join screen through host setup, the briefing and the launch countdown into
-   `GS_STATE_GAME_PLAY` with no human. A standalone takes no mission and no pilot.
+2. Server: `launch(match=<id>, role="standalone")` (no window, no mission, no pilot; `status`
+   shows `listening`), or a player who hosts: `role="host"`, launched as the first player below.
+3. Players: `launch(match=<id>, role="client", pilot="create:Alpha", skip_movies=true,
+   dismiss_popups=true, skip_command_briefing=true, skip_briefing=true)`, each with a pilot
+   name of its own; each gets the next free port and joins the server (launch the server first:
+   in a real match a client with no running server to join is refused). Give the FIRST player
+   (the host, or a standalone's first client) `mission="M-01.fs2"` as well (a multiplayer
+   mission; retail coop missions are M-01..M-04) and, for more than one player,
+   `wait_for_players=N`; launch the others once its `multi_mission` switch reads `picking`. The
+   bridges take every player from the join screen through host setup, the briefing and the
+   launch into `GS_STATE_GAME_PLAY` with no human.
 4. `wait_for(id, state="GS_STATE_MULTI_HOST_SETUP")` / `..._CLIENT_SETUP` / `GS_STATE_GAME_PLAY`;
    then `sexp`, `lua`, `state`, `pilot`, `screenshot` as usual on each client.
 5. Read both sides: `log(<client>)`; the standalone answers no bridge command (it runs no
@@ -602,22 +610,29 @@ live server; `status` shows `match_network: alive|dead` (`network` is `real|priv
 `status` and `list` show status `dead-network` for a dead match (a private match whose holder
 died, or an empty real match ended a day after creation). One server and
 one mission-carrying session per match; give the mission to the first client of a standalone
-game (a host given a mission starts it at once, before anyone can join). That client joins,
-becomes the game's host (`mp` MULTIPLAYER_HOST in its `mission` record; the standalone is the
-master), picks the mission on host setup and launches it: its `multi_mission` switch says
-`done` once the game is on the sync screen with that mission, or why not (the engine refusing
-the commit, a mission the game does not list, a server that never confirmed the pick). Launch
-the carrier as the first client and wait until its `multi_mission` switch reads `picking`
-before launching the others: the standalone makes the first player IN the host (launch order is
-not join order), and a second client given `--mission` is refused. Other clients must have joined before the commit:
-the bridge waits for any client still joining, but one that arrives after the commit is turned
-away by the engine (a game no longer forming takes no one), and nothing holds host setup open
-for clients not yet launched (issue #90). With a second player the briefing's commit is refused
-(COMMIT_MULTI_PLAYERS_NO_SHIPS: nothing assigns that player a ship), so an unattended
-standalone game runs with one player today. A client cannot carry the mission into a
-player-hosted match. The bridge presses Launch once every player reads "Ready To Enter
-Mission"; if one never does, a host that is not the master leaves it unpressed and says so in
-the heartbeat's errors (a press the standalone drops cannot be repeated). Host and client need
+game, or to the player who hosts. That client joins, becomes the game's host (`mp`
+MULTIPLAYER_HOST in its `mission` record; the standalone is the master), picks the mission on
+host setup and launches it: its `multi_mission` switch says `done` once the game is on the sync
+screen with that mission, or why not (the engine refusing the commit, a mission the game does
+not list, a server that never confirmed the pick). Launch the carrier as the first client and
+wait until its `multi_mission` switch reads `picking` before launching the others: the
+standalone makes the first player IN the host (launch order is not join order), and a second
+client given `--mission` is refused. `wait_for_players=N` (this player included; a standalone
+and observers not) holds host setup until N players are in, up to 5 minutes, then starts, or
+fails by name (at once when the mission has fewer seats). Without it the mission starts within
+seconds, and a client that comes later is refused, or (once it runs) stuck on the join screen.
+N is at most 12, 11 on a standalone; the harness's own cap is 3 sessions at a time
+(`FSO_HARNESS_MAX_SESSIONS`), and a standalone is one of them. A `role="host"` that waits plays
+with the lower of its own and the mission's respawn limits (one that does not gets 99, which
+`-almission` sets). With two players or more the ships must be locked before a briefing can be
+committed: `skip_briefing` does that on the host (in team-versus-team, on each team's captain)
+once every player is on a briefing screen (an observer's screen cannot be known: with one in
+the game it waits ten seconds more), and on the others waits for it (after 2 minutes the
+heartbeat's errors say what for), so give it to every player. Do not press Lock earlier
+yourself (`getNetGame().Locked = true`): a machine that gets it before its own briefing screen
+is up crashes. A client cannot carry the mission into a player-hosted match. The bridge presses
+Launch once every player reads "Ready To Enter Mission"; when one is not after 60 s it says so
+in the heartbeat's errors and keeps waiting. Host and client need
 `pilot: "create:<name>"`. The `dismiss_popups` switch leaves the "Joining netgame" box alone
 (its only button is Cancel) and a cancelled join is final. Hostnames still resolve inside a
 private match (the host's resolver answers over a local socket) but nothing can be sent to the
