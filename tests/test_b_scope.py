@@ -270,8 +270,9 @@ def test_the_real_slice_is_inside_app_slice_and_no_unit_test_uses_it():
 
 def test_only_scope_py_builds_a_systemd_run_command():
     root = Path(scope.__file__).parent
+    # as the first word of a command's list; asking whether the program exists is no command
     found = [p.name for p in root.rglob("*.py")
-             if re.search(r"""["']systemd-run["']""", p.read_text(encoding="utf-8"))]
+             if re.search(r"""\[\s*["']systemd-run["']""", p.read_text(encoding="utf-8"))]
     assert found == ["scope.py"]
 
 
