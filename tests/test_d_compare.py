@@ -341,6 +341,47 @@ def test_a_stop_that_fails_names_the_session_and_its_warnings(monkeypatch):
     assert e.value.details == {"id": "s1", "launch_warnings": ["w"]}
 
 
+def _png(path, width, height) -> str:
+    """Write the start of a PNG of that size (all that is read of it); return its path."""
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + (13).to_bytes(4, "big") + b"IHDR"
+                     + width.to_bytes(4, "big") + height.to_bytes(4, "big"))
+    return str(path)
+
+
+def test_pictures_of_different_sizes_are_not_compared(tmp_path, monkeypatch):
+    # ImageMagick 7 compares the part the smaller one covers and gives 0 (2026-12-22)
+    ran = []
+    monkeypatch.setattr(compare, "_magick", lambda: "magick")
+    monkeypatch.setattr(compare.subprocess, "run", lambda argv, **kw: ran.append(argv)
+                        or subprocess.CompletedProcess(argv, 0, "", "0 (0)"))
+    a, b, c, d = (_png(tmp_path / n, *size) for n, size in (
+        ("a.png", (640, 480)), ("b.png", (320, 480)), ("c.png", (640, 300)), ("d.png", (640, 480))))
+    for other, size in ((b, (320, 480)), (c, (640, 300))):
+        assert compare.diff_images(a, other, "o.png") == {
+            "mean_abs_diff": None, "diff_image": None, "sizes": [(640, 480), size]}
+    assert ran == []
+    assert compare.diff_images(a, d, "o.png") == {"mean_abs_diff": 0.0, "diff_image": "o.png"}
+    # what is no PNG, cut short or missing is ImageMagick's to judge
+    (tmp_path / "x.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "y.png").write_bytes(b"GIF89a" + bytes(40))
+    for bad in ("x.png", "y.png", "none.png"):
+        compare.diff_images(a, str(tmp_path / bad), "o.png")
+    assert len(ran) == 4
+
+
+def test_a_difference_in_size_is_said_and_is_never_identical(fake_runs, monkeypatch):
+    monkeypatch.setattr(compare, "diff_images", lambda a, b, out: {
+        "mean_abs_diff": None, "diff_image": None, "sizes": [(640, 480), (320, 480)]})
+    said = "t: the screenshots differ in size (640x480 and 320x480), so they were not compared"
+    fake_runs({"t": _state()}, {"t": _state()})
+    r = _compare()
+    assert r["identical_within_tolerance"] is False and r["states_identical"] is True
+    assert r["not_identical_because"] == [said]
+    fake_runs({"t": _state()}, {"t": _state()})
+    r = compare.renderer_compare("/a", {}, [{"snapshot": "t"}])
+    assert r["warnings"] == [said]
+
+
 def test_a_helper_program_that_hangs_is_a_harness_error(tmp_runtime, monkeypatch):
     # QA FX-1: a bare TimeoutExpired went past every place that adds the session and its warnings.
     def hangs(argv, **kw):

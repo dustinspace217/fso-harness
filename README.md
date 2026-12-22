@@ -319,8 +319,11 @@ switch, a created pilot), `status`, `list`, `stop`, `cleanup`, `state`, `lua`, `
 `mission_inspect`, and the MCP server with the same tools. Nothing else needs installing: process groups, the
 hidden desktop and screenshots use Windows' own interfaces from Python's standard library.
 
-**Not run on Windows yet** (not refused, simply untried): `compare` and `renderer_compare` past
-their first check. They need ImageMagick's `magick` on PATH and say so when it is missing.
+**`compare` and `renderer_compare`** need ImageMagick's `magick` on PATH and say so when it is
+missing; `winget install --id ImageMagick.ImageMagick --exact --source winget` puts it there (open a
+new terminal afterwards). `compare` was run in the test machine 2026-12-22. `renderer_compare` was
+run there up to its Vulkan half: that machine has no graphics card, so no Vulkan session has
+been compared on Windows yet.
 
 **Out of sight.** Each session runs on a Windows desktop of its own, never on yours: no
 window, no taskbar button, no change of focus. `launch --visible` puts the game window on

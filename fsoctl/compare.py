@@ -231,8 +231,25 @@ def _magick() -> str:
     return found if platform.NAME == "windows" else "magick"
 
 
+def _png_size(path: str) -> tuple[int, int] | None:
+    """Return a PNG's (width, height) from its header, None for a file that is no readable PNG."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)          # signature (8), chunk length and "IHDR" (8), width, height
+    except OSError:
+        return None
+    if len(head) < 24 or not head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
 def diff_images(a_path: str, b_path: str, out_path: str) -> dict:
-    """Compare two screenshots; return {"mean_abs_diff" (0..1), "diff_image"}."""
+    """Compare two screenshots; return {"mean_abs_diff" (0..1), "diff_image"}, or both None and
+    "sizes" when the pictures are not the same size. WHY looked at first: ImageMagick 7 compares
+    the part the smaller one covers and calls it equal (7.1.2, Linux and Windows, 2026-12-22)."""
+    sizes = [_png_size(a_path), _png_size(b_path)]
+    if None not in sizes and sizes[0] != sizes[1]:
+        return {"mean_abs_diff": None, "diff_image": None, "sizes": sizes}
     try:
         r = subprocess.run([_magick(), "compare", "-metric", "MAE", a_path, b_path, out_path],
                            capture_output=True, text=True, timeout=_MAGICK_TIMEOUT, check=False)
@@ -390,14 +407,23 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
             why.append(f"{label}: unknown whether the {', '.join(unknown)} {lists} complete "
                        f"(the state has no *_truncated flag for them: it was taken outside a "
                        f"mission, or by an older bridge)")
-        if s["image"]["mean_abs_diff"] > tol["image"]:
-            why.append(f"{label}: image differs by {s['image']['mean_abs_diff']:.4f} "
-                       f"(tolerance {tol['image']})")
+        why += _picture_reasons(label, s["image"], tol["image"])
     states_same = bool(snaps) and not (only_a or only_b) and all(
         not s["state_diffs"] and all(s[f"{name}_truncated"] is False for name, _ in _LISTS)
         for s in snaps.values())
     return {"identical_within_tolerance": not why, "states_identical": states_same,
             "not_identical_because": why, "only_in_a": only_a, "only_in_b": only_b}
+
+
+def _picture_reasons(label: str, image: dict, tol: float = math.inf) -> list[str]:
+    """Return why a snapshot's two pictures are not the same within `tol`: one sentence or none.
+    With no `tol` only a difference in size is said."""
+    if image["mean_abs_diff"] is None:
+        a, b = ("x".join(map(str, size)) for size in image["sizes"])
+        return [f"{label}: the screenshots differ in size ({a} and {b}), so they were not compared"]
+    if image["mean_abs_diff"] > tol:
+        return [f"{label}: image differs by {image['mean_abs_diff']:.4f} (tolerance {tol})"]
+    return []
 
 
 def _repeat_pair(a: dict, b: dict) -> dict:
@@ -531,6 +557,8 @@ def renderer_compare(binary: str, launch: dict, steps: list, tol: dict | None = 
         if run.get("step_outcome"):
             # renderer_compare has no verdict, so the finding is said where an agent reads first
             out["warnings"].append(f"{name}: {run['step_outcome']['message']}")
+    for label, s in snaps.items():
+        out["warnings"] += _picture_reasons(label, s["image"])
     if displays[0] != displays[1]:
         # QA XFA-6: a GPU-versus-software difference must not read as a renderer difference.
         out["warnings"].insert(0, "the runs used different displays (opengl: "
