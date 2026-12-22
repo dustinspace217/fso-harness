@@ -648,21 +648,61 @@ def _m(code):
                                      lua_check.table_roots([bare]))
 
 
-def test_names_of_a_library_inside_a_library_are_known():
-    # ui.MultiGeneral.NetPlayers, as scripting.json has it: a sub-library's shortName is empty. Read
-    # two levels deep, 40 capitalised names of a 26.3 build were refused though they work.
-    players = {"type": "library", "name": "NetPlayers", "shortName": "",
-               "children": [{"type": "function", "name": "Deepest"}]}
-    general = {"type": "library", "name": "MultiGeneral", "shortName": "",
-               "children": [players, {"type": "variable", "name": "StatusText"}]}
-    api = {"elements": [{"type": "library", "name": "UserInterface", "shortName": "ui",
-                         "children": [general]}]}
-    names = lua_check.api_names(api)
-    assert names == {"UserInterface", "ui", "MultiGeneral", "NetPlayers", "StatusText", "Deepest"}
-    code = "local p = ui.MultiGeneral.NetPlayers[1] local t = ui.MultiGeneral.StatusText"
-    assert lua_check.member_problems(code, names, set()) == []
-    bogus = code + " local b = ui.MultiGeneral.Bogus"
-    assert len(lua_check.member_problems(bogus, names, set())) == 1
+def _lib(name, *children, short=""):
+    return {"type": "library", "name": name, "shortName": short, "children": list(children)}
+
+
+def _index(kind):
+    return {"type": "function", "name": "__indexer", "returnType": "event", "children": [],
+            "parameters": [[{"name": "Index", "type": kind}]]}
+
+
+# ui.MultiGeneral.NetPlayers and ba.GameEvents as in scripting.json: a sub-library's shortName
+# is empty, and a list is a library with an __indexer
+API_N = {"version": 2, "elements": [
+    _lib("UserInterface", _lib("MultiGeneral", _lib("NetPlayers", _index("number")),
+                               {"type": "property", "name": "StatusText", "children": []},
+                               {"type": "function", "name": "getNetGame"}), short="ui"),
+    _lib("Base", _lib("GameEvents", _index("number/string")), short="ba"),
+    _lib("Mission", _lib("Ships", _index("number/string")), _lib("Weapons", _index("number")),
+         short="mn")]}
+
+
+@pytest.fixture
+def nested(tmp_path):
+    (tmp_path / "scripting.json").write_text(json.dumps(API_N), encoding="utf-8")
+    return lambda code: lua_check.check(code, tmp_path / "scripting.json")
+
+
+def test_every_level_of_the_reference_is_read():
+    # Read two levels deep, 40 capitalised names of a 26.3 build were refused though they work.
+    assert lua_check.api_names(API_N) == {
+        "UserInterface", "ui", "MultiGeneral", "NetPlayers", "StatusText", "getNetGame", "Base",
+        "ba", "GameEvents", "Mission", "mn", "Ships", "Weapons", "__indexer"}
+    assert lua_check.name_lists(API_N) == {"GameEvents", "Ships"}
+
+
+@pytest.mark.parametrize("code", [
+    "local p = ui.MultiGeneral.NetPlayers[1] local t = ui.MultiGeneral.StatusText",
+    "local g = ui.MultiGeneral:getNetGame()",
+    "f(ba.GameEvents.GS_EVENT_QUIT_GAME)",
+    "local s = mn.Ships.Alpha", "local s = mn . Ships . Alpha",
+    "local e = ba.GameEvents return e.GS_EVENT_QUIT_GAME"])
+def test_working_code_on_nested_libraries_and_lists_passes(nested, code):
+    # x.Name is x["Name"]: run in the engine on ships, classes, goals and events (2026-12-21)
+    assert nested(code) == ([], [])
+
+
+@pytest.mark.parametrize("code, word", [
+    ("local b = ui.MultiGeneral.Bogus", ".Bogus"), ("ui.MultiGeneral:bogus()", ":bogus()"),
+    ("local w = mn.Weapons.Alpha", ".Alpha"),                    # that list takes numbers only
+    ("local s = mn.Ships[1].Bogus", ".Bogus"),                   # a ship, not the list
+    ("local e = ba.GameEvents e = f() return e.Bogus", None),    # one of two: not judged by this
+    ("local e = ba.GameEvents[1] return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents local e = ui.MultiGeneral return e.Bogus", ".Bogus")])
+def test_a_wrong_name_beside_a_list_is_still_refused(nested, code, word):
+    found, _ = nested(code)
+    assert (len(found) == 1 and found[0].startswith(word)) if word else found == [], found
 
 
 @pytest.mark.parametrize("code, word", [

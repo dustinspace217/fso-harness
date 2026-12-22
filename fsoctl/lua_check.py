@@ -209,15 +209,34 @@ def api_names(api: dict) -> set[str]:
     """Return every member name of every class and library in the API (and the names themselves).
 
     At any depth: a library can hold libraries (ui.MultiGeneral.NetPlayers is three down). Until
-    2026-12-21 this read two levels, and code that used a capitalised name below them was refused
-    though it works. The walk is over a list, so no depth of nesting can exhaust the stack.
+    2026-12-21 this read two levels, and a capitalised field or a colon call with a name below them
+    was refused though it works. Among those are three that work in a loadout screen only
+    (ui.ShipWepSelect.Ship_Pool, Weapon_Pool, Loadout_Wings; the guide's campaign section): the
+    text does not say when it runs, so they pass.
     """
-    names, todo = set(), list(api.get("elements", []))
-    while todo:                              # ends: each entry of the finite tree is taken once
-        el = todo.pop()
-        names.update(el[key] for key in ("name", "shortName") if el.get(key))
-        todo += el.get("children") or []
-    return names
+    return {el[key] for el in _entries(api) for key in ("name", "shortName") if el.get(key)}
+
+
+def name_lists(api: dict) -> set[str]:
+    """Return the names of the libraries that are lists and take a name as the key: mn.Ships,
+    ba.GameEvents, tb.ShipClasses. What follows their dot is a name of the mission's or the tables',
+    not of the API: `mn.Ships.Alpha` is `mn.Ships["Alpha"]`, and one not in the list gives an
+    invalid handle, no error (run on a 26.3 build, 2026-12-21)."""
+    lists = set()
+    for el in _entries(api):
+        for c in (el.get("children") or []) if el.get("type") == "library" else []:
+            keys = [p.get("type") for ps in c.get("parameters") or [] for p in ps]
+            if c.get("name") == "__indexer" and any(k != "number" for k in keys):
+                lists.add(el["name"])
+    return lists
+
+
+def _entries(api: dict) -> list[dict]:
+    """Return every entry of the API's tree, whatever its depth."""
+    out = list(api.get("elements", []))
+    for el in out:                           # grows while it is walked, and ends: a finite tree
+        out += el.get("children") or []
+    return out
 
 
 def declared_keys(texts: list[str]) -> set[str]:
@@ -263,21 +282,37 @@ def _chain_root(bare: str, dot: int) -> str:
     return root
 
 
+def _on_a_list(bare: str, dot: int, lists: set[str]) -> bool:
+    """True when what stands before offset `dot` is a list that takes a name (name_lists), or a
+    variable the text sets to one (`local e = ba.GameEvents`)."""
+    link = re.search(r"(\w+)\s*$", bare[max(0, dot - _CHAIN_BACK):dot])
+    if link is None:
+        return False
+    if link[1] in lists:
+        return True
+    given = re.findall(rf"\b{link[1]}\s*=\s*\w+\s*\.\s*(\w+)\b(?!\s*[.:\[(])", bare)
+    return bool(given) and all(g in lists for g in given)
+
+
 def member_problems(bare: str, names: set[str], keys: set[str],
-                    roots: frozenset[str] | set[str] = frozenset()) -> list[str]:
+                    roots: frozenset[str] | set[str] = frozenset(),
+                    lists: frozenset[str] | set[str] = frozenset()) -> list[str]:
     """Return one message per field or method name that exists nowhere (check 3; empty = clean).
 
-    Receives the blanked code, the API's names, the keys the code defines and the names it
-    builds as tables (fields under those are skipped).
+    Receives the blanked code, the API's names, the keys the code defines, the names it builds as
+    tables (fields under those are skipped) and the lists that take a name (name_lists; what follows
+    one is skipped). Still refused though it works: a subsystem's name after a dot on a ship
+    (`me.Turret01`), as the text seldom says what `me` is; the message says to use brackets.
     """
     found = set()
     for m in _FIELD_USE.finditer(bare):
         name = m.group(1)
         if _chain_root(bare, m.start()) in roots | _DYNAMIC_LIBS:
             continue
-        if name not in names and name not in keys:
+        if name not in names and name not in keys and not _on_a_list(bare, m.start(), lists):
             found.add(f".{name}: no class or library in this build's API has a member '{name}' "
-                      f"(check the handle's class in api_docs scripting.lua)")
+                      f"(check the handle's class in api_docs scripting.lua; a ship's, an event's "
+                      f'or a subsystem\'s own name goes in brackets: x["{name}"])')
     for m in _METHOD_USE.finditer(bare):
         name = m.group(1)
         # The no-self control_info functions are API names; check 2 reports their colon misuse.
@@ -513,7 +548,7 @@ def check(code: str, scripting_json: Path) -> tuple[list[str], list[str]]:
     or past _FILES_MAX), loads whose code is not a literal file, and what a read file loads.
     """
     api = json.loads(scripting_json.read_text(encoding="utf-8"))
-    libs, names = library_members(api), api_names(api)
+    libs, names, lists = library_members(api), api_names(api), name_lists(api)
     bare = strip_comments_and_strings(code)
     texts, unchecked, nested = [(code, bare, "")], [], []
     paths, unread = _loads(code, bare)
@@ -545,7 +580,7 @@ def check(code: str, scripting_json: Path) -> tuple[list[str], list[str]]:
              for text, b, _ in texts]
     found = []
     for i, (text, b, prefix) in enumerate(texts):
-        nowhere = member_problems(b, names, keys, roots)
+        nowhere = member_problems(b, names, keys, roots, lists)
         taken = set().union(*bound[:i], *bound[i + 1:])
         kinds = _not_said(lua_types.problems(types, b, taken), nowhere)
         found += [prefix + p for p in problems_in(text, b, libs, taken) + nowhere + kinds]

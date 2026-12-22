@@ -30,7 +30,8 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
 - **The `lua` pre-check (fsoctl/lua_check.py) is the only guard against fatal API names**, and it
   only sees text: library names (a library takes no new one: `mn.foo = 1` is as fatal as reading
   it, in brackets too; 2026-12-21), `control_info` colon calls, and capitalised `.Field` /
-  `:method(` names that no API class or library has (names the code defines itself are exempt).
+  `:method(` names that no API class or library has, at any depth of the reference (names the code
+  defines itself are exempt, and what follows a list that takes a name: `mn.Ships.Alpha`).
   Its API cache is keyed by binary AND mod list (mods add Lua). A real name on the wrong kind of
   handle (`Linked` read on a `weaponbank` aborted a session) is refused where the text settles
   the kind (fsoctl/lua_types.py). It must never refuse working code: globals are not
