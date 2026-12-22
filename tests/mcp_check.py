@@ -100,7 +100,8 @@ CASES = {
     "click": dict(id=S, x=-1, y=5, double=True), "drag": dict(id=S, x1=1, y1=2, x2=-3, y2=4),
     "scroll": dict(id=S, x=10, y=10, clicks=-3), "move": dict(id=S, x=-1, y=5),
     "wait_for": dict(id=S, kind="log", value="-ERR", timeout=5),
-    "replay": dict(source_id=S, speed=2, align="frame", require_seed=True, no_sound=True),
+    "replay": dict(source_id=S, speed=2, align="frame", require_seed=True, no_sound=True,
+                   checks_file="-c.json"),
     "advance": dict(id=S, seconds=5, until_kind="destroyed", until_value="-Alpha 1",
                     interrupts=["death:-Leo", "player_hit"], pause_after=False, timeout=90),
     "sitrep": dict(id=S, radius=3000, limit=3),
@@ -118,7 +119,8 @@ CASES = {
     "fred_select": dict(id=S, x1=-1, y1=0, x2=5, y2=5), "fred_selection": dict(id=S),
     "api_docs": dict(refresh=True), "model_info": dict(filter="-x"),
     "frame_stats": dict(mission="m.fs2", seconds=5),
-    "compare": dict(a="/a", b="/b", steps_file="/s.json", image_tol=0.02, require_seed=True),
+    "compare": dict(a="/a", b="/b", steps_file="/s.json", image_tol=0.02, require_seed=True,
+                    checks_file="-c.json"),
     "renderer_compare": dict(steps_file="/s.json", require_seed=True),
     "match_create": dict(label="-l", network="private"), "match_list": {},
     "match_remove": dict(id="m0a1b2c3d"),
@@ -140,7 +142,8 @@ for fn_name, kwargs in CASES.items():
         raise AssertionError(f"{fn_name}: {argv} does not parse: {e}") from e
     # Each plain value must land in the parser field of the same name (QA TA2-11): a tool that
     # swapped x and y, or mission and mods, would still parse but act on the wrong thing.
-    for name, value in kwargs.items():
+    for param, value in kwargs.items():
+        name = {"checks_file": "checks", "steps_file": "steps"}.get(param, param)
         if name in ns and isinstance(value, (str, int, float)) and not isinstance(value, bool):
             got = ns[name]
             same = (float(got) == float(value) if isinstance(value, (int, float))

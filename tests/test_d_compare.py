@@ -1,10 +1,18 @@
 """Group D fix-wave tests for compare's verdict (QA SF-12, TA-9)."""
+import argparse
+import json
 import subprocess
 
 import pytest
 
-from fsoctl import compare, features, scenario, session, xinput
-from fsoctl.errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_TIMEOUT, HarnessError
+from fsoctl import compare, features, paths, scenario, session, xinput
+from fsoctl.errors import (
+    EXIT_ENGINE,
+    EXIT_LAUNCH,
+    EXIT_REFUSED,
+    EXIT_TIMEOUT,
+    HarnessError,
+)
 
 
 def _state(goals=("G",), events=("E",), truncated=False):
@@ -299,7 +307,7 @@ def test_a_failed_comparison_names_the_run_and_keeps_the_other_ones_warnings(fak
     with pytest.raises(HarnessError) as e:
         compare.compare("/a", "/b", {}, [{"snapshot": "t"}])
     assert e.value.details == {"id": "s2", "run": "b", "launch_warnings": [
-        "a: seed 7 was not passed", "b: software"]}
+        "a: seed 7 was not passed", "b: software"], "finished": {"a": "s1"}}
     with pytest.raises(HarnessError) as e:
         compare.renderer_compare("/a", {}, [{"snapshot": "t"}])
     assert e.value.details["run"] == "vulkan"
@@ -317,6 +325,7 @@ def test_a_failed_comparison_names_the_run_and_keeps_the_other_ones_warnings(fak
                             lambda *a, warned=warned: {**through(*a), "warnings": warned})
         with pytest.raises(HarnessError, match="magick compare failed") as e:
             _compare()
+        assert set(e.value.details.pop("finished")) == {"a", "b"}   # their ids (issue #93)
         assert e.value.details == want
 
 
@@ -487,13 +496,136 @@ def test_compare_require_seed_refuses_before_any_launch(monkeypatch):
     monkeypatch.setattr(compare, "_load_steps", lambda path: [{"snapshot": "t"}])
     args = type("A", (), {"a": "/a", "b": "/b", "launch": "{}", "steps": "s.json",
                           "pos_tol": 1.0, "hull_tol": 1.0, "image_tol": 0.01,
-                          "require_seed": True})()
+                          "require_seed": True, "checks": None})()
     compare._cli_compare(args)
     assert order == [["/a", "/b"], "ran"]
     args.require_seed = False                     # C88-6: not checked unless asked
     order.clear()
     compare._cli_compare(args)
     assert order == ["ran"]
+
+
+def _compare_args(**kw):
+    return argparse.Namespace(**{"a": "/a", "b": "/b", "launch": "{}", "steps": "s.json",
+                                 "pos_tol": 1.0, "hull_tol": 1.0, "image_tol": 0.01,
+                                 "require_seed": False, "checks": None, **kw})
+
+
+def test_compare_checks_gives_a_verdict_on_each_run(monkeypatch, tmp_path):
+    # issue #93; the file is read once, before the launches: a run can take an hour
+    path = tmp_path / "c.json"
+    path.write_text('[{"name": "n", "forbid": {"kind": "death"}}]', encoding="utf-8")
+    monkeypatch.setattr(compare, "_load_steps", lambda _path: [{"snapshot": "t"}])
+
+    def ran(*a):
+        path.unlink()
+        return {"a": "s1", "b": "s2", "identical_within_tolerance": True}
+    monkeypatch.setattr(compare, "compare", ran)
+    asked = []
+
+    def judge(sid, wanted):
+        asked.append((sid, wanted))
+        if sid == "s2":
+            raise HarnessError(EXIT_REFUSED, "no log", "launch again")
+        return {"id": sid, "verdict": "failed"}
+    monkeypatch.setattr(compare.checks, "judge", judge)
+    out = compare._cli_compare(_compare_args(checks=str(path)))
+    assert out == {"a": "s1", "b": "s2", "identical_within_tolerance": True,
+                   "checks": {"a": {"id": "s1", "verdict": "failed"},
+                              "b": {"id": "s2", "error": "no log", "hint": "launch again",
+                                    "code": EXIT_REFUSED, "details": {}}}}
+    assert asked == [(s, [{"name": "n", "forbid": {"kind": "death"}}]) for s in ("s1", "s2")]
+
+
+def test_a_failed_comparison_names_the_runs_that_were_through(monkeypatch):
+    # issue #93: with them the caller can still run `checks` on a run that finished
+    def once(binary, launch, steps, renderer):
+        if binary == "/b":
+            raise HarnessError(EXIT_ENGINE, "engine gone", "", {"id": "s2"})
+        return {"id": "s1", "snapshots": {}}
+    monkeypatch.setattr(compare, "_run_once", once)
+    with pytest.raises(HarnessError) as e:
+        compare._run_both({"a": ("/a", "opengl"), "b": ("/b", "opengl")}, {}, [], {})
+    assert e.value.details["finished"] == {"a": "s1"}
+    assert (e.value.details["id"], e.value.details["run"]) == ("s2", "b")
+    with pytest.raises(HarnessError) as e:
+        compare._run_both({"a": ("/b", "opengl"), "b": ("/a", "opengl")}, {}, [], {})
+    assert "finished" not in e.value.details
+
+
+def test_a_tool_that_fails_in_a_run_keeps_the_ids_of_both(monkeypatch):
+    # issue #93: systemctl timing out in run b left an error with no id, run or finished
+    ids, stopped = iter(("s1", "s2", "s3")), []
+    monkeypatch.setattr(compare.launcher, "launch", lambda req: {
+        "id": next(ids), "renderer": "opengl", "warnings": ["w"]})
+    monkeypatch.setattr(compare.launcher, "stop", stopped.append)
+
+    def scenario_run(sid, steps):
+        if sid == "s1":
+            return {}
+        raise subprocess.TimeoutExpired("systemctl", 10)
+    monkeypatch.setattr(compare.scenario, "run", scenario_run)
+    runs = {"a": ("/a", "opengl"), "b": ("/b", "opengl")}
+    with pytest.raises(HarnessError, match="TimeoutExpired") as e:
+        compare._run_both(runs, {}, [], {})
+    assert e.value.code == EXIT_ENGINE and stopped == ["s1", "s2"]
+    assert e.value.details == {"id": "s2", "run": "b", "finished": {"a": "s1"},
+                               "launch_warnings": ["a: w", "b: w"]}
+    # the launch itself: no id to give for b, and still a's
+
+    def once(binary, *a):
+        if binary == "/b":
+            raise OSError("gone")
+        return {"id": "s1", "snapshots": {}}
+    monkeypatch.setattr(compare, "_run_once", once)
+    with pytest.raises(HarnessError, match="OSError: gone") as e:
+        compare._run_both(runs, {}, [], {})
+    assert e.value.details == {"run": "b", "finished": {"a": "s1"}}
+
+
+def test_compare_checks_reads_each_runs_own_log(tmp_runtime, monkeypatch, tmp_path):
+    # issue #93: the option joined to the real judge, over two stopped sessions' logs on disk
+    path = tmp_path / "c.json"
+    path.write_text('[{"name": "in", "expect": {"kind": "arrive", "ship": "Beta 1"}}]',
+                    encoding="utf-8")
+    ids = []
+    for ship in ("Beta 1", "Beta 2"):
+        s = session.new_session(kind="game", binary="/bin/true", fs2path="/tmp", mods=[],
+                                mission=None, renderer="opengl", width=1, height=1,
+                                switches={"observe": True}, allow_eval=False, extra_args=[])
+        s.status, s.ended_by, s.exit_info = "stopped", "stop", {"returncode": 0}
+        session.save(s)
+        log = session.prefs_dir(s) / paths.CHANNEL_REL / "events-0000.txt"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("".join(json.dumps({"t": n, **r}) + "\n" for n, r in enumerate((
+            {"i": 1, "k": "mission", "name": "m", "mp": "SINGLEPLAYER",
+             "hooks": {"On Ship Arrive": "installed", "On Mission About To End": "installed"}},
+            {"i": 2, "k": "arrive", "ship": ship},
+            {"i": 3, "k": "mission_end"}))), encoding="utf-8")
+        ids.append(s.id)
+    monkeypatch.setattr(compare.launcher, "alive", lambda sess: False)
+    monkeypatch.setattr(compare, "_load_steps", lambda _path: [{"snapshot": "t"}])
+    monkeypatch.setattr(compare, "compare", lambda *a: {"a": ids[0], "b": ids[1]})
+    out = compare._cli_compare(_compare_args(checks=str(path)))["checks"]
+    assert (out["a"]["id"], out["a"]["verdict"]) == (ids[0], "passed")
+    assert out["b"]["id"] == ids[1] and out["b"]["verdict"] == "failed"
+    assert out["a"]["final"] is True and out["b"]["final"] is True
+
+
+def test_compare_refuses_a_bad_check_file_before_any_launch(monkeypatch, tmp_path):
+    monkeypatch.setattr(compare, "_load_steps", lambda path: [{"snapshot": "t"}])
+    monkeypatch.setattr(compare, "compare", lambda *a: pytest.fail("launched"))
+    path = tmp_path / "c.json"
+    path.write_text('[{"name": "n", "forbid": {"kind": "deaht"}}]', encoding="utf-8")
+    with pytest.raises(HarnessError) as e:
+        compare._cli_compare(_compare_args(checks=str(path)))
+    assert "deaht" in e.value.message
+
+
+def test_compare_without_a_check_file_says_nothing_of_checks(monkeypatch):
+    monkeypatch.setattr(compare, "_load_steps", lambda path: [{"snapshot": "t"}])
+    monkeypatch.setattr(compare, "compare", lambda *a: {"a": "s1", "b": "s2"})
+    assert compare._cli_compare(_compare_args()) == {"a": "s1", "b": "s2"}
 
 
 def test_compare_require_seed_refuses_launches_that_take_no_seed():

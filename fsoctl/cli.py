@@ -101,7 +101,7 @@ def _stop_signal() -> int:
     return getattr(signal, "SIGBREAK", signal.SIGTERM)
 
 
-def _as_harness_error(e: Exception) -> HarnessError:
+def as_harness_error(e: Exception) -> HarnessError:
     """Map an unexpected exception from a verb to a structured error (QA CR-9).
 
     Corrupt state files and OS/tool failures are the harness's environment (EXIT_ENGINE); any
@@ -132,7 +132,7 @@ def _run(args: argparse.Namespace) -> tuple[dict, int]:
     except HarnessError as e:
         return e.to_dict(), e.code
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-        err = _as_harness_error(e)
+        err = as_harness_error(e)
         return err.to_dict(), err.code
 
 

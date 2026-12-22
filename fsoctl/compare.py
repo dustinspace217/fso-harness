@@ -20,14 +20,17 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import game, launcher, observe, platform, scenario, session
-from .cli import register
+from . import checks, game, launcher, observe, platform, scenario, session
+from .cli import as_harness_error, register
 from .errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_REFUSED, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
 from .platform import programs
 
 _MAE = re.compile(r"\(([0-9.eE+-]+)\)")   # "123.4 (0.00188)": the normalised value
 _MAGICK_TIMEOUT = 60
+# What a run can fail with besides HarnessError: systemctl timing out on a busy machine, a file
+# that is gone. Turned into one inside a comparison, so the error keeps the runs' ids (issue #93).
+_TOOL_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
 # The state reply's lists and the word for one entry. The bridge sets <list>_truncated when a
 # list was cut at the limit (ships: QA SF-15; goals and events: issue #33). A truncated list
 # cannot prove two runs had the same ships, goals or events, so it blocks an "identical" verdict.
@@ -276,6 +279,8 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
         if outcome:                   # the finding outlives a failed stop (W85-4)
             e.details["step_outcome"] = outcome
         raise
+    except _TOOL_ERRORS as e:
+        raise as_harness_error(e).with_launch(r) from e
     return {"id": r["id"], "renderer": r["renderer"], "display_server": r.get("display_server"),
             "repeatability": r.get("repeatability"), "warnings": r.get("warnings") or [],
             "snapshots": snaps, "step_outcome": outcome}
@@ -436,15 +441,19 @@ def _run_both(runs: dict[str, tuple[str, str]], launch: dict, steps: list,
               tol: dict) -> tuple[dict, dict, dict]:
     """Run the scenario for each of the two runs {name: (binary, renderer)}, in order, and diff
     them; return both results and the diffs. An error's details say which run it ended ("run"; none
-    when both were through), and carry the warnings of every launch so far (issue #31)."""
+    when both were through) and the ids of the runs that were through ("finished"), and carry the
+    warnings of every launch so far (issue #31)."""
     done: dict[str, dict] = {}
     try:
         for name, (binary, renderer) in runs.items():
             done[name] = _run_once(binary, launch, steps, renderer)
         a, b = done.values()
         return a, b, _diff_runs(a, b, tol)
-    except HarnessError as e:
+    except (HarnessError, *_TOOL_ERRORS) as exc:
+        e = exc if isinstance(exc, HarnessError) else as_harness_error(exc)
         failed = next((name for name in runs if name not in done), None)
+        if done:
+            e.details["finished"] = {name: r["id"] for name, r in done.items()}
         if failed:
             e.details["run"] = failed
             done[failed] = {"warnings": e.details.pop("launch_warnings", None)}
@@ -457,7 +466,9 @@ def _run_both(runs: dict[str, tuple[str, str]], launch: dict, steps: list,
             outcomes[failed] = e.details.pop("step_outcome")
         if outcomes:
             e.details["step_outcomes"] = outcomes
-        raise
+        if e is exc:
+            raise
+        raise e from exc
 
 
 def require_seed(launch: dict, binaries: list[str]) -> None:
@@ -565,16 +576,22 @@ def _cfg_compare(p: argparse.ArgumentParser) -> None:
                    help="largest screenshot mean absolute error (0..1) still called identical")
     p.add_argument("--require-seed", action="store_true",
                    help="refuse, before any launch, a build that cannot take the shared seed")
+    p.add_argument("--checks", metavar="FILE", help="a check file (guide checks): the reply also "
+                   "has its verdict on each run")
 
 
 @register("compare", "run one scenario on two builds and diff the snapshots", _cfg_compare)
 def _cli_compare(args: argparse.Namespace) -> dict:
     """CLI wrapper for compare()."""
     launch, steps = _launch_object(args.launch), _load_steps(args.steps)
+    wanted = checks.load(args.checks) if args.checks else None     # refused before any launch
     if args.require_seed:
         require_seed(launch, [args.a, args.b])
-    return compare(args.a, args.b, launch, steps,
-                   {"pos": args.pos_tol, "hull": args.hull_tol, "image": args.image_tol})
+    out = compare(args.a, args.b, launch, steps,
+                  {"pos": args.pos_tol, "hull": args.hull_tol, "image": args.image_tol})
+    if wanted is not None:
+        out["checks"] = {run: checks.judge_or_error(out[run], wanted) for run in ("a", "b")}
+    return out
 
 
 def _cfg_rc(p: argparse.ArgumentParser) -> None:

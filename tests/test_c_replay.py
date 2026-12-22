@@ -1,14 +1,16 @@
 """Replay skips actions that did not run and never leaks the session it launched (QA SL-11, SL-9,
 TA-8). launcher.launch / launcher.stop are stubbed: these are unit tests of replay's own logic."""
+import argparse
 import os
 import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from fsoctl import channel, launcher, paths, record, session
+from fsoctl import channel, checks, launcher, paths, record, session
 from fsoctl.errors import EXIT_ENGINE, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
 from tests.fake_bridge import FakeBridge
 
@@ -331,9 +333,63 @@ def test_the_replay_verb_checks_the_seed_before_it_launches(tmp_runtime, monkeyp
     monkeypatch.setattr(record, "require_seed", lambda sid, b: order.append(("seed", sid, b)))
     monkeypatch.setattr(record, "replay", lambda *a, **k: order.append(("replay", k)) or {})
     args = type("A", (), {"source_id": "s1", "speed": 1.0, "binary": None, "renderer": None,
-                          "align": "time", "require_seed": True, "no_sound": False})()
+                          "align": "time", "require_seed": True, "no_sound": False,
+                          "checks": None})()
     record._cli_replay(args)
     assert order == [("seed", "s1", None), ("replay", {"sound": None})]    # G88-4
+
+
+def test_replay_checks_gives_the_new_runs_verdict(tmp_runtime, monkeypatch, tmp_path):
+    # issue #93: a bad file is refused before the launch; a good one judges the new session
+    args = argparse.Namespace(source_id="s1", speed=1.0, binary=None, renderer=None, align="time",
+                              require_seed=False, no_sound=False, checks=str(tmp_path / "c.json"))
+    monkeypatch.setattr(record, "replay", lambda *a, **k: pytest.fail("launched"))
+    with pytest.raises(HarnessError):
+        record._cli_replay(args)
+    (tmp_path / "c.json").write_text('[{"name": "n", "forbid": {"kind": "death"}}]',
+                                     encoding="utf-8")
+    monkeypatch.setattr(record, "replay", lambda *a, **k: {"id": "s2", "replayed": 3})
+    monkeypatch.setattr(checks, "judge",
+                        lambda sid, wanted: {"id": sid, "final": False, "checks": len(wanted)})
+    assert record._cli_replay(args) == {"id": "s2", "replayed": 3,
+                                        "checks": {"id": "s2", "final": False, "checks": 1}}
+
+
+@pytest.mark.parametrize("error, said", [
+    (HarnessError(EXIT_REFUSED, "no log", "h"), "no log"), (OSError("gone"), "OSError: gone"),
+    (subprocess.TimeoutExpired("systemctl", 10), "TimeoutExpired: "),
+    (TypeError("unhashable type"), "TypeError: unhashable type")])
+def test_a_replay_that_cannot_be_judged_still_says_what_it_did(tmp_runtime, monkeypatch, tmp_path,
+                                                               error, said):
+    out = _judged(monkeypatch, tmp_path, error)
+    assert (out["id"], out["replayed"]) == ("s2", 3)
+    assert out["checks"]["id"] == "s2"
+    assert out["checks"]["error"].startswith(said)
+    assert out["checks"]["hint"]
+
+
+def test_a_replay_cancelled_while_it_is_judged_stops_its_session(tmp_runtime, monkeypatch,
+                                                                 tmp_path):
+    # nobody gets the new id then, and the engine would hold a session slot
+    stopped = []
+    monkeypatch.setattr(launcher, "_stop_on_cancel", stopped.append)
+    with pytest.raises(SystemExit):
+        _judged(monkeypatch, tmp_path, SystemExit(143))
+    assert stopped == ["s2"]
+
+
+def _judged(monkeypatch, tmp_path, error):
+    """Run the replay verb with a check file and a judge that raises `error`."""
+    (tmp_path / "c.json").write_text('[{"name": "n", "forbid": {"kind": "death"}}]',
+                                     encoding="utf-8")
+
+    def judge(sid, wanted):
+        raise error
+    monkeypatch.setattr(record, "replay", lambda *a, **k: {"id": "s2", "replayed": 3})
+    monkeypatch.setattr(checks, "judge", judge)
+    return record._cli_replay(argparse.Namespace(
+        source_id="s1", speed=1.0, binary=None, renderer=None, align="time", require_seed=False,
+        no_sound=False, checks=str(tmp_path / "c.json")))
 
 
 def test_require_seed_names_the_real_reason(tmp_runtime, monkeypatch):
@@ -373,7 +429,8 @@ def test_the_replay_verb_skips_the_seed_check_unless_asked_and_passes_no_sound(t
     monkeypatch.setattr(record, "require_seed", lambda sid, b: calls.append("seed"))
     monkeypatch.setattr(record, "replay", lambda *a, **k: calls.append(("replay", k)) or {})
     args = type("A", (), {"source_id": "s1", "speed": 1.0, "binary": None, "renderer": None,
-                          "align": "time", "require_seed": False, "no_sound": True})()
+                          "align": "time", "require_seed": False, "no_sound": True,
+                          "checks": None})()
     record._cli_replay(args)
     assert calls == [("replay", {"sound": False})]
 
