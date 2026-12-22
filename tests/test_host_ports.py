@@ -115,7 +115,7 @@ def test_panel_not_reported_unless_this_engine_holds_it(tmp_runtime, monkeypatch
     st = launcher.status(srv.id)
     assert st["listening"] is True and st["web_panel"] is None
     assert [k for k in st if k.startswith("web_")] == ["web_panel"]   # the login appears once
-    monkeypatch.setattr(launcher, "_start", lambda req: (srv, False))
+    monkeypatch.setattr(launcher, "_start", lambda req, *_: (srv, False))
     monkeypatch.setattr(launcher, "_wait_ready", lambda req, sid: {})
     monkeypatch.setattr(launcher, "_WEB_PANEL_WAIT", 0.0)
     out = launcher.launch(launcher.LaunchRequest(binary="/bin/true", match=m.id, role="standalone"))

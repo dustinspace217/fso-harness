@@ -8,23 +8,34 @@ The installed folder is shared by every session (the engine finds the bridge as 
 FS2PATH/fso_harness_bridge, first in -mod), so a refresh is a takeover of shared state (QA SL-3):
 - it runs under a lock keyed by the game folder (state_dir()/locks/bridge-<hash of FS2PATH>.lock),
   so two launches never copy over each other, whatever runtime root each one uses; nothing extra
-  is written into FS2PATH for it (fix-wave-2 ruling R1);
+  is written into FS2PATH for it (fix-wave-2 ruling R1). Launches with different state folders
+  (another login, FSO_HARNESS_STATE) have different locks: when they meet, one is refused, or
+  finds its own version there already (install);
 - it is refused while ANY harness scope is running (systemd's list, not one runtime root's
   sessions): replacing the folder under a starting engine can hand it a half-old, half-new
   bridge. Scopes are not tagged with their game folder, so a session on another FS2PATH also
   blocks it; that conservative refusal is accepted (R1) and the hint says so;
+- on Windows that list holds only the sessions of one runtime root and login, so each session also
+  keeps a file of the folder open while it lives, its runner and its engine both (keep_open):
+  Windows does not rename a folder with an open file in it, whoever asks, and lets go when the
+  processes end, however they end (tests/winlive/test_bridge_held_live.py; issue #94). The launch
+  itself holds it from the install until it returns;
 - the new copy is built in a temporary folder inside FS2PATH and renamed into place;
 - a folder of that name without the harness stamp is never deleted (it is not ours).
 WHY not a versioned folder per hash: the fixed folder name is assumed by -mod, channel_dir and the
 shadow folders, and old versions would pile up in the user's game folder (QA fix-wave ruling).
 """
+import contextlib
+import errno
 import hashlib
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
+from typing import BinaryIO
 
-from . import paths, session
+from . import paths, platform, session
 from .errors import EXIT_REFUSED, HarnessError
 from .platform import scope
 
@@ -54,8 +65,71 @@ def _current(target: Path, version: str) -> bool:
     if not target.is_dir():
         return False
     vfile = target / VERSION_FILE
-    return (vfile.is_file() and vfile.read_text(encoding="utf-8") == version
-            and _tree_hash(target) == version)
+    try:
+        return (vfile.is_file() and vfile.read_bytes() == version.encode()
+                and _tree_hash(target) == version)
+    except FileNotFoundError:
+        return False    # replaced while it was read, by a launch that has another state folder
+
+
+def _rename(a: Path, b: Path) -> None:
+    """os.rename, tried again for a moment while a file is in use (Windows: a process that has just
+    ended, a virus scanner). Refused when another launch, one with another lock, has moved the
+    bridge away or put its own in place at the same time."""
+    try:
+        session._while_busy(lambda: os.rename(a, b))
+    except OSError as e:
+        if e.errno not in (errno.ENOENT, errno.EEXIST, errno.ENOTEMPTY):
+            raise
+        raise HarnessError(EXIT_REFUSED, "another launch replaced the bridge in the game folder at "
+                           "the same time", "launch again") from e
+
+
+def _move_away(target: Path, old: Path) -> None:
+    """Rename the installed bridge out of the way; refused while a session keeps it open
+    (Windows)."""
+    try:
+        _rename(target, old)
+    except PermissionError as e:
+        if not platform.BUSY_FILES_REFUSE:
+            raise                   # Linux: a real fault, not a file in use
+        raise HarnessError(EXIT_REFUSED,
+                           f"the bridge in {target} is out of date, but a file in it is in use",
+                           "usually by a session started with another FSO_HARNESS_RUNTIME or from "
+                           "another Windows login, which keeps it open until it ends (stop it from "
+                           "there); else by a program with a file or a terminal open in that "
+                           "folder, or your account may not move it. Then launch again") from e
+
+
+def keep_open(fs2: Path) -> BinaryIO:
+    """Open a file of the installed bridge for a session to hold while it lives, and return it.
+
+    The version file, which every installed bridge has or it is not current. Raises EXIT_REFUSED
+    when the folder is not the bridge this harness ships (its launch may have ended, and another
+    replaced it, before the runner came here). Looked at after the file is open: from then on no
+    launch can replace it (a file in it can still be edited).
+    """
+    target = fs2 / paths.BRIDGE_MOD
+    changed = HarnessError(EXIT_REFUSED, f"the bridge in {target} was replaced or removed while "
+                           "this session was starting; launch again", "")
+    try:
+        held = session._while_busy(lambda: open(target / VERSION_FILE, "rb"))  # noqa: SIM115
+    except FileNotFoundError:
+        raise changed from None
+    try:
+        version = _tree_hash(paths.bridge_source())
+        if not session._while_busy(lambda: _current(target, version)):
+            raise changed
+    except BaseException:
+        held.close()
+        raise
+    return held
+
+
+def _hold_for_launch(fs2: Path, held: contextlib.ExitStack | None) -> None:
+    """Keep the bridge open until `held` closes; only where an open file stops a rename."""
+    if held is not None and platform.BUSY_FILES_REFUSE:
+        held.enter_context(keep_open(fs2))
 
 
 def _replace(fs2: Path, target: Path, version: str) -> None:
@@ -75,15 +149,25 @@ def _replace(fs2: Path, target: Path, version: str) -> None:
         (new / STAMP).write_text(version, encoding="utf-8")
         old = work / "old"
         if target.exists():
-            os.rename(target, old)
+            _move_away(target, old)
         try:
-            os.rename(new, target)
-        except OSError:
-            if old.exists():
-                os.rename(old, target)
+            _rename(new, target)
+        except (OSError, HarnessError):
+            if old.exists() and not target.exists():
+                _rename(old, target)
             raise
     finally:
-        shutil.rmtree(work)
+        _drop(work)
+
+
+def _drop(work: Path) -> None:
+    """Remove the temporary folder. One that cannot be removed (Windows: a virus scanner on files
+    just written) is left there and named on stderr: raising here would hide how the refresh
+    itself went."""
+    try:
+        session._while_busy(lambda: shutil.rmtree(work))
+    except OSError as e:
+        print(f"fsoctl: could not remove the temporary folder {work}: {e}", file=sys.stderr)
 
 
 def _lock_path(fs2: Path) -> Path:
@@ -94,17 +178,23 @@ def _lock_path(fs2: Path) -> Path:
     return locks / f"bridge-{key}.lock"
 
 
-def install(fs2: Path) -> dict:
+def install(fs2: Path, held: contextlib.ExitStack | None = None) -> dict:
     """Ensure FS2PATH/fso_harness_bridge matches the shipped bridge; return path/version/updated.
 
+    held: a launch's own (launcher.launch). On Windows it then also keeps the bridge open, from
+    inside the lock until the launch ends, by which time the session's runner holds it: no other
+    launch can replace it in between.
+
     Raises EXIT_REFUSED when a refresh is needed but any harness scope is running (launch calls
-    this before its own session's scope exists, so every listed scope is another session), or
-    when the folder exists without the harness stamp.
+    this before its own session's scope exists, so every listed scope is another session), when
+    a file of the old one is in use (Windows; _move_away), or when the folder exists without the
+    harness stamp.
     """
     version = _tree_hash(paths.bridge_source())
     target = fs2 / paths.BRIDGE_MOD
     with session.file_lock(_lock_path(fs2), _LOCK_WAIT):
-        if _current(target, version):
+        if session._while_busy(lambda: _current(target, version)):
+            _hold_for_launch(fs2, held)
             return {"path": str(target), "version": version, "updated": False}
         busy = [u.removeprefix("fso-harness-").removesuffix(".scope")
                 for u in scope.active_units()]
@@ -115,9 +205,17 @@ def install(fs2: Path) -> dict:
                                f"stop sessions {', '.join(busy)} (`fsoctl stop <id>`), then "
                                "launch again. Sessions on another game folder count too: "
                                "running scopes do not record which game folder they use")
-        if target.exists() and not (target / STAMP).is_file():
+        if not (target / STAMP).is_file() and target.exists():      # looked for last: still there
             raise HarnessError(EXIT_REFUSED,
                                f"{target} exists but was not installed by fso-harness (no {STAMP})",
                                "move or rename that folder; the harness needs this folder name")
-        _replace(fs2, target, version)
-    return {"path": str(target), "version": version, "updated": True}
+        updated = True
+        try:
+            _replace(fs2, target, version)
+        except (OSError, HarnessError):
+            # a launch with another lock may have installed this very version meanwhile
+            if not session._while_busy(lambda: _current(target, version)):
+                raise
+            updated = False
+        _hold_for_launch(fs2, held)
+    return {"path": str(target), "version": version, "updated": updated}

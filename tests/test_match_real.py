@@ -145,7 +145,7 @@ def test_cli_match_create_network(tmp_runtime, capsys):
 def test_prepare_a_real_match_server_then_client(tmp_runtime, monkeypatch):
     # The server goes into an EMPTY real match, so nothing may ask it for a server to join
     # (only a client joins); then the client defaults to that server's host port.
-    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2: {"updated": False})
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2, *_: {"updated": False})
     game = tmp_runtime.parent / "FS2"       # fs2path() wants an existing folder
     game.mkdir()
     monkeypatch.setenv("FS2PATH", str(game))

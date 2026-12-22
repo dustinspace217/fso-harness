@@ -30,9 +30,9 @@ agent (MCP client)  or  you (shell)
 
 - No daemon. Every call reads the session from disk, so any client can pick up any session.
 - The bridge mod is copied into your game folder as `fso_harness_bridge/` and refreshed when its
-  contents differ from the harness's copy (refused, with the ids, while another session is
-  running). Nothing else in your game folder is written, except scratch mods you create on
-  purpose (`fso_harness_scratch_<id>/`) and files you extract with `vp extract`.
+  contents differ from the harness's copy (refused while another session is running). Nothing
+  else in your game folder is written, except scratch mods you create on purpose
+  (`fso_harness_scratch_<id>/`) and files you extract with `vp extract`.
 - Your own pilots, settings and missions are never used: each session has its own preferences
   folder and, on Linux, its own `HOME`/`XDG_*` folders inside its run folder (FSO's legacy
   `~/.fs2_open` mode and qtFRED's autosave/settings files otherwise land in your home). On
@@ -314,14 +314,13 @@ that made them, are in `docs/research/2026-11-16-xplat-vm-results.md`.
 **What works** (each run against the real engine there): `launch` (a mission, every skip
 switch, a created pilot), `status`, `list`, `stop`, `cleanup`, `state`, `lua`, `sexp`,
 `wait_for`, `pilot`, `time`, `autopilot`, `screenshot` (with `--crop` and `--scale`), `log`,
-`crash_report`, `build`, `api_docs`, `frame_stats`, `validate`, `model_info`, `guide`, and
-the MCP server with the same tools. Nothing else needs installing: process groups, the
+`crash_report`, `build`, `api_docs`, `frame_stats`, `validate`, `model_info`, `guide`,
+`answer_popup`, `journal`, `post_event`, `replay`, `scratch_mod`, `telemetry`, `vp`,
+`mission_inspect`, and the MCP server with the same tools. Nothing else needs installing: process groups, the
 hidden desktop and screenshots use Windows' own interfaces from Python's standard library.
 
-**Not run on Windows yet** (not refused, simply untried): `answer_popup`, `journal`,
-`mission_inspect` (its unit tests pass there), `post_event`, `replay`, `scratch_mod`,
-`telemetry`, `vp`; and `compare` and
-`renderer_compare`, which need ImageMagick's `magick` on PATH and say so when it is missing.
+**Not run on Windows yet** (not refused, simply untried): `compare` and `renderer_compare` past
+their first check. They need ImageMagick's `magick` on PATH and say so when it is missing.
 
 **Out of sight.** Each session runs on a Windows desktop of its own, never on yours: no
 window, no taskbar button, no change of focus. `launch --visible` puts the game window on
@@ -390,10 +389,12 @@ itself opens no port and adds no firewall rule.
   stuck is not noticed. On Linux the scope's own time limit covers all of these.
 - **A session's time limit keeps counting while the PC sleeps** (by the clock Python reads
   on Windows; not measured here), so a session can be over when the PC wakes.
-- **The bridge refresh looks at one runtime root.** "Refused while another session is
-  running" holds for sessions of the same runtime root and login. A session under another
-  root (a test run with `FSO_HARNESS_RUNTIME` set) is not seen, and its bridge can be
-  replaced under it.
+- **The bridge is not replaced under a live session,** also not by a launch with another
+  `FSO_HARNESS_RUNTIME` or from another login: each session keeps a file of it open, and
+  Windows does not move a folder with an open file in it. A launch that needs another version of
+  the bridge is refused until the session ends; one that needs the same version runs beside it.
+  Not covered: sessions of a harness older than this, and a game folder on
+  a network share or a drive that is not a Windows one, where the rule may not hold.
 - **A runtime folder outside your profile is as open as its parent folder.** The default
   folders are under your profile, which other accounts cannot read. Windows has no
   equivalent of the `chmod 700` the harness sets on Linux. Measured: a run folder the

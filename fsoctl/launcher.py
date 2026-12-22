@@ -5,6 +5,7 @@ runner in a named scope, wait (bounded) for the bridge heartbeat (game) or the w
 then check which renderer really came up and fail loudly on a Vulkan request that did not get
 Vulkan.
 """
+import contextlib
 import argparse
 import errno
 import json
@@ -1547,14 +1548,14 @@ def engine_file_changed(sess: session.Session) -> bool | None:
     return (now[2:] if len(then) == 2 else now) != list(then)
 
 
-def _prepare(req: LaunchRequest,
-             memory_max: str | None = None) -> tuple[session.Session, bool]:
+def _prepare(req: LaunchRequest, memory_max: str | None = None,
+             held: contextlib.ExitStack | None = None) -> tuple[session.Session, bool]:
     """Validate, install the bridge, create the session, hand it its switches, copy a pilot.
 
-    Receives: memory_max (the scope's MemoryMax value, stored in the session). Returns (session,
-    bridge_refreshed). The switches file is switches.txt, not .json: OpenGL startup deletes
-    *.json and *.bin from mod cache folders before the bridge can read them (probe results
-    section 14).
+    Receives: memory_max (the scope's MemoryMax value, stored in the session), held (see
+    bridge_install.install). Returns (session, bridge_refreshed). The switches file is
+    switches.txt, not .json: OpenGL startup deletes *.json and *.bin from mod cache folders before
+    the bridge can read them (probe results section 14).
     """
     _validate(req)
     # Before anything is installed or created: an explicit --display weston that cannot run is
@@ -1563,7 +1564,7 @@ def _prepare(req: LaunchRequest,
     fs2 = paths.fs2path()
     # Before new_session: bridge_install refuses a refresh while any harness scope runs, and this
     # session has no scope yet, so it never counts itself.
-    refreshed = bridge_install.install(fs2)["updated"] if req.kind == "game" else False
+    refreshed = bridge_install.install(fs2, held)["updated"] if req.kind == "game" else False
     engine, lib_dir = release.engine_of(req.binary)
     sess = session.new_session(kind=req.kind, binary=str(Path(req.binary).resolve()),
                                fs2path=str(fs2), mods=req.mods, mission=req.mission,
@@ -1754,8 +1755,10 @@ def _stop_on_cancel(sid: str) -> None:
         print(f"fsoctl: could not stop session {sid}: {e.message}", file=sys.stderr)
 
 
-def _start(req: LaunchRequest) -> tuple[session.Session, bool]:
+def _start(req: LaunchRequest,
+           held: contextlib.ExitStack | None = None) -> tuple[session.Session, bool]:
     """Under launch.lock: check capacity, prepare the session, and start its runner's scope.
+    held: see bridge_install.install.
 
     Returns (session, bridge_refreshed). WHY the lock also spans scope.start (QA SL-1): a
     "starting" session counts toward the cap only once its scope is active, so the next launch
@@ -1771,7 +1774,7 @@ def _start(req: LaunchRequest) -> tuple[session.Session, bool]:
     with session.file_lock(paths.runtime_root() / "launch.lock", _LOCK_WAIT):
         _auto_cleanup(req.pilot_source)
         check_capacity()
-        sess, refreshed = _prepare(req, memory_max)
+        sess, refreshed = _prepare(req, memory_max, held)
         try:
             # The runner (and its Xvfb) stay on the host; the runner puts the ENGINE into the
             # session's network (runner.engine_argv: the match's namespace via nsenter, or its own
@@ -1996,7 +1999,14 @@ def _dropped_seed(req: LaunchRequest, switches: dict) -> str | None:
 
 
 def launch(req: LaunchRequest) -> dict:
-    """Start a session and return it once ready.
+    """Start a session and return it once ready (see _launch). On Windows the launch keeps the
+    installed bridge open until it returns (bridge_install.install)."""
+    with contextlib.ExitStack() as held:
+        return _launch(req, held)
+
+
+def _launch(req: LaunchRequest, held: contextlib.ExitStack) -> dict:
+    """Start a session and return it once ready. held: what this launch keeps open while it runs.
 
     Returns {id, display, renderer, libraries, state, bridge_refreshed, errors, last_error,
     switches, warnings, sound, match, role, port, web_panel, holder_pid}; errors/last_error/
@@ -2013,7 +2023,7 @@ def launch(req: LaunchRequest) -> dict:
     _check_run_folder()
     live_source = _live_source_note(req)        # before the copy _start makes (issue #75)
     try:
-        sess, refreshed = _start(req)
+        sess, refreshed = _start(req, held)
     except HarnessError as e:      # e.g. the copy itself failing on a file mid-rewrite (QA FRW-1)
         _keep_live_source(e, live_source)
         raise
@@ -2107,17 +2117,18 @@ def run_to_exit(req: LaunchRequest, timeout: float) -> session.Session:
     Unlike launch() there is no readiness wait: such runs may exit before the bridge ever starts.
     Returns the final session record; on timeout the session is stopped and EXIT_TIMEOUT raised.
     """
-    sess, _refreshed = _start(req)
-    deadline = time.monotonic() + timeout
-    try:
-        while time.monotonic() < deadline:
-            s = session.load(sess.id)
-            if s.status in ("exited", "failed") or not scope.is_active(s.scope):
-                return session.load(sess.id)
-            time.sleep(0.5)
-    except BaseException:
-        _stop_on_cancel(sess.id)
-        raise
+    with contextlib.ExitStack() as held:        # the bridge, as in launch()
+        sess, _refreshed = _start(req, held)
+        deadline = time.monotonic() + timeout
+        try:
+            while time.monotonic() < deadline:
+                s = session.load(sess.id)
+                if s.status in ("exited", "failed") or not scope.is_active(s.scope):
+                    return session.load(sess.id)
+                time.sleep(0.5)
+        except BaseException:
+            _stop_on_cancel(sess.id)
+            raise
     stop(sess.id)
     raise HarnessError(EXIT_TIMEOUT, f"engine did not exit within {timeout:.0f}s",
                        "see `fsoctl log <id>`", {"id": sess.id})

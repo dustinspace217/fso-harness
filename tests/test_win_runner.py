@@ -5,10 +5,12 @@ No real engine and no real time here: the engine is a stand-in with poll/wait/ki
 and the sleep are passed in. tests/winlive covers the real thing on Windows."""
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from fsoctl import envsetup, session
+from fsoctl.errors import HarnessError
 from fsoctl.platform import win_runner
 
 
@@ -118,6 +120,34 @@ def test_an_engine_that_cannot_be_ended_is_recorded_without_a_code(tmp_path, clo
     assert win_runner.wait_for_end(engine, tmp_path / "stop", 60, clock.now) == ("stop", None)
 
 
+class Held:
+    """The bridge file a runner holds: notes when it is let go. A real file underneath, so that
+    it has a number the runner can mark as inherited."""
+    closed = False
+
+    def __init__(self, file):
+        self.file = file
+
+    def fileno(self):
+        return self.file.fileno()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.closed = True
+
+
+@pytest.fixture(autouse=True)
+def bridge(monkeypatch, tmp_path):
+    """Stand in for the installed bridge (these sessions have no game folder)."""
+    (tmp_path / "version.txt").write_text("v", encoding="utf-8")
+    with open(tmp_path / "version.txt", "rb") as f:
+        held = Held(f)
+        monkeypatch.setattr(win_runner.bridge_install, "keep_open", lambda fs2: held)
+        yield held
+
+
 def _session(**kw):
     base = dict(kind="game", binary="/bin/true", fs2path="/tmp", mods=[], mission=None,
                 renderer="opengl", width=1280, height=720, switches={}, allow_eval=False,
@@ -176,6 +206,58 @@ def test_the_engine_inherits_the_runners_handles_and_gets_the_session_environmen
     assert child["FSO_PREFERENCES_PATH"] == str(session.prefs_dir(s)).rstrip("\\/") + "\\"
     assert child["USERPROFILE"] == "C:\\Users\\José Müller"
     assert started["stdin"] == subprocess.DEVNULL and started["stderr"] == subprocess.STDOUT
+
+
+def test_a_stop_while_the_runner_takes_hold_of_the_bridge_starts_no_engine(tmp_runtime,
+                                                                           monkeypatch, bridge):
+    s = _session()
+
+    def keep_open(fs2):
+        (session.run_dir(s) / session.STOP_MARKER).touch()
+        return bridge
+    monkeypatch.setattr(win_runner.bridge_install, "keep_open", keep_open)
+    monkeypatch.setattr(win_runner.subprocess, "Popen", lambda *a, **kw: pytest.fail("started"))
+    monkeypatch.setattr(win_runner.procs, "pid_start", lambda pid: 111)
+    assert win_runner.main(s.id) == win_runner.ENDED_BY_HARNESS
+    assert session.load(s.id).status == "stopped"
+    assert bridge.closed
+
+
+def test_the_bridge_is_held_until_the_engine_has_ended(tmp_runtime, monkeypatch, bridge):
+    asked, during = [], []
+    monkeypatch.setattr(win_runner.bridge_install, "keep_open",
+                        lambda fs2: asked.append(fs2) or bridge)
+    s = _session()
+    inherited = []
+
+    def popen(argv, close_fds, **kw):
+        inherited.append((os.get_inheritable(bridge.fileno()), close_fds))
+        return FakeEngine()
+    monkeypatch.setattr(win_runner.subprocess, "Popen", popen)
+    monkeypatch.setattr(win_runner.procs, "pid_start", lambda pid: 111)
+    monkeypatch.setattr(win_runner, "wait_for_end",
+                        lambda *a: during.append(bridge.closed) or (None, 0))
+    assert win_runner.main(s.id) == 0
+    assert asked == [Path("/tmp")]
+    assert during == [False]
+    assert bridge.closed
+    assert inherited == [(True, False)]     # the engine holds it too, should the runner die
+
+
+@pytest.mark.parametrize("error", [HarnessError(7, "the bridge in X was replaced", "launch again"),
+                                   PermissionError(13, "Access is denied")])
+def test_no_engine_starts_on_a_bridge_that_was_replaced(tmp_runtime, monkeypatch, error):
+    def keep_open(fs2):
+        raise error
+    monkeypatch.setattr(win_runner.bridge_install, "keep_open", keep_open)
+    monkeypatch.setattr(win_runner.subprocess, "Popen", lambda *a, **kw: pytest.fail("started"))
+    monkeypatch.setattr(win_runner.procs, "pid_start", lambda pid: 111)
+    s = _session()
+    assert win_runner.main(s.id) == 1
+    rec = session.load(s.id)
+    assert rec.status == "failed"
+    assert rec.exit_info["error"] == getattr(
+        error, "message", f"the installed bridge could not be read: {error}")
 
 
 def test_a_runner_that_cannot_start_the_engine_marks_the_session_failed(tmp_runtime, monkeypatch):

@@ -18,7 +18,7 @@ BINARY = sys.executable if sys.platform == "win32" else "/bin/true"
 @pytest.fixture
 def game(tmp_runtime, monkeypatch):
     """An empty game folder, a no-op bridge install, and every scope counted live."""
-    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2: {"updated": False})
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2, *_: {"updated": False})
     folder = tmp_runtime.parent / "FS2"
     folder.mkdir()
     monkeypatch.setenv("FS2PATH", str(folder))

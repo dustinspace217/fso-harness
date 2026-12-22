@@ -535,7 +535,7 @@ def test_a_launch_records_each_mod_by_its_real_name(fs2, tmp_path, tmp_runtime, 
     # API reference's key left the mod's tables out and a stale one passed for this session's.
     monkeypatch.setenv("FS2PATH", str(fs2))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    monkeypatch.setattr(launcher.bridge_install, "install", lambda game: {"updated": False})
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda game, *_: {"updated": False})
     sess, _ = launcher._prepare(launcher.LaunchRequest(
         binary=sys.executable, mods=["mvps-4.7.3," + PKG.upper()], network="real"))
     assert sess.mods == session.load(sess.id).mods == ["MVPS-4.7.3", PKG]
@@ -741,7 +741,7 @@ def test_the_listed_folders_reach_the_runners_bwrap_command(fs2, tmp_path, tmp_r
     exe.write_text("#!/bin/sh\n", encoding="utf-8")
     exe.chmod(0o755)
     monkeypatch.setenv("FS2PATH", str(fs2))
-    monkeypatch.setattr(launcher.bridge_install, "install", lambda path: {"updated": False})
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda path, *_: {"updated": False})
     monkeypatch.setattr(launcher, "check_capacity", lambda: [])
     monkeypatch.setattr(launcher.shutil, "which", lambda tool: "/usr/bin/" + tool)
     monkeypatch.setattr(sandbox, "free_bytes", lambda folder: 1 << 50)
