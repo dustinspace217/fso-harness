@@ -607,6 +607,9 @@ def _released_late(sid: str) -> dict:
         for e in r["events"]]}
     if r["dropped"] or r["first"] > 1:
         out["released_late_unread"] = "the event log has lost records, so one may be missing"
+    elif r.get("bridge_faults"):
+        out["released_late_unread"] = ("the harness's bridge met an error in this session, so one "
+                                       f"may be missing: {r['bridge_faults']}")
     elif len(r["events"]) >= _LATE_MAX:
         out["released_late_unread"] = f"only the first {_LATE_MAX} are listed"
     return out

@@ -86,7 +86,9 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
     lost before the first one kept; the live log's oldest kept record is never a loss.
     "not_recorded" {kind: why}, when there is any, names the kinds asked for that this session
     could not write, or not all of (the reason says which): one of those missing here does not
-    mean it did not happen (issue #105)."""
+    mean it did not happen (issue #105). "bridge_faults" {place: error}: the bridge itself failed
+    in this session, so a record of any kind may be missing (its bridge_fault records say when each
+    place first failed in a run; it may have failed again since)."""
     if since < 0 or not 1 <= limit <= _EVENTS_MAX:
         raise HarnessError(EXIT_USAGE, f"since must be >= 0 and limit 1..{_EVENTS_MAX}",
                            "pass the previous reply's next as since")
@@ -103,11 +105,19 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
 def _say_not_recorded(reply: dict, kinds: list[str] | None = None,
                       standalone: bool = False) -> dict:
     """Replace the reply's "cover" (what the session's log rests on, from the bridge or the run's
-    "mission" record) with "not_recorded" when it names a kind the session could not write."""
+    "mission" record) with "not_recorded" when it names a kind the session could not write, and
+    with "bridge_faults" ({place: error}) when the bridge failed at any time in the session so far
+    (from the disk copy: up to the page's end): a record of any kind may be missing then,
+    whichever were asked for (issue #105). They come in the live reply's cover, or as "faults"
+    from the disk copy."""
     from . import checks  # noqa: PLC0415 - checks imports this module
-    missing = checks.unwritten(reply.pop("cover", None), kinds, standalone)
+    cover = reply.pop("cover", None)
+    missing = checks.unwritten(cover, kinds, standalone)
     if missing:
         reply["not_recorded"] = missing
+    faults = reply.pop("faults", None) or (isinstance(cover, dict) and cover.get("faults"))
+    if faults:
+        reply["bridge_faults"] = faults
     return reply
 
 
@@ -124,6 +134,11 @@ def _events_file_lines(sid: str, base: Path, n: int) -> list[str] | None:
                            "a link or non-file where the bridge writes its events; treat the "
                            "build as suspect") from None
     return data.decode("utf-8", errors="replace").splitlines()
+
+
+def _fault_in(rec: dict) -> dict:
+    """Return {place: error} for a "bridge_fault" record, {} for any other."""
+    return {str(rec.get("where")): rec.get("error")} if rec["k"] == "bridge_fault" else {}
 
 
 def events_from_files(sid: str, since: int = 0, limit: int = 200,
@@ -156,6 +171,7 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
                          # are a gap like any other (they were not flagged when this was None)
     prev_lines = 0       # lines in the last file read
     cover = None         # the newest run's "mission" record read: what the log rests on
+    faults: dict = {}    # the bridge's faults up to the page's end, {place: error}
     for n in range(EVENT_FILES):
         if full:                        # limit reached: the later files are not read (TA-18)
             break
@@ -192,7 +208,8 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
                 gap = True
                 gap_last = max(gap_last or 0, i - 1)
             prev = i
-            cover = rec if rec.get("k") == "mission" else cover
+            cover = rec if rec["k"] == "mission" else cover
+            faults |= _fault_in(rec)
             if i < since:
                 continue
             last_i = i
@@ -200,12 +217,14 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
                 out.append(rec)
     return _say_not_recorded(
         {"events": out, "next": last_i + 1, "first": first if first is not None else 1,
-         "dropped": gap, "from_files": True, "gap_last": gap_last, "cover": cover}, kinds,
+         "dropped": gap, "from_files": True, "gap_last": gap_last, "cover": cover,
+         "faults": faults}, kinds,
         sess.role == "standalone")
 
 
 def damage(sid: str, target: str | None = None, limit: int = 50) -> dict:
-    """Return the damage ledger rows (largest total first), optionally for one target ship."""
+    """Return the damage ledger rows (largest total first), optionally for one target ship;
+    "bridge_faults" {place: error} when the bridge failed in this run, so hits may be missing."""
     _require_observe(sid)
     if not 1 <= limit <= _DAMAGE_MAX:
         raise HarnessError(EXIT_USAGE, f"limit must be 1..{_DAMAGE_MAX}", "e.g. --limit 20")
@@ -216,7 +235,8 @@ def damage(sid: str, target: str | None = None, limit: int = 50) -> dict:
 
 
 def sitrep(sid: str, radius: float = 5000.0, limit: int = 8, protect: str | None = None) -> dict:
-    """Return the player's situation (see the module doc), with "not_recorded" as in events()
+    """Return the player's situation (see the module doc), with "not_recorded" and
+    "bridge_faults" as in events()
     for the kinds its `recent` list shows. `protect`, a ship's name: the reply also has the threats
     to that ship under `protect` (issue #96)."""
     _require_observe(sid)
@@ -407,7 +427,7 @@ def check_advance(req: Advance) -> dict | None:
 def advance(sid: str, req: Advance) -> dict:
     """Run the mission as `req` says, then pause it. Returns why it stopped, the time it ran,
     the player's hull and shields, counts of what happened by kind, the first 30 events, the
-    cursor for `events` and, as there, "not_recorded".
+    cursor for `events` and, as there, "not_recorded" and "bridge_faults".
 
     Refused in multiplayer: pausing there is not one player's choice. The bridge refuses an
     interrupt or a damage condition whose engine hook is not installed in the session. On a

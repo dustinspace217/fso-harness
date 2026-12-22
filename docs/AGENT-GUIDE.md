@@ -117,10 +117,12 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   under time compression that is more mission time, except before `lua`, `sexp` or
   `post_event`, which write it first). `not_recorded` names the kinds this session could not
   write, or not all of, and why (a hook its build lacks, a multiplayer client, a standalone):
-  one of those missing from the reply does not mean it did not happen. `sitrep` and `advance`
-  have it too. Single events that cannot be watched (two of one name) are in the run's
-  `events_unwatched` record instead, written once at the run's start: ask for that kind with
-  `since=0`.
+  one of those missing from the reply does not mean it did not happen. `bridge_faults` (`where`:
+  error) says that the harness's own bridge failed in this session, so a record of any kind may be
+  missing; its `bridge_fault` records say when each place first failed in a run, and it may have
+  failed again since. `sitrep` and `advance` have both too. Single events that cannot be watched
+  (two of one name) are in the run's `events_unwatched` record instead, written once at the run's
+  start: ask for that kind with `since=0`.
 - **Where you stand:** `sitrep`: hull, shields, energy, afterburner, ammo, target; hostiles in
   range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
   events. Cheaper than `state` for a fighter's-eye view.
@@ -154,7 +156,8 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   and `detail.hit` is that hit (works as `advance`'s `until_kind` too).
 - **How it ended:** `summary`: `termination` (running, player_died, mission_end,
   not_in_mission), goals, simulated seconds, seed. `termination_note` says when the player's
-  death or the mission's end could not show there (a hook the build lacks).
+  death or the mission's end could not show there (a hook the build lacks, or a fault of the
+  bridge).
 
 Deaths, arrivals, departures, subsystems, messages and damage come from engine hooks the build
 must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, "not in this
@@ -316,7 +319,11 @@ A check file is a JSON list of checks:
     after the bridge's last once-a-second pass (the mission's last second or few, and
     everything after the player's death) is logged only by that look (it needs On State End);
   - an event whose name cannot go into a sexp or that more than one event has, or, with no
-    name given, any event when the run has an `events_unwatched` record.
+    name given, any event when the run has an `events_unwatched` record;
+  - any kind, in a run in which the harness's bridge itself met an error: a `bridge_fault` record
+    says `where` and the `error`, and `events`, `sitrep`, `advance` and `damage` have them as
+    `bridge_faults`. It is a fault of the harness, or of the script API of the build you test. A
+    fault after the mission's end, in the debriefing, counts for that run too.
 
   The same holds for a check whose `unless_seen` names such a kind, whatever was seen (the
   waiver may have happened unseen), and for one whose `after` does, unless an `after` and a

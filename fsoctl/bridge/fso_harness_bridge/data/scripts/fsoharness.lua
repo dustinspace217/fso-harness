@@ -128,8 +128,48 @@ end
 
 -- Count an error caught by one of the bridge's guards; the heartbeat and bridge_info report both.
 function H.note_error(err)
-	H.last_error = tostring(err)
 	H.errors = H.errors + 1
+	local ok, text = pcall(tostring, err)       -- an error object's own __tostring can fail too
+	H.last_error = ok and text or "an error that cannot be shown"
+end
+
+-- `text` cut to at most n bytes, never inside a UTF-8 character: half of one would make the whole
+-- reply that carries it unreadable for fsoctl.
+local function cut_text(text, n)
+	if #text <= n then return text end
+	local cut = string.sub(text, 1, n)
+	if string.byte(text, n + 1) >= 128 and string.byte(text, n + 1) < 192 then
+		cut = string.gsub(cut, "[\192-\255][\128-\191]*$", "")
+	end
+	return cut
+end
+
+-- The same for the guards around code that writes the event log. What that code was about to write is
+-- missing or late, and a reader would take its absence for "it did not happen", so the log says that
+-- the bridge failed: one record per place and run (a fault can come back every frame). `where` tells a
+-- person where to look; no reader works out from it what may be missing (checks._faulted). A refusal
+-- (H.raise) is the answer to a command and no fault.
+-- H.faults: place -> error text, this run's; H.track_run empties it where a run begins.
+-- H.session_faults: the same for the whole session, never emptied (it has one entry a place), for the
+-- replies that read the log (cover). WHY not by run there: a read can start in one run and end in the
+-- next, or lie before the first, and each way of working out whose faults to name left a read that
+-- came back empty and said nothing (issue #105 QA WP-1, FR-1). Returns the error's text.
+H.faults, H.session_faults = {}, {}
+-- This run's faults, for the replies about one run (damage, summary): none before the first run (what
+-- failed in the menus is not of a run), unless noticing that run is what fails.
+function H.faults_of_run()
+	return (H.run_mark.mission ~= nil or H.faults.run ~= nil) and H.faults or {}
+end
+function H.record_fault(where, err)
+	H.note_error(err)
+	local text, _, kind = H.decode_error(H.last_error)
+	if kind == "refused" or H.faults[where] then return text end
+	H.faults[where] = cut_text(text, 200)
+	H.session_faults[where] = H.faults[where]
+	H.log_event("bridge_fault", { where = where, error = H.faults[where] })
+	-- a standalone has no paced write, and the end hook that would write may be what failed
+	if H.switches.multi_role == "standalone" then H.flush_copies() end
+	return text
 end
 
 -- Read a whole file from the channel folder; nil if it does not exist or cannot be opened.
@@ -356,10 +396,10 @@ local function tick_timers()
 		local ok, done = pcall(t.tick)
 		H.in_dialog, H.popup = outer_dialog, outer_popup
 		if not ok then
-			H.note_error(done)
+			H.record_fault("timer", done)
 			if t.on_error then
 				local ok2, err2 = pcall(t.on_error, done)
-				if not ok2 then H.note_error(err2) end
+				if not ok2 then H.record_fault("timer", err2) end
 			end
 		elseif not done then
 			keep[#keep + 1] = t
@@ -379,7 +419,9 @@ local function run_pending_hooks()
 		local ok, err = pcall(p.hook.fn)
 		if not ok then
 			p.tries = p.tries + 1
-			H.note_error(err)
+			-- at the first try: leaving the state drops the hook, and with it the campaign record it
+			-- was to write
+			H.record_fault("state", err)
 			if p.tries < H.HOOK_TRIES then
 				keep[#keep + 1] = p
 			elseif p.hook.switch then
@@ -514,10 +556,10 @@ local function frame_body(in_dialog)
 		H.gameplay_frames = H.gameplay_frames + 1
 		-- Own pcalls: neither may stop the commands and timers below (QA SF-2).
 		local ok, err = pcall(H.track_run, true)
-		if not ok then H.note_error(err) end
+		if not ok then H.record_fault("run", err) end
 		H.telemetry_frame()
 		ok, err = pcall(H.observe_frame)
-		if not ok then H.note_error(err) end
+		if not ok then H.record_fault("frame", err) end
 	end
 	-- A frame outside a mission: the goal and event lists are no longer the watched run's (a
 	-- debriefing has rewritten them, or another mission's are loaded), so no final look after
@@ -567,7 +609,7 @@ function H.frame(in_dialog)
 	local okr, dt = pcall(ba.getRealFrametime)
 	if okr and type(dt) == "number" then H.real_sec = H.real_sec + dt end
 	local ok, err = pcall(frame_body, in_dialog)
-	if not ok then H.note_error(err) end
+	if not ok then H.record_fault("frame", err) end
 	ok, err = pcall(paced_write)
 	if not ok then H.note_error(err) end
 	ok, err = pcall(maybe_heartbeat)
@@ -594,7 +636,7 @@ H.handlers.quit = function()
 	-- give it first (issue #32 QA FR-7); errors in it are the look's, never the quit's.
 	local ok, look = pcall(H.handlers.closing_look)
 	if not ok then
-		H.note_error(look)
+		H.record_fault("look", look)
 		look = { looked = false, failed = H.decode_error(look) }
 	end
 	ba.postGameEvent(ba.GameEvents["GS_EVENT_QUIT_GAME"])
@@ -1331,6 +1373,11 @@ function H.run_frames() return math.max(0, H.gameplay_frames - H.run_start_frame
 -- counted on the new mission's first gameplay frame, or on its first hook if that comes first (a
 -- standalone runs no gameplay frames, so there the name on a hook is what tells).
 function H.track_run(on_frame)
+	-- Still set from an earlier call: that one raised on the way. If a run had begun, its first records
+	-- (the hook that called went on) and the fault stand before the "mission" record written now, where
+	-- no reader of this run looks, so the fault is said again after it.
+	local cut = H.noticing
+	H.noticing = true
 	local m, t = mn.getMissionFilename(), mn.getMissionTime()
 	local R = H.run_mark
 	local renamed = m ~= R.mission and (R.mission == nil or R.ended
@@ -1358,6 +1405,7 @@ function H.track_run(on_frame)
 		-- standalone has no passes) (issue #32 QA SL-5/SL-10/CR-4).
 		if H.flush_damage then H.flush_damage() end
 		H.termination = nil
+		H.faults = {}          -- not by run_epoch: the first run has the number the menus had
 		-- The run's "mission" record is written here, where the run is noticed: a hook on its
 		-- first simulated frame (a death, damage) runs before the once-a-second pass, and its
 		-- record landed before the run's own marker, filed under the old run by a reader that
@@ -1385,9 +1433,14 @@ function H.track_run(on_frame)
 		H.log_event("mission", { mission = m, epoch = H.run_epoch,
 		                         seed = H.switches.seed or json.null, hooks = hooks, mp = mp,
 		                         poll_events = polled })
+		if cut then
+			H.record_fault("run", "looking for a new run failed just before this one was noticed: "
+				.. "records of its first moments may stand before its start in the log")
+		end
 	end
 	R.t = t
 	if on_frame then R.ended = false end
+	H.noticing = false
 end
 
 -- Contacts the player STARTED, counted over the whole engine run. WHY starts and not contact
@@ -1448,7 +1501,6 @@ local function on_ship_collision()
 	if a and a:isValid() and a:getSignature() == sig then other = b
 	elseif b and b:isValid() and b:getSignature() == sig then other = a
 	else return end
-	H.track_run()
 	local f = H.gameplay_frames
 	if H.contact_frame ~= f then
 		H.contact_prev = (H.contact_frame == f - 1) and H.contact_cur or {}
@@ -1485,11 +1537,13 @@ end
 
 -- Hook entry point: an error is counted and kept for `state` and `check`, never raised.
 function H.ship_collision()
-	local ok, err = pcall(on_ship_collision)
+	-- a new run first, as every hook's guard does: a fault below then lands in the run it is of
+	local ok, err = pcall(function() if mn.isInMission() then H.track_run() end end)
+	if not ok then H.record_fault("run", err) end
+	ok, err = pcall(on_ship_collision)
 	if not ok then
 		H.collision_errors = H.collision_errors + 1
-		H.collision_last_error = tostring(err)
-		H.note_error(err)
+		H.collision_last_error = H.record_fault("collision", err)
 	end
 end
 
@@ -1701,7 +1755,8 @@ local function telem_event(around)
 	end
 	H.raise("no event " .. tostring(around) .. " in the log for this mission run",
 	        "in `events`, this run's records are the ones after the last `mission` record; its "
-	        .. "not_recorded names the kinds this session cannot write, and only the last "
+	        .. "not_recorded names the kinds this session cannot write, its bridge_faults what "
+	        .. "failed in the bridge, and only the last "
 	        .. H.EVENT_CAP .. " records are kept")
 end
 
@@ -2914,7 +2969,7 @@ end
 H.termination = nil            -- why the mission ended (summary), from the hooks below
 local function clip(text, n)
 	text = tostring(text or "")
-	if #text > n then return string.sub(text, 1, n) .. "..." end
+	if #text > n then return cut_text(text, n) .. "..." end
 	return text
 end
 
@@ -3033,10 +3088,10 @@ function H.install_hooks()
 				-- first frame of a restart): look first, so its record lands in the right run
 				if mn.isInMission() then
 					local tok, terr = pcall(H.track_run)
-					if not tok then H.note_error(terr) end
+					if not tok then H.record_fault("run", terr) end
 				end
 				local ok, err = pcall(fn)
-				if not ok then H.note_error(err) end
+				if not ok then H.record_fault(name, err) end
 			end
 			local ok, res = pcall(engine.addHook, name, guarded)
 			H.hooks_status[name] = (ok and res) and "installed"
@@ -3162,6 +3217,8 @@ local function poll_changes(look)
 				H.log_event("event", rec)
 			end
 			P.events[key] = st
+		elseif select(3, H.decode_error(name)) ~= "refused" then
+			H.record_fault("look", name)        -- not a name that cannot be read, which is refused
 		elseif first then
 			unread = unread + 1
 			if unread == 1 then who, why = looking_at, (H.decode_error(name)) end
@@ -3219,7 +3276,7 @@ function H.final_look()
 	if not H.run_mark.ended or mn.isInMission() then return end
 	P.final = true
 	local ok, err = pcall(poll_changes, "final_look")
-	if not ok then H.note_error(err) end
+	if not ok then H.record_fault("look", err) end
 	-- Its own record, after the changes it found and only when it ran whole: a reader can then
 	-- tell a mission that ended without this look (no On State End hook, an engine that died
 	-- right after the end), where a goal or event decided in the last second is not in the log
@@ -3399,11 +3456,13 @@ function H.observe_frame()
 	if H.poll_last_sec ~= sec or H.poll_mark.epoch ~= H.run_epoch then
 		H.poll_last_sec = sec
 		local ok, err = pcall(poll_changes)
-		if not ok then H.note_error(err) end
+		if not ok then H.record_fault("look", err) end
 		if H.dmg_window_sec ~= nil and H.dmg_window_sec ~= math.floor(t) then flush_damage() end
 	end
 	-- the disk copies are written by H.frame's paced write, not here (issue #14)
 	local ok, err = pcall(trace_frame)
+	-- counted only: what is lost is a checkpoint and no event record. The two notices logged there
+	-- are written by H.log_event, which has a guard of its own.
 	if not ok then H.note_error(err) end
 end
 
@@ -3437,7 +3496,7 @@ H.handlers.closing_look = function()
 	end
 	H.flush_damage()
 	local ok, err = pcall(poll_changes, "closing_look")
-	if not ok then H.note_error(err) end
+	if not ok then H.record_fault("look", err) end
 	-- The look's own record, after the look and only when it ran whole, as H.final_look does:
 	-- `checks` reads this record as "the run was looked at to its end", and a look that raised
 	-- part-way compared only some goals and events (QA WP-1). Before the write below, so the
@@ -3505,10 +3564,12 @@ end
 
 -- What this session's log rests on: the hooks' status and this machine's part in the run's game
 -- (nil before a run). fsoctl turns it into the reply's `not_recorded` (checks.unwritten, which
--- has the one table of kinds and hooks) and does not pass it on.
+-- has the one table of kinds and hooks) and does not pass it on; faults, the session's by place (nil
+-- without one), becomes the reply's `bridge_faults`.
 local function cover()
 	return { hooks = H.hooks_status, mp = H.run_mark.mp,
-	         poll_events = H.switches.poll_events == true }
+	         poll_events = H.switches.poll_events == true,
+	         faults = next(H.session_faults) and H.session_faults }
 end
 
 H.handlers.events = function(args)
@@ -3538,7 +3599,9 @@ H.handlers.damage = function(args)
 	-- why: only when the ledger is not fed (no hook in this build, or a client: issue #83).
 	-- By the role of the run the ledger describes, so the answer outlives the mission.
 	local blind = H.damage_blind(H.run_mark.mp)
-	return { rows = out, total_rows = #rows, available = blind == nil, why = blind }
+	-- bridge_faults: the bridge failed in this run, so hits may be missing from the totals (#105)
+	return { rows = out, total_rows = #rows, available = blind == nil, why = blind,
+	         bridge_faults = next(H.faults_of_run()) and H.faults or nil }
 end
 
 -- ---- sitrep ------------------------------------------------------------------------------------
@@ -3748,6 +3811,10 @@ H.handlers.summary = function()
 			lacks[#lacks + 1] = h[2] .. ": the " .. h[1] .. " hook is not installed ("
 				.. tostring(status) .. ")"
 		end
+	end
+	for where, err in pairs(H.faults_of_run()) do
+		lacks[#lacks + 1] = "a death or an end may not show here: the bridge met an error in this "
+			.. "run (" .. where .. ": " .. err .. ")"
 	end
 	local note = #lacks > 0 and table.concat(lacks, "; ") or json.null
 	return { schema = 1, mission = H.run_name(), seed = H.switches.seed or json.null,

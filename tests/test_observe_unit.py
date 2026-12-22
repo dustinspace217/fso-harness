@@ -685,6 +685,43 @@ def test_a_record_whose_kind_is_no_text_is_skipped_and_counts_as_missing(tmp_run
     assert [e["i"] for e in r["events"]] == [3] and r["dropped"] is True
 
 
+def test_a_stopped_sessions_reply_says_every_fault_so_far(tmp_runtime, monkeypatch):
+    # issue #105: asked for deaths only, a reader saw none and nothing of the fault. Whatever the
+    # cursor and the run: a place says its fault once a run, and a read can go on into the next
+    # (QA WP-1, FR-1)
+    s = _s()
+    run = {"k": "mission", "hooks": {}, "mp": "SINGLEPLAYER", "poll_events": True}
+    log = [{"k": "bridge_fault", "where": "timer", "error": "menu"}, run,
+           {"k": "bridge_fault", "where": "On Ship Death Started", "error": "boom"},
+           {"k": "hud"}, run, {"k": "hud"}, {"k": "bridge_fault", "where": "look", "error": "x"}]
+    _channel_file(s, "events-0000.txt", "".join(
+        json.dumps({"i": n, "t": n, **r}) + "\n" for n, r in enumerate(log, 1)))
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    everything = {"timer": "menu", "On Ship Death Started": "boom", "look": "x"}
+    for since in (0, 4, 6, 8):
+        r = observe.events(s.id, since, 50, kinds=["death"])
+        assert (r["events"], r["bridge_faults"]) == ([], everything), since
+        assert "cover" not in r and "faults" not in r
+    r = observe.events(s.id, 0, 1, kinds=["hud"])
+    assert r["next"] == 5 and "look" not in r["bridge_faults"], "nothing of what lies past the page"
+
+
+def test_a_stopped_session_without_a_fault_says_none(tmp_runtime, monkeypatch):
+    s = _s()
+    _channel_file(s, "events-0000.txt", json.dumps({"i": 1, "t": 1, "k": "hud"}) + "\n")
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    r = observe.events(s.id)
+    assert "bridge_faults" not in r and "faults" not in r
+
+
+def test_a_live_reply_says_the_bridges_faults(obs):
+    s, _, answers, _ = obs
+    answers.append({"events": [], "cover": {"hooks": {}, "faults": {"look": "x"}}})
+    assert observe.events(s.id)["bridge_faults"] == {"look": "x"}
+    answers.append({"events": [], "cover": {"hooks": {}}})
+    assert "bridge_faults" not in observe.events(s.id)
+
+
 def test_a_refused_bridge_wait_is_raised_not_turned_into_polling(obs):
     # QA MU-40: only "unknown command wait" (an older bridge) falls back to polling
     s, sent, answers, _ = obs
@@ -734,6 +771,13 @@ def test_a_replays_late_list_says_when_it_may_be_short(monkeypatch, dropped, fir
     got = record._released_late("s1")
     assert len(got["released_late"]) == n
     assert (why in got["released_late_unread"]) if why else "released_late_unread" not in got
+
+
+def test_a_replays_late_list_says_when_the_bridge_failed(monkeypatch):
+    monkeypatch.setattr(observe, "events", lambda *_a: {
+        "events": [], "dropped": False, "first": 1, "bridge_faults": {"frame": "boom"}})
+    got = record._released_late("s1")
+    assert got["released_late"] == [] and "frame" in got["released_late_unread"]
 
 
 def _mission(mp="SINGLEPLAYER", **hooks):

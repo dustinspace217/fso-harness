@@ -611,8 +611,8 @@ def advance(id: str, seconds: float | None = None, until_kind: str | None = None
     early: player_hit, player_hull_below:N, message, death, death:SHIP, arrive, depart, goal,
     event, collision. Reply: stopped_because, ran_seconds, player hull/shields, event_counts,
     events (first 30; events_truncated when there are more, events_dropped when the log had
-    already pushed some out), not_recorded as in `events`, and cursor (events from it goes on
-    after the ones shown). Works from paused. Not in multiplayer."""
+    already pushed some out), not_recorded and bridge_faults as in `events`, and cursor (events
+    from it goes on after the ones shown). Works from paused. Not in multiplayer."""
     # collision and damage need no value ("any"); for the other kinds a missing value is left out,
     # so fsoctl refuses it with its own message instead of being sent the text "None" (QA CR-17)
     if until_value is None and until_kind in ("collision", "damage"):
@@ -639,10 +639,11 @@ def bridge_info(id: str) -> str:
 def sitrep(id: str, radius: float = 5000.0, limit: int = 8, protect: str | None = None) -> str:
     """The player's situation in one small reply: hull, shields, energy, afterburner, ammo,
     target; hostiles within radius (nearest first, targeting_me); missiles homing on the player
-    with eta; goals; the last few events (deaths, messages, hits, goals; not_recorded as in
-    `events`). protect: a ship to escort; `protect` then has its hull, the weapons homing on it
-    (fired_by, eta) and the ships but yours targeting it, of any team and at any range (turrets =
-    their working guns on it), nearest to it first; your_range and direction are from the player."""
+    with eta; goals; the last few events (deaths, messages, hits, goals; not_recorded and
+    bridge_faults as in `events`). protect: a ship to escort; `protect` then has its hull, the
+    weapons homing on it (fired_by, eta) and the ships but yours targeting it, of any team and at
+    any range (turrets = their working guns on it), nearest to it first; your_range and direction
+    are from the player."""
     return _ctl("sitrep", f"--radius={radius}", f"--limit={limit}", *_opt("protect", protect),
                 *_pos(id), timeout=60)
 
@@ -655,10 +656,12 @@ def events(id: str, since: int = 0, limit: int = 200, kinds: list[str] | None = 
     mission_end, final_look (the last look at goals and events was taken), closing_look (a stop
     or quit the engine closes no mission for, e.g. from the pause screen, looked once more),
     events_unwatched (once a run each: events whose names cannot be read, and events that
-    share a name); each with frame f and mission time t. not_recorded {kind: why}: kinds this
-    session could not write, or not all of; one missing does not mean it did not happen.
-    Single events that cannot be watched are in events_unwatched, written once as a run
-    starts (ask with since=0)."""
+    share a name), bridge_fault (the harness's own code failed); each with frame f and mission
+    time t. not_recorded {kind: why}: kinds this session could not write, or not all of; one
+    missing does not mean it did not happen. bridge_faults {where: error}: the harness failed in
+    this session, so any record may be missing (its records say when each place first failed).
+    Single events that cannot be watched are in events_unwatched, written once as a run starts
+    (ask with since=0)."""
     k = [f"--kinds={','.join(kinds)}"] if kinds else []
     return _ctl("events", f"--since={since}", f"--limit={limit}", *k, *_pos(id), timeout=60)
 
@@ -677,7 +680,8 @@ def checks(id: str, file: str) -> str:
 def damage(id: str, target: str | None = None, limit: int = 50) -> str:
     """Damage ledger for this run of the mission: target, attacker, weapon, hull and shield
     damage, hits, lethal hits; largest first. available=false: nothing feeds it for this run
-    (why: no hook in this build, or a multiplayer client; a player host's session has it)."""
+    (why: no hook in this build, or a multiplayer client; a player host's session has it).
+    bridge_faults: the harness failed in this run, so hits may be missing."""
     return _ctl("damage", *_opt("target", target), f"--limit={limit}", *_pos(id), timeout=60)
 
 
