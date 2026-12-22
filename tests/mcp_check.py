@@ -85,7 +85,7 @@ CASES = {
                    network="real", sound=True, seed=7, campaign="-camp.fc2",
                    wait_for_players=3),
     "status": dict(id=S), "stop": dict(id=S), "list_sessions": {}, "cleanup": {},
-    "version": {}, "guide": dict(section="-fly"),
+    "version": {}, "doctor": dict(workflow="compare"), "guide": dict(section="-fly"),
     "screenshot": dict(id=S, crop="10x10+0+0", scale=0.5, full=True),
     "log": dict(id=S, grep="-ERR"), "journal": dict(id=S),
     "state": dict(id=S, ships=False, limit=50, offset=400),

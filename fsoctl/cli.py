@@ -26,7 +26,7 @@ VERBS: dict[str, tuple[str, Callable, Callable]] = {}
 _VERB_MODULES = ("launcher", "xinput", "logs", "game", "record", "build", "scratch", "vp", "fred",
                  "crash", "validate", "frame_stats", "model_info", "docs",
                  "compare", "match", "guide", "observe", "selfupdate", "checks",
-                 "mission_file")
+                 "mission_file", "doctor")
 
 
 def register(name: str, help_text: str, configure: Callable[[argparse.ArgumentParser], None]):

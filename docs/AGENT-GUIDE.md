@@ -2,7 +2,10 @@
 
 Short recipes for common FSO tasks. Tool names are the same in the MCP server and the CLI
 (`fsoctl --json <tool> ...`). Every call returns JSON; on failure read `message` and `hint`.
-Always `stop` sessions you started.
+Always `stop` sessions you started. On a machine you have not used yet, or when a tool says that a
+program or a variable is missing, call `doctor`: it lists everything a workflow lacks at once, with
+the fix. Called through the MCP server it reads that server's environment, which was fixed when the
+server was registered; `fsoctl doctor` in a shell reads the shell's.
 
 ## Test an engine code change
 
