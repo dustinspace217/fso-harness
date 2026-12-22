@@ -11,6 +11,9 @@ pair (fsoctl.scope / win_scope: start, run, command, is_active, active_units, st
 where present; linux_procs / win_procs: in_group, ask_stop) fail the test if reached (issue #87); a
 test that means to call them, or tests a twin module's own function against fakes, carries the
 mark "real_scope". Real tiers keep them.
+the seal (at import): this process and its children have no address for the user's systemd, D-Bus or
+login manager, unless a selected test carries a mark in _LIVE_TIERS. It holds outside tests too
+(fixtures, collection, child processes), where the monkeypatched guards below do not.
 own_slice (autouse): a scope a unit test really starts goes into a slice of this test process,
 never the one the user's sessions share (issue #98).
 no_real_runtime (autouse): the harness's own folders are under tmp_path except in the real tiers.
@@ -52,6 +55,91 @@ import pytest
 
 from fsoctl import display, launcher, platform, scope, sound, xinput
 from fsoctl.errors import EXIT_LAUNCH
+
+# The seal. WHY: on 2026-12-21 a session fixture here ran `systemctl --user revert` once per pytest
+# session; mutmut runs one session per mutant, the user's systemd reloaded 64 times in a minute,
+# then took KWin and Plasma for gone and stopped them: the user was logged out and lost every open
+# program. Both of the first two are needed: systemctl finds the user manager through
+# XDG_RUNTIME_DIR alone (checked 2026-12-21: with only the bus address replaced it still answered).
+# A path under /nonexistent cannot be created by a test, so nothing can ever listen there.
+_NOWHERE = "/nonexistent/fso-harness-tests"
+_SEALED = {"XDG_RUNTIME_DIR": _NOWHERE, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={_NOWHERE}/bus",
+           "DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={_NOWHERE}/system-bus"}
+# Marks of the tests that need the real thing. Everything else runs sealed.
+_LIVE_TIERS = ("engine", "qtfred", "vulkan", "sound", "live_systemd")
+_KEPT = "FSO_HARNESS_TESTS_REAL_"    # prefix under which the real values wait for unseal()
+
+
+def seal(env) -> None:
+    """Take the desktop's addresses out of `env` (os.environ), keeping them under _KEPT names.
+    Safe to repeat: an xdist worker inherits a sealed environment and must not keep that."""
+    for var, nowhere in _SEALED.items():
+        if env.get(var) == nowhere:
+            continue
+        if var in env:
+            env[_KEPT + var] = env[var]
+        env[var] = nowhere
+
+
+def unseal(env) -> None:
+    """Put back what seal() took out; a variable that was not set goes away again."""
+    for var, nowhere in _SEALED.items():
+        real = env.pop(_KEPT + var, None)
+        if real is not None:
+            env[var] = real
+        elif env.get(var) == nowhere:
+            del env[var]
+
+
+def real_runtime_dir() -> str:
+    """The user's real runtime folder, sealed or not, for a test that needs that disk area only."""
+    kept, now = os.environ.get(_KEPT + "XDG_RUNTIME_DIR"), os.environ.get("XDG_RUNTIME_DIR")
+    return kept or (now if now != _NOWHERE else None) or f"/run/user/{os.getuid()}"
+
+
+def is_live(items) -> bool:
+    """True if any of these collected tests needs the user's real systemd or desktop."""
+    return any(item.get_closest_marker(m) for item in items for m in _LIVE_TIERS)
+
+
+def mutation_refusal(here: Path, environ, first_process: str) -> str | None:
+    """Why these tests may not run here, or None. A mutant is deliberately broken code: a signal
+    to the wrong process or a wrong folder reaches past any stub, so mutation runs belong in the
+    jail tests/mutate.sh makes, whose process 1 is not systemd."""
+    mutating = "mutants" in here.parts or "MUTANT_UNDER_TEST" in environ
+    if mutating and first_process == "systemd":
+        return ("mutation tests run only in their jail, so a mutant cannot touch the desktop: "
+                "bounded-run tests/mutate.sh <mutmut run arguments>")
+    return None
+
+
+def _first_process() -> str:
+    """The name of process 1 as this process sees it; "" where there is no /proc."""
+    try:
+        return Path("/proc/1/comm").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+if sys.platform == "linux":
+    seal(os.environ)
+
+
+def pytest_configure():
+    """Stop before anything is collected if this is a mutation run outside the jail."""
+    refusal = mutation_refusal(Path(__file__).resolve(), os.environ, _first_process())
+    if refusal:
+        # Straight to the terminal as well: mutmut swallows what pytest prints, and a mutation run
+        # that stops without a reason invites somebody to work around it.
+        os.write(2, f"\n{refusal}\n".encode())
+        pytest.exit(refusal, returncode=4)
+
+
+def pytest_collection_finish(session):
+    """The tests to run are known now (-m has been applied): unseal only if one needs it."""
+    if sys.platform == "linux" and is_live(session.items):
+        unseal(os.environ)
+
 
 # Test file -> what it tests that only Linux has (so far). Not collected on other systems:
 # several cannot even be imported there (fcntl, resource, os.O_DIRECTORY).
@@ -309,15 +397,24 @@ def roomy_machine(monkeypatch, request):
 TEST_SLICE = f"app-fsohtest{os.getpid()}.slice"
 
 
+def forget_slice(name: str, runtime: str) -> None:
+    """Stop slice `name` and delete the limit set-property left for it under `runtime`.
+    NEVER `systemctl revert` here, nor any verb that makes systemd reload: see the seal above. The
+    stopped slice is gone from systemd's memory, so deleting its files needs no reload."""
+    subprocess.run(["systemctl", "--user", "stop", name], capture_output=True, timeout=10,
+                   check=False)
+    shutil.rmtree(Path(runtime) / "systemd" / "user.control" / f"{name}.d", ignore_errors=True)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def forget_test_slice():
-    """After the whole run, stop the slice the tests used and drop the limit set on it. Not after
-    each test: a test's own stand-in for subprocess.run is still in place then."""
+    """After a run that could really start scopes, forget the slice they used. Not after each
+    test: a test's own stand-in for subprocess.run is still in place then. A sealed run started
+    none and must not ask."""
     yield
-    if shutil.which("systemctl"):
-        for verb in ("stop", "revert"):
-            subprocess.run(["systemctl", "--user", verb, TEST_SLICE], capture_output=True,
-                           timeout=10, check=False)
+    runtime = os.environ.get("XDG_RUNTIME_DIR", _NOWHERE)
+    if runtime != _NOWHERE and shutil.which("systemctl"):
+        forget_slice(TEST_SLICE, runtime)
 
 
 @pytest.fixture(autouse=True)

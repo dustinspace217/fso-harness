@@ -28,6 +28,7 @@ import pytest
 from fsoctl import cli, launcher, runner, sandbox, session
 from fsoctl.errors import EXIT_LAUNCH, EXIT_REFUSED, EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
+from tests import conftest
 
 _REPO = Path(__file__).resolve().parent.parent
 # The sandbox's command line is prlimit -> keyctl -> bwrap (sandbox.py), so all three must be
@@ -565,7 +566,9 @@ def test_hostile_engine_reaches_nothing_outside_its_sandbox(tmp_runtime, tmp_pat
     # "production" (QA CR-6/TA-5): the real runtime root under /run/user/<uid>, where the run
     # folder lives in normal use; "temporary": the test's own folder under /tmp.
     if runtime == "production":
-        monkeypatch.delenv("FSO_HARNESS_RUNTIME")
+        # named outright: the run is sealed (conftest), so the default would lead nowhere, and
+        # putting XDG_RUNTIME_DIR back would give the test the user's systemd too
+        monkeypatch.setenv("FSO_HARNESS_RUNTIME", f"{conftest.real_runtime_dir()}/fso-harness")
     out, cfg, rec, final, run, before = _run_hostile(tmp_runtime, tmp_path, runtime)
     # Network: loopback only, and nothing outside reachable.
     assert out["interfaces"] == ["lo"]

@@ -74,6 +74,14 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   setting it under what is held kills, file cache not yet written included; and a run without
   oom_score_adj 1000 (builds, before) has the others killed for its growth. Start no scope except
   through `scope.command`, and let no unit test set the real slice (conftest `own_slice`).
+- **Nothing here may make the user's systemd reload, and tests cannot reach it** (owner, 2026-12-21:
+  "No harness testing should ever cause my system to log out"). A test cleanup ran `systemctl --user
+  revert` after every pytest session; under mutmut that was 64 reloads in a minute, after which
+  systemd took KWin and Plasma for gone and stopped them. The verbs in use were checked to cause none
+  (`SAFE_VERBS`, tests/test_sealed_desktop.py); `revert`, `daemon-reload`, `enable`, `edit` and the
+  like are refused by that test. The default test run has no address for systemd, D-Bus or the login
+  manager (conftest, the seal): `XDG_RUNTIME_DIR` as well as the bus address, since systemctl needs
+  only the first. A test that needs the real thing carries `live_systemd` or a real tier's mark.
 - **Display: headless Weston (default shell) + a FULL-SCREEN Xwayland** when weston, Xwayland and
   a GPU render node exist; Xvfb otherwise, for the sandbox, and on `--display xvfb`
   (fsoctl/display.py; plan docs/superpowers/plans/2026-11-18-weston-display.md). Probed
@@ -300,7 +308,12 @@ fix."
   and must pass). Locally that means the VM: tools and how to use them are in the
   artifacts folder beside this repo, `fso-harness-artifacts/xplat-vm-2026-11-16/tools/`
   (`xvm.sh`, `xsync.sh`, `xrun.sh`, `fsovm.sh`).
-- `ruff check .` clean; `shellcheck probes/*.sh mcp/*.sh` clean.
+- `bounded-run pytest -m "live_systemd and not memcap" -p no:xdist`: the tests that start real
+  systemd scopes; run them after touching fsoctl/scope.py (the default run leaves them out).
+- Mutation tests: `bounded-run tests/mutate.sh <mutmut run arguments>`, never `mutmut run` itself
+  (conftest refuses it). A mutant is broken code, so it runs in a bwrap jail with no systemd, no
+  sockets of the desktop, no other processes in sight and only `mutants/` writable.
+- `ruff check .` clean; `shellcheck probes/*.sh mcp/*.sh tests/*.sh` clean.
 - Lua: `luajit -bl fsoctl/bridge/fso_harness_bridge/data/scripts/fsoharness.lua > /dev/null` for a
   syntax check (the engine itself is the real test).
 

@@ -1,9 +1,9 @@
 """scope.stop on a scope that will not die politely (QA SL-4 / CR-1 / SF-4), and scope states.
 
-The tests marked needs_systemd start REAL systemd user scopes, like test_scope.py does, but stay in
-the unit tier: they never touch the game folder, so they cannot fight other worktrees over the
-bridge copy, and they use a slice of the test process's own (conftest own_slice). Each scope is
-bounded by RuntimeMaxSec=60.
+The tests marked needs_systemd start REAL systemd user scopes, so they are the live_systemd tier and
+not in the default run, which cannot reach systemd (conftest, the seal). They never touch the game
+folder and use a slice of the test process's own (conftest own_slice). Each scope is bounded by
+RuntimeMaxSec=60.
 """
 import os
 import re
@@ -33,7 +33,17 @@ def _user_manager_up() -> bool:
     return r.stdout.strip() not in ("", "offline")
 
 
-needs_systemd = pytest.mark.skipif(not _user_manager_up(), reason="needs a systemd user manager")
+@pytest.fixture
+def user_manager():
+    """Skip the test where no user manager answers. Asked when the test runs, not at import:
+    during collection the run is still sealed."""
+    if not _user_manager_up():
+        pytest.skip("needs a systemd user manager")
+
+
+def needs_systemd(test):
+    """Mark `test` as one that starts real scopes (live_systemd), skipped without systemd."""
+    return pytest.mark.live_systemd(pytest.mark.usefixtures("user_manager")(test))
 
 
 @needs_systemd
