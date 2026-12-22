@@ -29,7 +29,8 @@ What it checks, against this build's own scripting.json (the api_docs cache):
   3. Handle members that exist nowhere: `x.Field` with a capitalised name (FSO properties are
      PascalCase) and `x:method(...)` calls, where the name is a member of no class or library in
      this build's API, is not defined by the code (assignment, table-constructor key, `function
-     x:name`), and is not a Lua string method. A misspelt field aborted the engine
+     x:name`), does not follow a list that takes a name (`mn.Ships.Alpha`, list_names), and is not
+     a Lua string method. A misspelt field aborted the engine
      (`Stats.MissionPrimaryFriendlyHits`, 2026-10-15) and an invented method raised a Lua error
      (`ship:isWarpingOut`).
   4. A real member on the wrong kind of handle, where the text settles the kind (lua_types.py):
@@ -136,6 +137,13 @@ _LONG_OPEN = re.compile(r"\[(=*)\[")
 # The owner is a lookbehind, not consumed: consuming it skipped every second link of a chain, so
 # me.Stats.MissionPrimaryFriendlyHits (the crash this check exists for) passed (red test).
 _FIELD_USE = re.compile(r"(?<=[\w)\]])\s*\.(?!\.)\s*([A-Z]\w*)")
+# The name just before a field's dot, with the dot before that name if it has one, for list_names;
+# and an assignment to a plain name with, as group 2, the last name of `lib.Name` when that is the
+# whole of its value or an `or` follows (none for any other, and none in a list of values, which may
+# belong to another name).
+_LINK_BEFORE = re.compile(r"((?:(?<!\.)\.)?)\s*(\w+)\Z")      # the dot of `a.b`, not of `a .. b`
+_ASSIGNED = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*=(?!=)\s*"
+                       r"(?:\w+\s*\.\s*(\w+)\b(?!\s*(?:[.:\[(,=~<>]|and\b)))?")
 # hv holds whatever variables the running hook passes (hv.Ship, hv.Killer, hv.Beam...), so its
 # members are not in the API listing.
 _DYNAMIC_LIBS = frozenset({"hv", "HookVariables"})
@@ -206,14 +214,23 @@ def library_members(api: dict) -> dict[str, set[str]]:
 
 
 def api_names(api: dict) -> set[str]:
-    """Return every member name of every class and library in the API (and the names themselves)."""
-    names = set()
-    for el in api.get("elements", []):
-        for key in ("name", "shortName"):
-            if el.get(key):
-                names.add(el[key])
-        names.update(c["name"] for c in el.get("children", []) if "name" in c)
-    return names
+    """Return every member name of every class and library in the API (and the names themselves).
+
+    At any depth: a library can hold libraries (ui.MultiGeneral.NetPlayers is three down). Until
+    2026-12-21 this read two levels, and a capitalised field or a colon call with a name below them
+    was refused though it works. Among those are three that work in a loadout screen only
+    (ui.ShipWepSelect.Ship_Pool, Weapon_Pool, Loadout_Wings; the guide's campaign section): the
+    text does not say when it runs, so they pass.
+    """
+    return {el[key] for el in _entries(api) for key in ("name", "shortName") if el.get(key)}
+
+
+def _entries(api: dict) -> list[dict]:
+    """Return every entry of the API's tree, whatever its depth."""
+    out = list(api.get("elements", []))
+    for el in out:                           # grows while it is walked, and ends: a finite tree
+        out += el.get("children") or []
+    return out
 
 
 def declared_keys(texts: list[str]) -> set[str]:
@@ -259,21 +276,47 @@ def _chain_root(bare: str, dot: int) -> str:
     return root
 
 
+def list_names(types: lua_types.Api, texts: list[str]) -> set[str]:
+    """Return the names after whose dot comes a name of the mission's or the tables', not of the
+    API: the lists that take a name as the key (mn.Ships, ba.GameEvents, tb.ShipClasses:
+    types.open), and the variables that the call's texts set to one and to nothing else
+    (`local e = ba.GameEvents`; a parameter or a loop variable of that name is something else).
+    The lists come with a dot before them (".Ships"), as they are members and a variable is not:
+    `local Ships = mn.Ships[1]` is a ship. `mn.Ships.Alpha` is `mn.Ships["Alpha"]`, and one that is
+    not in the list gives an invalid handle, no error (run on a 26.3 build, 2026-12-21)."""
+    lists = {key.rsplit(".", 1)[1] for key in types.open if "." in key}   # "lib Mission.Ships"
+    given: dict[str, bool] = {}                           # variable -> set to nothing but lists
+    for bare in texts:
+        for m in _ASSIGNED.finditer(bare):
+            given[m[1]] = given.get(m[1], True) and m[2] in lists
+    other = set().union(*map(lua_types.not_followed, texts), *map(lua_types.set_in_g, texts))
+    return {f".{name}" for name in lists} | {name for name, only in given.items() if only} - other
+
+
 def member_problems(bare: str, names: set[str], keys: set[str],
-                    roots: frozenset[str] | set[str] = frozenset()) -> list[str]:
+                    roots: frozenset[str] | set[str] = frozenset(),
+                    lists: frozenset[str] | set[str] = frozenset()) -> list[str]:
     """Return one message per field or method name that exists nowhere (check 3; empty = clean).
 
-    Receives the blanked code, the API's names, the keys the code defines and the names it
-    builds as tables (fields under those are skipped).
+    Receives the blanked code, the API's names, the keys the code defines, the names it builds as
+    tables (fields under those are skipped) and the names of lists (list_names; what follows one is
+    skipped). Still refused though they work, for want of knowing what the text's name is: a name
+    after a dot on any other handle whose index takes one (a ship's subsystem, `me.Turret01`; a
+    model's `model.Submodels.Turret01`), and one after a list that reached its variable any other
+    way than `x = lib.List` (`a, b = mn.Ships, mn.Wings`; `E = E or ba.GameEvents`; a parameter; an
+    earlier call). The message says to use brackets.
     """
     found = set()
     for m in _FIELD_USE.finditer(bare):
         name = m.group(1)
         if _chain_root(bare, m.start()) in roots | _DYNAMIC_LIBS:
             continue
-        if name not in names and name not in keys:
+        link = _LINK_BEFORE.search(bare, max(0, m.start() - _CHAIN_BACK), m.start())
+        if name not in names and name not in keys and not (link and link[1] + link[2] in lists):
             found.add(f".{name}: no class or library in this build's API has a member '{name}' "
-                      f"(check the handle's class in api_docs scripting.lua)")
+                      "(check the handle's class in api_docs scripting.lua; the own name of a "
+                      'ship, an event or a subsystem goes in brackets, as in mn.Ships["Alpha 1"], '
+                      "but brackets do not make a misspelt member safe)")
     for m in _METHOD_USE.finditer(bare):
         name = m.group(1)
         # The no-self control_info functions are API names; check 2 reports their colon misuse.
@@ -536,12 +579,13 @@ def check(code: str, scripting_json: Path) -> tuple[list[str], list[str]]:
     keys = declared_keys([b for _, b, _ in texts])
     roots = table_roots([b for _, b, _ in texts])
     types = lua_types.Api(api)
+    lists = list_names(types, [b for _, b, _ in texts])
     # a table a file keeps to itself (`local Mission = {}`) says nothing of the others' Mission
     bound = [lua_types.set_globally(b) | (own_tables(text, b, libs) - lua_types.bound(b))
              for text, b, _ in texts]
     found = []
     for i, (text, b, prefix) in enumerate(texts):
-        nowhere = member_problems(b, names, keys, roots)
+        nowhere = member_problems(b, names, keys, roots, lists)
         taken = set().union(*bound[:i], *bound[i + 1:])
         kinds = _not_said(lua_types.problems(types, b, taken), nowhere)
         found += [prefix + p for p in problems_in(text, b, libs, taken) + nowhere + kinds]

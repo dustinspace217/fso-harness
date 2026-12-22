@@ -9,12 +9,13 @@ import json
 import ntpath
 import os
 import posixpath
+import time
 
 from pathlib import Path
 
 import pytest
 
-from fsoctl import docs, game, lua_check, session
+from fsoctl import docs, game, lua_check, lua_types, session
 from fsoctl.errors import EXIT_REFUSED, HarnessError
 
 API = {"version": 2, "elements": [
@@ -646,6 +647,121 @@ def _m(code):
     return lua_check.member_problems(bare, lua_check.api_names(API_M),
                                      lua_check.declared_keys([bare]),
                                      lua_check.table_roots([bare]))
+
+
+def _lib(name, *children, short=""):
+    return {"type": "library", "name": name, "shortName": short, "children": list(children)}
+
+
+def _index(*kinds):
+    kind = kinds[0] if len(kinds) == 1 else {"type": "alternative", "elements": list(kinds)}
+    return {"type": "function", "name": "__indexer", "returnType": "event", "children": [],
+            "parameters": [[{"name": "Index", "type": kind}]]}
+
+
+# ui.MultiGeneral.NetPlayers and ba.GameEvents as in scripting.json: a sub-library's shortName
+# is empty, and a list is a library with an __indexer
+API_N = {"version": 2, "elements": [
+    {"type": "class", "name": "event", "children": [
+        {"type": "property", "name": "Name", "returnType": "string", "children": []}]},
+    {"type": "class", "name": "wing", "children": [
+        {"type": "property", "name": "Position", "returnType": "vector", "children": []}]},
+    _lib("UserInterface", _lib("MultiGeneral", _lib("NetPlayers", _index("number")),
+                               _lib("ByName", _index("number", "string")),
+                               {"type": "property", "name": "StatusText", "children": []},
+                               {"type": "function", "name": "getNetGame"}), short="ui"),
+    _lib("Base", _lib("GameEvents", _index("number", "string")), short="ba"),
+    _lib("Mission", _lib("Ships", _index("number", "string")), _lib("Weapons", _index("number")),
+         short="mn")]}
+
+
+@pytest.fixture
+def nested(tmp_path):
+    (tmp_path / "scripting.json").write_text(json.dumps(API_N), encoding="utf-8")
+    return lambda code: lua_check.check(code, tmp_path / "scripting.json")
+
+
+def test_every_level_of_the_reference_is_read():
+    # Read two levels deep, 40 capitalised names of a 26.3 build were refused though they work.
+    assert lua_check.api_names(API_N) == {
+        "event", "Name", "wing", "Position",
+        "UserInterface", "ui", "MultiGeneral", "NetPlayers", "ByName", "StatusText",
+        "getNetGame", "Base",
+        "ba", "GameEvents", "Mission", "mn", "Ships", "Weapons", "__indexer"}
+    assert lua_check.list_names(lua_types.Api(API_N), []) == {".GameEvents", ".Ships", ".ByName"}
+
+
+@pytest.mark.parametrize("code", [
+    "local p = ui.MultiGeneral.NetPlayers[1] local t = ui.MultiGeneral.StatusText",
+    "local g = ui.MultiGeneral:getNetGame()",
+    "f(ba.GameEvents.GS_EVENT_QUIT_GAME)",
+    "local s = mn.Ships.Alpha", "local s = mn . Ships . Alpha",
+    "local e = ba.GameEvents return e.GS_EVENT_QUIT_GAME",
+    "local e; e = ba.GameEvents return e.GS_EVENT_QUIT_GAME",
+    "local e = ba.GameEvents or f() return e.GS_EVENT_QUIT_GAME",
+    "local Ships = mn.Ships return Ships.Alpha",
+    'local e = ba.GameEvents return "x" .. e.GS_EVENT_QUIT_GAME.Name',     # `..` is no member's dot
+    "return ba.GameEvents.GS_EVENT_QUIT_GAME.Name",
+    "local g = mn.Ships.Alpha return g.Name"])
+def test_working_code_on_nested_libraries_and_lists_passes(nested, code):
+    # x.Name is x["Name"]: run in the engine on ships, classes, goals and events (2026-12-21)
+    assert nested(code) == ([], [])
+
+
+@pytest.mark.parametrize("code, word", [
+    ("local b = ui.MultiGeneral.Bogus", ".Bogus"), ("ui.MultiGeneral:bogus()", ":bogus()"),
+    ("local x = hv.Anything local b = ui.MultiGeneral.Bogus", ".Bogus"),   # goes on after hv
+    ("local w = mn.Weapons.Alpha", ".Alpha"),                    # that list takes numbers only
+    ("local s = mn.Ships[1].Bogus", ".Bogus"),                   # a ship, not the list
+    ("local e = ba.GameEvents[1] return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents e = f() return e.Bogus", ".Bogus"),       # set to a list, not only
+    ("local e = f() e = ba.GameEvents return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents local e = ba.GameEvents[1] return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents e = ui.MultiGeneral.StatusText return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents local e = ui.MultiGeneral return e.Bogus", ".Bogus"),
+    ("local a, e = ba.GameEvents, f() return e.Bogus", ".Bogus"),       # whose value is whose?
+    # given a value in another way too: a list assignment, a loop, a parameter, a function, `and`
+    ("local e = ba.GameEvents e, x = f(), 1 return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents for _, e in ipairs(t) do g(e.Bogus) end", ".Bogus"),
+    ("local e = ba.GameEvents function h(e) return e.Bogus end", ".Bogus"),
+    ("local e = ba.GameEvents function e() end return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents and ba.GameEvents[1] return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents == 1 return e.Bogus", ".Bogus"),
+    ("e = ba.GameEvents _G.e = f() return e.Bogus", ".Bogus"),
+    # a variable that only has a list's name, and a field that only has the variable's
+    ("local Ships = mn.Ships[1] return Ships.Bogus", ".Bogus"),
+    ("for _, Ships in ipairs(t) do g(Ships.Bogus) end", ".Bogus"),
+    ("function h(Ships) return Ships.Bogus end", ".Bogus"),
+    ("Ships = f() return Ships.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents return cfg.e.Bogus", ".Bogus"),
+    # a member of another class on what the list gives, by a dot as in brackets
+    ("return ba.GameEvents.Fine.Position", ".Position"),
+    ('return ba.GameEvents["Fine"].Position', ".Position"),
+    ("local g = mn.Ships.Alpha return g.Position", ".Position"),
+    ("return ba.GameEvents.Fine.Bogus", ".Bogus")])
+def test_a_wrong_name_beside_a_list_is_still_refused(nested, code, word):
+    found, _ = nested(code)
+    assert len(found) == 1 and found[0].startswith(word), found
+
+
+def test_the_message_offers_no_brackets_for_the_name_it_refused(nested):
+    # x["Misspelt"] aborts the engine as x.Misspelt does, and this check does not see it
+    (found,), _ = nested("return me.StatusTxt")
+    assert '["StatusTxt"]' not in found and "do not make a misspelt member safe" in found
+
+
+def test_a_list_variable_set_in_a_loaded_file_is_known(nested, tmp_path):
+    (tmp_path / "a.lua").write_text("Events = ba.GameEvents", encoding="utf-8")
+    code = f'dofile("{(tmp_path / "a.lua").as_posix()}") return Events.GS_EVENT_QUIT_GAME'
+    assert nested(code) == ([], [])
+
+
+def test_a_big_file_with_many_unknown_names_is_checked_in_one_pass(nested):
+    # it searched the whole text once for each use of an unknown name (QA WP-4)
+    code = "local e = ba.GameEvents\n" + "x = Other.Field\ny = e.GS_EVENT\n" * 20000
+    start = time.monotonic()
+    found, _ = nested(code)
+    assert len(found) == 1 and time.monotonic() - start < 10
 
 
 @pytest.mark.parametrize("code, word", [
