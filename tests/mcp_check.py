@@ -112,6 +112,7 @@ CASES = {
     "scratch_mod": dict(action="remove", name="fso_harness_scratch_abcdef", label="-l"),
     "validate": dict(mods="M", mission="m.fs2"),
     "vp": dict(action="extract", archive="a.vp", pattern="-*", dest="/tmp/d", overwrite=True),
+    "mission_inspect": dict(mission="-m.fs2", mods="M", section="ships", name="-A*"),
     "fred_open": dict(mission="m.fs2", mods="M"), "fred_save": dict(id=S),
     "fred_camera": dict(id=S), "fred_check": dict(id=S),
     "fred_select": dict(id=S, x1=-1, y1=0, x2=5, y2=5), "fred_selection": dict(id=S),

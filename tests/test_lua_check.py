@@ -579,9 +579,10 @@ def test_member_check_passes_good_code(code):
     assert _m(code) == []
 
 
-def test_member_check_cannot_see_the_handle_type():
+def test_a_handle_the_text_does_not_settle_still_passes():
     # The documented limit: Linked exists (on weaponbanktype), so reading it on one weaponbank,
-    # which aborted the engine on 2026-10-15, still passes. Pinned so the docs stay honest.
+    # which aborted the engine on 2026-10-15, passes when nothing says what `me` is
+    # (tests/test_lua_types.py has the cases it is refused in). Pinned so the docs stay honest.
     assert _m("local l = me.PrimaryBanks[1].Linked") == []
 
 

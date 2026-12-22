@@ -85,7 +85,7 @@ failed. Always stop sessions you started.
 Lua can crash the engine (a bad name or argument aborts it; pcall does NOT catch that):
 the lua tool refuses unknown library functions (ba.x...) and colon calls on the no-self
 control_info functions (use a dot: ci.useButtonControl(-1, "X")) when api_docs is cached
-(reply field lua_check). It cannot see handle types:
+(reply field lua_check). It sees few handle types:
 compare handles with getSignature(), read ship-only fields only after getBreedName() == "Ship"
 (a Target or HomingObject can be a missile), and check handle methods in api_docs scripting.lua.
 Flying from Lua: guide fly (time compression 100 while a controller flies)."""
@@ -726,6 +726,22 @@ def vp(action: str, archive: str, pattern: str = "*", dest: str | None = None,
     to overwrite existing files unless overwrite=true; the result lists what it overwrote."""
     return _ctl("vp", *_opt("overwrite", overwrite),
                 *_pos(action, archive, pattern, *([dest] if dest else [])), timeout=600)
+
+
+@mcp.tool()
+def mission_inspect(mission: str, mods: str = "", section: str | None = None,
+                    name: str | None = None) -> str:
+    """Read a mission file without launching: counts, then wings, goals, events and ships (class,
+    team, wing or arrival cue). Goals and events come without conditions, unless you give section
+    (ships|wings|goals|events; long conditions cut) or name (a glob like "Alpha*"; uncut if they
+    fit). A cue is the file's text; read what stands beside it: chained (the event waits for that
+    one first), arrival_delay, arrival_from (nothing arrives unless that ship is there),
+    docked_with (they arrive together, on their leader's cue; (false) is normal for the others),
+    reinforcement (its cue only makes it ready to be called), destroyed_before_start (a wreck),
+    starts_invalid (a goal switched off until the mission validates it).
+    left_out counts rows there was no room for. Reads the text only: `validate` checks it."""
+    return _ctl("mission_inspect", *_opt("mods", mods or None), *_opt("section", section),
+                *_opt("name", name), *_pos(mission))
 
 
 # ---- qtFRED ----------------------------------------------------------------------------------

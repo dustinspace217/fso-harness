@@ -312,7 +312,8 @@ the MCP server with the same tools. Nothing else needs installing: process group
 hidden desktop and screenshots use Windows' own interfaces from Python's standard library.
 
 **Not run on Windows yet** (not refused, simply untried): `answer_popup`, `journal`,
-`post_event`, `replay`, `scratch_mod`, `telemetry`, `vp`; and `compare` and
+`mission_inspect` (its unit tests pass there), `post_event`, `replay`, `scratch_mod`,
+`telemetry`, `vp`; and `compare` and
 `renderer_compare`, which need ImageMagick's `magick` on PATH and say so when it is missing.
 
 **Out of sight.** Each session runs on a Windows desktop of its own, never on yours: no
@@ -468,7 +469,7 @@ reports them.
 | **Make** | `build` (cmake --build in a scope, parsed compiler errors), `scratch_mod create\|list\|remove`, `vp list\|extract` |
 | **qtFRED** | `fred_open` (opens a copy of the mission), `fred_save`, `fred_camera`, `fred_select`, `fred_selection`, `fred_check` (pre-save error check, read by OCR) |
 | **Analyse** | `validate`, `crash_report`, `api_docs` (this build's sexp + Lua reference), `model_info` (-pofspew), `frame_stats` (engine profiler), `compare` (two builds), `renderer_compare` (OpenGL vs Vulkan) |
-| **Read** | `guide` (a section of docs/AGENT-GUIDE.md, or the list of sections) |
+| **Read** | `mission_inspect` (a mission file's ships, wings, goals and events, without a launch), `guide` (a section of docs/AGENT-GUIDE.md, or the list of sections) |
 
 Every `launch` first runs `cleanup` on its own: run folders of sessions that ended cleanly over a
 day ago go, crashed ones (signal, non-zero exit, a runtime/memory/disk limit) after a week, so
@@ -480,8 +481,9 @@ see `fsoctl/scenario.py`.
 `lua` checks the code before sending it whenever `api_docs` is cached for the build and its mod
 list: unknown library functions, colon calls on the no-self `control_info` functions, and any
 capitalised field or method that no class or library in the build's API has are refused (exit 7)
-instead of aborting the engine. It cannot see handle types; the reply's `lua_check` says whether
-the check ran.
+instead of aborting the engine. So is a real field on the wrong kind of handle, where the code
+itself says what the handle is (`mn.Weapons[1].Name`, or a `local` holding that); a handle from a
+global, a parameter or a call is not followed, and one from `Target` may be any object. The reply's `lua_check` says whether the check ran.
 
 ## Example: a scripted pilot
 
