@@ -375,7 +375,8 @@ def telemetry(sid: str, action: str, seconds: float | None = None, hz: float | N
 
     `around` (read only; issue #97): every recorded frame within `seconds` (0.5, at most 5) of one
     event of this mission run, for what is over between two samples (a ram). It is a record's
-    number `i` from `events`, or a kind for the newest record of it.
+    number `i` from `events`, or a kind for the newest record of it; only kinds written at the
+    moment itself (collision, death, ...: the bridge's refusal lists them).
     """
     if action not in _TELEMETRY_ACTIONS:
         raise HarnessError(EXIT_USAGE, f"bad telemetry action {_clip(action)!r}",
@@ -844,7 +845,8 @@ def _cfg_telemetry(p: argparse.ArgumentParser) -> None:
                    "--around the time on each side of the event, 0.01-5 (default 0.5)")
     p.add_argument("--hz", type=float, help="read sample rate, 0.1-10 (default 2)")
     p.add_argument("--around", metavar="EVENT", help="read every recorded frame near this event: "
-                   "a kind (collision, death: the newest one) or a record's number from `events`")
+                   "a kind (collision, death, player_lethal_hit...: the newest one) or a "
+                   "record's number from `events`")
 
 
 @register("telemetry", "per-frame flight telemetry: on, off, read, clear", _cfg_telemetry)

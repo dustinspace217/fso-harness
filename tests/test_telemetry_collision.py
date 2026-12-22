@@ -48,12 +48,14 @@ def test_telemetry_defaults(live):
 
 def test_telemetry_around_asks_for_the_frames_near_an_event(live):
     # issue #97
-    s, sent, answers, _ = live
-    answers += [{"event": {"i": 4}, "samples": []}, {"event": {"i": 4}}]
+    s, sent, answers, calls = live
+    answers += [{"event": {"i": 4}, "samples": []}, {"event": {"i": 4}}, {"event": {"i": 4}}]
     assert game.telemetry(s.id, "read", around="collision")["event"] == {"i": 4}
     game.telemetry(s.id, "read", seconds=5, around="17")
     assert sent == [("telemetry", {"action": "read", "seconds": 0.5, "around": "collision"}),
                     ("telemetry", {"action": "read", "seconds": 5, "around": "17"})]
+    game.telemetry(s.id, "read", seconds=0.01, around="17")                # the smallest window
+    assert [c[0] for c in calls] == [s.id] * 3
 
 
 @pytest.mark.parametrize("kw", [{"action": "on"}, {"hz": 2.0}, {"seconds": 5.1}, {"seconds": 0}])
@@ -156,7 +158,7 @@ def test_pilot_sends_stop_on_collision(live):
 
 
 def test_cli_flag_reaches_pilot(live):
-    s, sent, _, _ = live
+    s, sent, answers, _ = live
     parser = cli.build_parser()
     ns = parser.parse_args(["pilot", s.id, "--no-stop-on-collision"])
     cli.VERBS["pilot"][2](ns)
@@ -167,3 +169,6 @@ def test_cli_flag_reaches_pilot(live):
     ns = parser.parse_args(["telemetry", s.id, "read", "--seconds", "5", "--hz", "1"])
     cli.VERBS["telemetry"][2](ns)
     assert sent[-1] == ("telemetry", {"action": "read", "seconds": 5.0, "hz": 1.0})
+    answers.append({"event": {"i": 4}})
+    cli.VERBS["telemetry"][2](parser.parse_args(["telemetry", s.id, "read", "--around", "death"]))
+    assert sent[-1] == ("telemetry", {"action": "read", "seconds": 0.5, "around": "death"})

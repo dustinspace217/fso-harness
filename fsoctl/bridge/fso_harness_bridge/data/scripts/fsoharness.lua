@@ -1631,11 +1631,13 @@ local function telem_summary(a, b)
 end
 
 -- State fields every telemetry reply carries: whether it is on, rows held, the mission clock
--- now and at the newest row (a gap means recording stopped, e.g. no player ship), how many
+-- now, at the oldest row held (earlier ones were overwritten) and at the newest (a gap means
+-- recording stopped, e.g. no player ship), how many
 -- times a new run emptied it, and the error that switched it off (QA SF-4, SLA-4).
 local function telem_status()
 	local T = H.telem
 	return { on = T.on, rows = T.n, now = r2(mn.getMissionTime()),
+	         first_row_t = T.n > 0 and r2(telem_row(1)[1]) or json.null,
 	         last_row_t = T.n > 0 and r2(telem_row(T.n)[1]) or json.null,
 	         cleared = T.cleared, error = T.error or json.null }
 end
@@ -1662,13 +1664,33 @@ local function telem_read(seconds, hz)
 	return out
 end
 
+-- The kinds whose records are written by a hook at the moment the thing happens, so that `t` is that
+-- moment. The others are not: damage is summed over a mission second and written with the next hit,
+-- goals and events are looked at once a second or less, and a state record of the next mission's
+-- loading carries a clock that has begun again (issue #97 QA CR-1, CR-3, CR-4, TA-1).
+H.TELEM_MOMENTS = { "collision", "death", "player_lethal_hit", "arrive", "depart", "subsystem",
+                    "message", "hud" }
+
 -- The event-log record `around` names: a record's number (`i`), or a kind, for the newest one.
 -- Only this run's: the ring holds one run, and mission times start again with the next (the walk
 -- goes back to the run's "mission" record, at most EVENT_CAP records).
 local function telem_event(around)
-	local L, n = H.evlog, tonumber(around)
+	local L, n, moment = H.evlog, tonumber(around), {}
+	for _, k in ipairs(H.TELEM_MOMENTS) do moment[k] = true end
+	local kinds = "takes " .. table.concat(H.TELEM_MOMENTS, ", ")
+	if not n and not moment[around] then
+		H.raise("telemetry around " .. kinds .. "; not " .. tostring(around),
+		        "other records are not written at the moment itself")
+	end
+	if n and n < L.first then
+		H.raise("event " .. n .. " is no longer kept", "the log keeps the last " .. H.EVENT_CAP)
+	end
 	for i = L.next - 1, L.first, -1 do
 		local r = L.buf[i]
+		if i == n and not moment[r.k] then
+			H.raise("telemetry around " .. kinds .. "; record " .. i .. " is of kind " .. r.k,
+			        "such a record is not written at the moment itself")
+		end
 		if i == n or r.k == around then
 			if type(r.t) ~= "number" then
 				H.raise("record " .. i .. " has no mission time", "pick another")
@@ -1678,7 +1700,7 @@ local function telem_event(around)
 		if r.k == "mission" then break end
 	end
 	H.raise("no event " .. tostring(around) .. " in this mission run",
-	        "`events` lists this run's records: give a kind or a record's number i")
+	        "in `events`, this run's records are the ones after the last `mission` record")
 end
 
 -- Status plus EVERY row within `seconds` of an event (issue #97: a ram lasts less than the 0.1 s
@@ -1689,7 +1711,9 @@ H.TELEM_AROUND_ROWS = 400
 local function telem_around(around, seconds)
 	local ev, T, out = telem_event(around), H.telem, telem_status()
 	out.event, out.columns, out.samples = ev, H.TELEM_COLUMNS, {}
-	local a, b, at = nil, nil, nil          -- first and last row of the window, first at the event
+	-- the window's first and last row, and the first at the event (or the one after: `t` in the
+	-- log is rounded to a millisecond)
+	local a, b, at = nil, nil, nil
 	for i = T.n, 1, -1 do
 		local t = telem_row(i)[1]
 		if t < ev.t - seconds then break end

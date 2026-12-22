@@ -1245,17 +1245,67 @@ test("telemetry_around_an_event_returns_every_frame_near_it", function(W)
 	r = call(W, H, 4, "telemetry", { action = "read", around = tostring(first) }).result
 	eq(#r.samples, 10, "capped"); eq(r.rows_left_out, 23, "and says so")
 	eq(r.samples[6][1], 11, "the event's own frame is among them")
+	-- the usual read, right after the event: its frame is the newest, so the cut takes earlier ones
+	W.mission_time = 12
+	H.log_event("subsystem", { ship = "Beta 3" })
+	r = call(W, H, 8, "telemetry", { action = "read", around = "subsystem" }).result
+	eq(#r.samples, 10, "a full reply"); eq(r.samples[10][1], 12, "up to the event")
+	eq(r.rows_left_out, 7, "17 rows in the window")
+	-- just after the newest row: that row is the nearest
+	W.mission_time = 12.25
+	H.log_event("depart", { ship = "Beta 3" })
+	r = call(W, H, 9, "telemetry", { action = "read", around = "depart" }).result
+	eq(#r.samples, 9, "11.75 .. 12"); eq(r.samples[9][1], 12, "the newest")
 	-- an event no row is near
 	W.mission_time = 20
-	H.log_event("goal", { name = "G" })
-	r = call(W, H, 5, "telemetry", { action = "read", around = "goal" }).result
+	H.log_event("message", { name = "G" })
+	r = call(W, H, 5, "telemetry", { action = "read", around = "message" }).result
 	eq(#r.samples, 0, "no rows"); eq(r.event.name, "G", "still names the event")
+	eq(r.first_row_t, 10, "what is held: from"); eq(r.last_row_t, 12, "to")
 	has(call(W, H, 6, "telemetry", { action = "read", around = "arrive" }).error,
 	    "no event arrive in this mission run", "none of the kind")
 	-- an earlier run's events are not this run's
 	H.log_event("mission", { name = "m" })
 	has(call(W, H, 7, "telemetry", { action = "read", around = "death" }).error,
 	    "no event death", "stops at the run's start")
+	has(call(W, H, 10, "telemetry", { action = "read", around = tostring(first) }).error,
+	    "no event " .. first, "nor by an earlier run's number")
+end)
+
+-- Issue #97 QA CR-1, CR-3, CR-4: `t` of these records is not when the thing happened.
+test("telemetry_around_refuses_records_written_after_the_fact", function(W)
+	local H = boot(W)
+	W.player = flyer("Alpha 1", 1)
+	call(W, H, 1, "telemetry", { action = "on" })
+	for i, k in ipairs({ "damage", "goal", "event", "state", "banana" }) do
+		H.log_event(k, {})
+		has(call(W, H, 1 + i, "telemetry", { action = "read", around = k }).error, "not " .. k)
+	end
+	H.log_event("damage", {})
+	local n = H.evlog.next - 1
+	has(call(W, H, 7, "telemetry", { action = "read", around = tostring(n) }).error,
+	    "record " .. n .. " is of kind damage", "by number too")
+	H.log_event("death", { ship = "Beta 1" })
+	H.evlog.buf[H.evlog.next - 1].t = json.null
+	has(call(W, H, 8, "telemetry", { action = "read", around = "death" }).error, "has no mission time")
+	H.evlog.first = 5
+	has(call(W, H, 9, "telemetry", { action = "read", around = "3" }).error, "3 is no longer kept")
+end)
+
+-- The case of issue #97 whole: a collision through the hook while recording, on a wrapped ring.
+test("telemetry_around_a_collision_has_the_impact_frame_on_a_wrapped_ring", function(W)
+	local H = boot(W)
+	H.TELEM_CAP = 20
+	W.player = flyer("Alpha 1", 1)
+	call(W, H, 1, "telemetry", { action = "on" })
+	timed_frames(H, W, 30, 10, 0.125, function(i)            -- t = 10 .. 13.625; 11.25 on are kept
+		if i == 24 then contact(H, W, flyer("Beta 1", 2)) end -- t = 13
+	end)
+	H.telem.on = false
+	local r = call(W, H, 2, "telemetry", { action = "read", around = "collision", seconds = 0.25 }).result
+	eq(r.event.other, "Beta 1", "the contact"); eq(r.event.t, 13, "when")
+	eq(#r.samples, 5, "2 before, the impact, 2 after"); eq(r.samples[3][1], 13, "the impact frame")
+	eq(r.first_row_t, 11.25, "earlier rows were overwritten")
 end)
 
 test("telemetry_summary_values", function(W)
