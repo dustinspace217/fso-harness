@@ -654,6 +654,18 @@ def test_events_from_files_reports_the_oldest_record_and_skips_malformed_ones(tm
     assert r["dropped"] is True and observe.events(s.id, 5, 50)["dropped"] is False
 
 
+@pytest.mark.parametrize("kind", [["death"], {}, 3, None])
+def test_a_record_whose_kind_is_no_text_is_skipped_and_counts_as_missing(tmp_runtime, monkeypatch,
+                                                                         kind):
+    # issue #93: a build under test writes this file; a list there was a TypeError
+    s = _s()
+    _channel_file(s, "events-0000.txt", "".join(json.dumps(r) + "\n" for r in (
+        {"i": 1, "k": "mission"}, {"i": 2, "k": kind}, {"i": 3, "k": "death"})))
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    r = observe.events(s.id, 0, 50, kinds=("death",))
+    assert [e["i"] for e in r["events"]] == [3] and r["dropped"] is True
+
+
 def test_a_refused_bridge_wait_is_raised_not_turned_into_polling(obs):
     # QA MU-40: only "unknown command wait" (an older bridge) falls back to polling
     s, sent, answers, _ = obs

@@ -161,7 +161,7 @@ _OUTSIDE_RUN = {
 #     server is MULTIPLAYER_HOST: a client by this rule. The standalone itself is
 #     MULTIPLAYER_MASTER and its log holds the damage (measured, section 32), but it runs no
 #     bridge frames, so it compares no event states and takes no last look at goals (its goals
-#     come from a hook, issue #89): run() refuses its session.
+#     come from a hook, issue #89): judge() refuses its session.
 #   message: a builtin message is queued on a machine only when it is for everyone or for its
 #     own player, and the master forwards four builtin kinds only (missionmessage.cpp;
 #     multi_message_should_broadcast, multiutil.cpp). What the mission sends goes to every
@@ -659,7 +659,8 @@ def judge_or_error(sid: str, checks: list) -> dict:
                 "details": e.details}
     except Exception as e:
         return {"id": sid, "error": f"{type(e).__name__}: {e}",
-                "hint": "run `checks` on this id again"}
+                "hint": "run `checks` on this id again; if it fails the same way, read the "
+                        "session's `events`: its log may be damaged"}
 
 
 def judge(sid: str, checks: list) -> dict:

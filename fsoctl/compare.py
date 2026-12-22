@@ -21,13 +21,16 @@ from pathlib import Path
 from typing import Any
 
 from . import checks, game, launcher, observe, platform, scenario, session
-from .cli import register
+from .cli import as_harness_error, register
 from .errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_REFUSED, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
 from .platform import programs
 
 _MAE = re.compile(r"\(([0-9.eE+-]+)\)")   # "123.4 (0.00188)": the normalised value
 _MAGICK_TIMEOUT = 60
+# What a run can fail with besides HarnessError: systemctl timing out on a busy machine, a file
+# that is gone. Turned into one inside a comparison, so the error keeps the runs' ids (issue #93).
+_TOOL_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
 # The state reply's lists and the word for one entry. The bridge sets <list>_truncated when a
 # list was cut at the limit (ships: QA SF-15; goals and events: issue #33). A truncated list
 # cannot prove two runs had the same ships, goals or events, so it blocks an "identical" verdict.
@@ -276,6 +279,8 @@ def _run_once(binary: str, launch: dict, steps: list, renderer: str) -> dict:
         if outcome:                   # the finding outlives a failed stop (W85-4)
             e.details["step_outcome"] = outcome
         raise
+    except _TOOL_ERRORS as e:
+        raise as_harness_error(e).with_launch(r) from e
     return {"id": r["id"], "renderer": r["renderer"], "display_server": r.get("display_server"),
             "repeatability": r.get("repeatability"), "warnings": r.get("warnings") or [],
             "snapshots": snaps, "step_outcome": outcome}
@@ -444,7 +449,8 @@ def _run_both(runs: dict[str, tuple[str, str]], launch: dict, steps: list,
             done[name] = _run_once(binary, launch, steps, renderer)
         a, b = done.values()
         return a, b, _diff_runs(a, b, tol)
-    except HarnessError as e:
+    except (HarnessError, *_TOOL_ERRORS) as exc:
+        e = exc if isinstance(exc, HarnessError) else as_harness_error(exc)
         failed = next((name for name in runs if name not in done), None)
         if done:
             e.details["finished"] = {name: r["id"] for name, r in done.items()}
@@ -460,7 +466,9 @@ def _run_both(runs: dict[str, tuple[str, str]], launch: dict, steps: list,
             outcomes[failed] = e.details.pop("step_outcome")
         if outcomes:
             e.details["step_outcomes"] = outcomes
-        raise
+        if e is exc:
+            raise
+        raise e from exc
 
 
 def require_seed(launch: dict, binaries: list[str]) -> None:

@@ -791,7 +791,8 @@ every limit and its reason):
   non-file in its command channel. Do not retry; stop the session and treat the build as suspect.
 - When `compare`, `renderer_compare`, `replay`, `frame_stats`, `validate` or `fred_open` fails after
   its launch, `details.launch_warnings` holds what the launch warned about, e.g. a seed that was not
-  passed. For the two comparisons `details.run` names the run that failed.
+  passed. For the two comparisons `details.run` names the run that failed
+  and `details.finished` has the ids of the runs that were through.
 - `pilot` is refused while the game is paused or a dialog is open; its reply says whether the
   flight completed and why it stopped. A timed-out `pilot` is cancelled for you.
 - `status` shows `heartbeat_age_sec`; above 5 s the engine is busy (loading) or hung.

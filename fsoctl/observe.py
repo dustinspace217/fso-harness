@@ -173,7 +173,9 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
             except channel.BAD_JSON:
                 continue
             i = rec.get("i") if isinstance(rec, dict) else None
-            if not isinstance(i, int) or isinstance(i, bool):
+            # a kind that is no text is a broken line too: a list there would end the `want` lookup
+            # below with a TypeError. Skipped, its number counts as missing (issue #93)
+            if not isinstance(i, int) or isinstance(i, bool) or not isinstance(rec.get("k"), str):
                 continue
             first = i if first is None else min(first, i)
             if i >= since and len(out) >= limit:
