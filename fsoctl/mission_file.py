@@ -24,6 +24,7 @@ from .fred import find_mission
 
 SECTIONS = ("wings", "goals", "events", "ships")    # the order they are given room in the reply
 _REPLY_CHARS = 16_000       # all rows of one reply together, as JSON text
+_WRECK = "destroyed_before_start"
 _FILE_BYTES = 2 * 1024 ** 2  # three times the largest mission seen; a hostile one costs memory
 _CUE_CHARS = 200            # one condition, unless --name asks for it
 # Quoted text, or a comment. In a block comment a quote still opens a string and a `;` still ends
@@ -89,7 +90,7 @@ def _list(entry: str, key: str) -> str:
 def _arrival(entry: str) -> dict:
     """Return a ship's or wing's arrival cue with what changes when it counts (see read)."""
     if _value(entry, "+Destroy At:"):
-        return {"destroyed_before_start": True}
+        return {_WRECK: True}
     out = {"arrival": _list(entry, "$Arrival Cue:")}
     if '"reinforcement"' in _list(entry, "+Flags:").lower():
         out["reinforcement"] = True             # called, it comes by the delay in #Reinforcements
@@ -104,15 +105,14 @@ def _docked(entries: list[str]) -> dict[str, list[str]]:
     """Return {ship: the ships it starts docked with}, for both ships of each pair: the engine
     docks them from either one's line (missionparse.cpp mission_parse_set_up_initial_docks)."""
     names = {n.lower(): n for n in (_value(e, "$Name:") for e in entries)}
-    out: dict[str, list[str]] = {}
+    out: dict[str, dict[str, None]] = {}        # a dict as a set that keeps its order
     for e in entries:
         for other in _DOCKED.findall(e):
             a = _value(e, "$Name:")
             b = names.get(other.strip().lower(), other.strip())
-            for one, two in ((a, b), (b, a)):
-                if two not in out.setdefault(one, []):
-                    out[one].append(two)
-    return out
+            out.setdefault(a, {})[b] = None
+            out.setdefault(b, {})[a] = None
+    return {ship: list(others) for ship, others in out.items()}
 
 
 def _event(entry: str, before: str | None) -> dict:
@@ -131,18 +131,19 @@ def read(data: bytes) -> dict[str, list[dict]]:
     A cue or formula is the file's, as written. These keys, there only where the file has them,
     change when it counts:
     - arrival_delay, from when the cue came true.
-    - arrival_from: the ship whose bay it leaves; nothing arrives unless that ship is there.
+    - arrival_from: the ship whose bay it leaves; nothing arrives unless that ship is there (but a
+      ship in no wing, due at the very start, is there anyway).
     - reinforcement: the cue only makes it ready to be called.
     - docked_with: ships that start docked arrive together, on the cue of the one that leads them;
-      FRED gives the others the cue (false) (missionparse.cpp, "dock leader"). On a wing: ships of
-      other wings, or of none, that its ships are docked with.
+      FRED gives the others the cue (false) (missionparse.cpp, "dock leader"). When the leader is a
+      wreck the others never come. On a wing: ships outside it that its ships are docked with.
     - destroyed_before_start, in place of a cue: a wreck from the start, whatever the file's cue.
     - chained: the event is not looked at until the one before it in the file is true and has been
       for that long (after one that still repeats, usually at once; missiongoals.cpp
       mission_process_event).
     - starts_invalid: a goal the engine passes over until the mission validates it.
-    A ship in a wing carries the wing's name and no arrival of its own: the engine goes by the
-    wing's (missionparse.cpp, Wings[wingnum].arrival_cue).
+    A ship in a wing carries the wing's name and no cue of its own: the engine goes by the wing's
+    (missionparse.cpp, Wings[wingnum].arrival_cue), unless the ship is a wreck.
     """
     try:
         text = data.decode("utf-8")
@@ -154,7 +155,8 @@ def read(data: bytes) -> dict[str, list[dict]]:
     wings = []
     for e in found["wings"]:
         members = re.findall(r'"([^"]*)"', _list(e, "$Ships:"))
-        others = [o for m in members for o in docked.get(m, ()) if o not in members]
+        own = dict.fromkeys(members)
+        others = list(dict.fromkeys(o for m in own for o in docked.get(m, ()) if o not in own))
         wings.append({"name": _value(e, "$Name:"), "waves": _value(e, "$Waves:"), "ships": members}
                      | _arrival(e) | ({"docked_with": others} if others else {}))
     wing_of = {s: w["name"] for w in wings for s in w["ships"]}
@@ -162,8 +164,10 @@ def read(data: bytes) -> dict[str, list[dict]]:
     for e in found["ships"]:
         row = {"name": _value(e, "$Name:"), "class": _value(e, "$Class:"),
                "team": _value(e, "$Team:")}
-        wing = wing_of.get(row["name"])
-        ships.append(row | ({"wing": wing} if wing else _arrival(e))
+        wing, arrival = wing_of.get(row["name"]), _arrival(e)
+        if wing:            # its own cue is not used; that it is a wreck stands
+            arrival = {"wing": wing} | {k: v for k, v in arrival.items() if k == _WRECK}
+        ships.append(row | arrival
                      | ({"docked_with": docked[row["name"]]} if row["name"] in docked else {}))
     goals = [{"name": _value(e, "+Name:"), "type": _value(e, "$Type:")}
              | ({"starts_invalid": True} if _INVALID.search(e) else {})

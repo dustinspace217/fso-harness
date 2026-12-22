@@ -1,6 +1,7 @@
 """mission_inspect: what is read from a mission file, by the engine's text rules, and the reply's
 bounds. The missions here are small and made up; the reader was also run over 5,274 real ones."""
 import json
+import time
 
 import pytest
 
@@ -188,6 +189,27 @@ def test_a_ship_wrecked_before_the_start_shows_no_cue():
     text = MISSION.replace("+Arrival Delay: 753\n", "+Destroy At: 1\n+Arrival Delay: 1\n")
     assert mission_file.read(text.encode())["ships"][1] == {
         "name": "Orion", "class": "GTD Orion", "team": "Hostile", "destroyed_before_start": True}
+    text = MISSION.replace("+Arrival Delay: 9\n", "+Destroy At: 1\n")
+    assert mission_file.read(text.encode())["ships"][0] == {
+        "name": "Alpha 1", "class": "GTF Myrmidon", "team": "Friendly", "wing": "Alpha",
+        "destroyed_before_start": True}
+
+
+def test_a_pair_docked_by_both_lines_and_a_shared_partner_are_named_once():
+    text = MISSION.replace("+Arrival Delay: 9\n", "+Docked With: Orion\n").replace(
+        "+Arrival Delay: 753\n", "+Docked With: Alpha 1\n+Docked With: Alpha 2\n").replace(
+        '\t"Alpha 1"', '\t"Alpha 1" "Alpha 2"')
+    rows = mission_file.read(text.encode())
+    assert [r["docked_with"] for r in rows["ships"]] == [["Orion"], ["Alpha 1", "Alpha 2"]]
+    assert rows["wings"][0]["docked_with"] == ["Orion"]
+
+
+def test_a_file_full_of_dock_lines_is_read_in_a_moment():
+    lines = "".join(f"+Docked With: {i}\n" for i in range(60_000))
+    text = MISSION.replace("+Arrival Delay: 9\n", lines).replace('\t"Alpha 1"', '\t"Alpha 1"' * 50)
+    start = time.monotonic()
+    assert len(mission_file.read(text.encode())["wings"][0]["docked_with"]) == 60_000
+    assert time.monotonic() - start < 5         # 0.2 s here; quadratic if each were searched for
 
 
 def test_a_file_far_larger_than_a_mission_is_refused(tmp_path):
