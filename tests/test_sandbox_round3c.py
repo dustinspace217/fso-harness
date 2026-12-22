@@ -54,15 +54,19 @@ def test_drop_margin_value(monkeypatch, raw, want):
 
 
 _HOLDER = r'''#!/usr/bin/python3
-"""Stand-in: writes 64 MiB into a file it unlinked but keeps open, then waits."""
+"""Stand-in: writes into a file it unlinked but keeps open: 64 MiB at once, then more until it is
+ended, up to 240 MiB (a file's limit is 256). WHY more: the watchdog reads the whole disk's free
+space, and what another program frees meanwhile hides as much of what this one takes."""
 import os, time
 prefs = os.environ["FSO_PREFERENCES_PATH"]
 hidden = open(os.path.join(prefs, "hidden"), "wb")
 os.unlink(os.path.join(prefs, "hidden"))
-for i in range(64):
+for i in range(240):
     hidden.write(os.urandom(1 << 20))
     hidden.flush()
     print("wrote", i + 1, "MiB", flush=True)
+    if i >= 64:
+        time.sleep(0.05)
 time.sleep(120)
 '''
 
