@@ -103,10 +103,9 @@ def close(environ=os.environ) -> None:
     """What conftest.py does first: refuse a mutation run outside the jail, then seal."""
     refusal = mutation_refusal(Path(__file__).resolve(), environ, in_jail())
     if refusal:
-        # Straight to the terminal: mutmut swallows what pytest prints, and a run that stops
-        # without a reason invites somebody to work around it. SystemExit, because pytest turns
-        # any ordinary exception in a conftest into a report and may carry on.
-        os.write(2, f"\n{refusal}\n".encode())
-        raise SystemExit(4)
+        # SystemExit with the text, printed by Python itself once pytest and mutmut have given the
+        # terminal back: both hold on to what is written while they run, and a run that stops
+        # without a reason invites somebody to work around it.
+        raise SystemExit(f"\n{refusal}")
     if sys.platform == "linux":
         seal(environ)

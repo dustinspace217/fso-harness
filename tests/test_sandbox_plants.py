@@ -172,7 +172,7 @@ def test_planted_links_and_fifos_reach_nothing_on_the_host(tmp_runtime, tmp_path
         assert (session.prefs_dir(s) / "planted").exists(), \
             (session.run_dir(s) / "engine.log").read_text()[-2000:]
         running = _host_calls(tmp_path, s.id, "running")
-        proc.send_signal(signal.SIGTERM)
+        os.kill(proc.pid, signal.SIGTERM)
         assert conftest.exit_code(proc, 40) == 143
         stopped = _host_calls(tmp_path, s.id, "stopped")
     finally:

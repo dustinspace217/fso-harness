@@ -76,8 +76,13 @@ def pytest_runtest_protocol(item):
     is, and it lifts the seal itself.)"""
     if not seal.is_live(item):
         return (yield)
-    with seal.lifted():
-        return (yield)
+    seal.unseal(os.environ)
+    # Not in a `finally`: only Ctrl+C or pytest.exit raises here. No test runs after that, but the
+    # interrupted one's fixtures are cleaned up later, and they still have to reach what they made.
+    result = yield
+    if sys.platform == "linux":
+        seal.seal(os.environ)
+    return result
 
 
 # Test file -> what it tests that only Linux has (so far). Not collected on other systems:
@@ -350,10 +355,10 @@ def forget_slice(name: str, runtime: str) -> None:
         problem = r.stderr.strip() if r.returncode not in (0, 5) else ""    # 5: not loaded
     except (OSError, subprocess.TimeoutExpired) as e:
         problem = repr(e)
-    if problem:
+    shutil.rmtree(Path(runtime) / "systemd" / "user.control" / f"{name}.d", ignore_errors=True)
+    if problem:         # last: with warnings as errors this raises
         warnings.warn(f"could not stop {name}, which may still hold test programs: {problem}",
                       stacklevel=2)
-    shutil.rmtree(Path(runtime) / "systemd" / "user.control" / f"{name}.d", ignore_errors=True)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -381,7 +386,10 @@ def own_slice(monkeypatch, request, tmp_path):
 
 def exit_code(proc: subprocess.Popen, timeout: float) -> int:
     """Wait for `proc` to end and return its exit code as Popen gives it, WITHOUT reaping it: until
-    end_group reaps it, its number cannot go to another process."""
+    end_group reaps it, its number cannot go to another process. (Signal it with os.kill, not
+    proc.send_signal, which reaps a process that has ended.)"""
+    if proc.returncode is not None:
+        return proc.returncode
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         info = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)

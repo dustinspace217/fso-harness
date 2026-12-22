@@ -26,9 +26,8 @@ _LOCK_DIR = scope._lock_dir         # the real one: conftest's own_slice replace
 
 
 def _user_manager_up() -> bool:
-    """True if systemd-run exists and a user manager answers (QA TA2-12: a missing user manager
-    used to error instead of skip). `is-system-running` prints "offline" when it cannot connect
-    and a state word ("running", "degraded", ...) otherwise."""
+    """True if systemd-run exists and a user manager answers (QA TA2-12). `is-system-running`
+    prints "offline" when it cannot connect and a state word ("running", ...) otherwise."""
     if shutil.which("systemd-run") is None:
         return False
     r = subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True,
@@ -372,12 +371,13 @@ def test_start_waits_until_systemd_knows_the_scope(monkeypatch, tmp_path, ended,
     ran = []
     monkeypatch.setattr(scope.subprocess, "Popen", lambda cmd, **kw: ran.append(cmd) or child)
     if said is None:
-        assert scope.start("u", ["true"], dict(os.environ), tmp_path / "log", ["P=1"]) is child
+        got = scope.start("u", [sys.executable], dict(os.environ), tmp_path / "log", ["P=1"])
+        assert got is child
     else:
         with pytest.raises(HarnessError, match=said) as e:
-            scope.start("u", ["true"], dict(os.environ), tmp_path / "log", ["P=1"])
+            scope.start("u", [sys.executable], dict(os.environ), tmp_path / "log", ["P=1"])
         assert e.value.code == EXIT_LAUNCH
-    assert ran == [["systemd-run", "u", "P=1", "true"]]
+    assert ran == [["systemd-run", "u", "P=1", sys.executable]]
 
 
 def _until(true, seconds=15):

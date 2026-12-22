@@ -30,10 +30,11 @@ linux_only = pytest.mark.skipif(sys.platform != "linux", reason="systemd is Linu
 # conftest.forget_slice refuses any name but a test's.
 SAFE_VERBS = {"show", "set-property", "is-active", "list-units", "kill", "stop",
               "is-system-running"}
-# In any text: a verb that reloads or ends systemd's work, or systemd asked over D-Bus directly.
+# In any text, and in the words of a list: a verb that reloads or ends systemd's work, a login
+# ended, or systemd asked over D-Bus directly. NOT seen, e.g.: a command put together at run time.
 RELOADS = re.compile(
     r"systemctl\b[^\n]*\s(daemon-re(load|exec)|revert|(re)?enable|disable|edit|(un)?mask|link|"
-    r"preset(-all)?|add-(wants|requires)|set-default|isolate|exit)\b"
+    r"preset(-all)?|(try-)?restart|add-(wants|requires)|set-default|isolate|exit)\b"
     r"|org\.freedesktop\.systemd1|loginctl\s+(terminate|kill)")
 
 
@@ -60,11 +61,14 @@ def _systemctl_verbs(source: str) -> list:
 
 
 def _strings(source: str) -> list[str]:
-    """Every string in Python `source` that is not a docstring."""
+    """Every string in Python `source` that is not a docstring, and the words of every list or tuple
+    as one string."""
     tree = ast.parse(source)
     prose = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
-    return [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)
-            and isinstance(n.value, str) and id(n) not in prose]
+    commands = [" ".join(str(getattr(e, "value", "?")) for e in n.elts) for n in ast.walk(tree)
+                if isinstance(n, (ast.List, ast.Tuple))]
+    return commands + [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                       and isinstance(n.value, str) and id(n) not in prose]
 
 
 def _files(pattern: str) -> list[Path]:
@@ -114,6 +118,10 @@ def test_the_scan_sees_the_verb(source, verbs):
     ("systemctl --user stop x.scope", False)])
 def test_the_text_scan_knows_a_reload(text, found):
     assert bool(RELOADS.search(text)) is found
+
+
+def test_the_text_scan_reads_a_command_written_as_a_list():
+    assert any(RELOADS.search(t) for t in _strings('run(["loginctl", "terminate-session", x])'))
 
 
 # ---- the seal, as this very process has it ---------------------------------------------------
@@ -188,6 +196,22 @@ def test_the_seal_is_lifted_for_a_live_test_alone_and_closes_after_it(tmp_path):
     assert "on purpose" in r.stdout
 
 
+@linux_only
+@pytest.mark.skipif(seal.in_jail(), reason="mutmut's fsoctl imports only from mutants/")
+def test_an_interrupted_live_test_still_cleans_up_what_it_made(tmp_path):
+    # pytest cleans up after Ctrl+C outside the test's turn
+    r = _pytest(tmp_path, '''
+        import os, pytest
+        @pytest.fixture
+        def made():
+            yield
+            print("cleaned at", os.environ["XDG_RUNTIME_DIR"])
+        @pytest.mark.sound
+        def test_live(made): raise KeyboardInterrupt
+        ''', "-s", XDG_RUNTIME_DIR="/run/real")
+    assert "cleaned at /run/real" in r.stdout, r.stdout + r.stderr
+
+
 def test_seal_and_unseal_give_back_what_was_there():
     before = {"XDG_RUNTIME_DIR": "/run/user/7", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/b",
               "DISPLAY": ":0", "A": "1"}
@@ -238,15 +262,25 @@ def test_only_proof_of_the_jail_counts(tmp_path, run, first, jailed):
     assert seal.in_jail(tmp_path / "run", tmp_path / "comm") is jailed
 
 
+@linux_only
 @pytest.mark.skipif(seal.in_jail(), reason="this run is in the jail")
 def test_a_mutation_run_stops_before_the_broken_code_is_even_imported(tmp_path):
     (tmp_path / "fsoctl").mkdir()
     (tmp_path / "fsoctl" / "__init__.py").write_text("print('IMPORTED', flush=True)\n")
     r = _pytest(tmp_path, "def test_x(): print('RAN')\n", "-s", MUTANT_UNDER_TEST="x",
                 PYTHONPATH=f"{tmp_path}{os.pathsep}{ROOT}")
-    assert r.returncode == 4, r.stdout + r.stderr
+    assert r.returncode == 1, r.stdout + r.stderr
     assert "tests/mutate.sh" in r.stderr
     assert "IMPORTED" not in r.stdout and "RAN" not in r.stdout
+    # and the reason is seen under mutmut, which runs pytest in its own process with its output
+    # caught, and shows what it caught only when pytest returns
+    as_mutmut = ("import io, sys, pytest; real = sys.stderr; sys.stderr = io.StringIO()\n"
+                 "try: pytest.main(['-p', 'no:xvfb', '-c', '/dev/null', 'test_x.py'])\n"
+                 "finally: sys.stderr = real")
+    r = subprocess.run([sys.executable, "-c", as_mutmut], capture_output=True, text=True,
+                       timeout=60, check=False, cwd=tmp_path,
+                       env={**os.environ, "PYTHONPATH": str(ROOT), "MUTANT_UNDER_TEST": "x"})
+    assert "tests/mutate.sh" in r.stderr, r.stdout + r.stderr
 
 
 _REPORT = '''#!/usr/bin/python3

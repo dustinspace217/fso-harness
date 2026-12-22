@@ -16,7 +16,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 command -v bwrap >/dev/null || { echo "mutate.sh: needs bubblewrap (bwrap)" >&2; exit 2; }
 command -v mutmut >/dev/null || { echo "mutate.sh: needs mutmut" >&2; exit 2; }
 # A mutant can also turn a bounded loop into one that takes all memory, and the kernel then ends
-# desktop programs: start only under a memory limit (bounded-run sets one on its cgroup).
+# desktop programs: start only under a memory limit (bounded-run sets one on its cgroup). A limit
+# further up counts too, so where the desktop's own slice has one this does not notice.
 limited() {
 	local group
 	group="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
@@ -26,7 +27,7 @@ limited() {
 	done
 	return 1
 }
-if [ -z "${FSO_HARNESS_MUTATE_UNLIMITED:-}" ] && ! limited; then    # the switch: disposable machines
+if [ -z "${FSO_HARNESS_MUTATE_UNLIMITED:-}" ] && ! limited; then    # the switch: the tests of this script
 	echo "mutate.sh: no memory limit here; start it as: bounded-run tests/mutate.sh $*" >&2
 	exit 2
 fi

@@ -128,7 +128,7 @@ def _run_and_terminate(tmp_runtime, sess, marker: bool,
             time.sleep(0.1)
         rec = session.load(sess.id)
         assert rec.status == "running", "runner never started the stand-in engine"
-        proc.send_signal(signal.SIGTERM)
+        os.kill(proc.pid, signal.SIGTERM)
         assert conftest.exit_code(proc, 30) == 143
         xvfb_pid = session.load(sess.id).xvfb_pid
         xvfb_gone = _gone_within(xvfb_pid, 5) if expect_xvfb else xvfb_pid is None

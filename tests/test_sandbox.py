@@ -538,7 +538,7 @@ def _run_hostile(tmp_runtime: Path, tmp_path: Path, runtime: str) -> tuple:
         assert probe.exists(), (run / "engine.log").read_text()[-2000:]
         rec = session.load(s.id)
         out = json.loads(probe.read_text())
-        proc.send_signal(signal.SIGTERM)
+        os.kill(proc.pid, signal.SIGTERM)
         assert conftest.exit_code(proc, 40) == 143
     finally:
         if proc is not None:

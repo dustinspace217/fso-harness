@@ -79,7 +79,8 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   revert` after every pytest session; under mutmut that was 64 reloads in a minute, after which
   systemd took KWin and Plasma for gone and stopped them. The verbs in use were checked to cause none
   (`SAFE_VERBS`, tests/test_sealed_desktop.py); that test finds `revert`,
-  `daemon-reload`, `enable`, `edit` and the like in the forms it lists, and pins those it misses. The default test run has no address for systemd, D-Bus, the login
+  `daemon-reload`, `enable`, `edit` and the like in the forms it lists (not every way to
+  write a command). The default test run has no address for systemd, D-Bus, the login
   manager, the desktop's windows or its sound (tests/seal.py): `XDG_RUNTIME_DIR` as well as the bus
   address, since systemctl needs only the first. A test that needs the real thing carries
   `live_systemd` or a real tier's mark, and the seal is lifted for that test alone. seal.py runs

@@ -31,7 +31,7 @@ exec 3< <(Xvfb -displayfd 1 -screen 0 1280x800x24 -nolisten tcp 2>/dev/null)
 XP=$!
 read -r -t 10 DNUM <&3 || { echo "Xvfb did not start"; exit 1; }
 
-# None of the desktop's own addresses: no D-Bus, no logout handshake, no runtime folder.
+# None of the desktop's own addresses: no session D-Bus, logout handshake or runtime folder.
 unset WAYLAND_DISPLAY SESSION_MANAGER XAUTHORITY
 mkdir -m 700 "$D/run"
 export XDG_RUNTIME_DIR="$D/run" DBUS_SESSION_BUS_ADDRESS="unix:path=$D/run/no-bus"
