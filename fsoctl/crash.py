@@ -163,7 +163,8 @@ def _end_hints(sess: session.Session, sig: str | None, core: dict | None) -> lis
     elif sess.ended_by == "oom":
         hints.append(f"the kernel's OOM killer ended a process: the session hit its own memory "
                      f"limit (MemoryMax={sess.memory_max}), or all harness runs together hit "
-                     f"theirs, and then another run may be the one that grew; see {journal}")
+                     f"theirs, or the machine ran out; in the last two another program may be "
+                     f"the one that grew; see {journal}")
     elif sig == "SIGKILL" and sess.ended_by != "stop":
         hints.append(f"SIGKILL usually means a memory limit (the session's MemoryMax="
                      f"{sess.memory_max}, or the one all harness runs share) or a stop that "

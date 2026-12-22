@@ -97,13 +97,17 @@ def test_successful_build_has_no_log_tail(tree, monkeypatch):
 @pytest.mark.parametrize("text,rc", [
     ("[1/2] Building\n", -9),
     ("[1/2] Building\n", 137),
+    ("ninja: build stopped: interrupted by user.\n", -15),     # its scope was stopped
+    ("gmake[1]: *** Terminated\n", 143),
     ("c++: fatal error: Killed signal terminated program cc1plus\ncompilation terminated.\n", 1),
 ])
 def test_oom_kill_is_named(tree, monkeypatch, text, rc):
     wt, _ = tree
     _fake_run(monkeypatch, text, rc)
     r = build.build(str(wt))
-    assert r["ok"] is False and r["oom_suspected"] is True and "memory" in r["note"]
+    assert r["ok"] is False and r["oom_suspected"] is True
+    assert "its own memory limit" in r["note"]
+    assert "all harness runs together" in r["note"]
 
 
 def test_build_timeout_stops_the_scope(tree, monkeypatch):

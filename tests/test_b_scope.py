@@ -5,15 +5,17 @@ tier: it never touches the game folder, so it cannot fight other worktrees over 
 It is bounded by RuntimeMaxSec=60 and always SIGKILLed in its finally block.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
-from fsoctl import scope
-from fsoctl.errors import EXIT_ENGINE, EXIT_LAUNCH, HarnessError
+from fsoctl import build, scope
+from fsoctl.errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_REFUSED, HarnessError
 
 # these test the scope functions themselves (issue #87's tripwire leaves them alone)
 pytestmark = pytest.mark.real_scope
@@ -129,28 +131,29 @@ def test_active_units_fails_loudly_when_systemctl_does(monkeypatch):
 GB = 1024 ** 2      # in KiB, as /proc/meminfo and MemoryMax=...K count
 
 
-def _systemctl(monkeypatch, group="/user.slice/x.slice", code=0):
-    """Stand in for systemctl: `show` gives `group`, `set-property` ends with `code`. Returns the
-    commands it was given."""
+def _systemctl(monkeypatch, group="/user.slice/x.slice", show=0, sets=0):
+    """Stand in for systemctl: `show` answers `group` and ends with code `show`, `set-property`
+    ends with code `sets`. Returns the commands it was given."""
     asked = []
 
     def run(cmd, **kw):
         asked.append(cmd)
-        show = "show" in cmd
-        return subprocess.CompletedProcess(cmd, 0 if show else code, group + "\n" if show else "",
-                                           "" if show else "Failed to connect to bus")
+        code = show if "show" in cmd else sets
+        return subprocess.CompletedProcess(cmd, code, "" if code else group + "\n",
+                                           "Failed to connect to bus" if code else "")
     monkeypatch.setattr(scope.subprocess, "run", run)
     return asked
 
 
-@pytest.mark.parametrize("used, free, limit", [
-    (0, 36 * GB, 28 * GB),              # the desktop keeps 8 GB
-    (20 * GB, 16 * GB, 28 * GB),        # what runs already is in it: the same 28 GB
-    (20 * GB, 5 * GB, 22 * GB)])        # little is free: never under what is held now
-def test_the_shared_limit_is_what_is_held_plus_what_is_free_less_the_reserve(monkeypatch, used,
-                                                                             free, limit):
+@pytest.mark.parametrize("held, kept, free, limit", [
+    (0, 0, 36 * GB, 28 * GB),                   # the desktop keeps 8 GB
+    (20 * GB, 20 * GB, 16 * GB, 28 * GB),       # what runs already is in it: the same 28 GB
+    (20 * GB, 15 * GB, 21 * GB, 28 * GB),       # file cache is not counted twice
+    (20 * GB, 5 * GB, 11 * GB, 20 * GB)])       # and the limit is never under what is held
+def test_the_shared_limit_is_what_is_held_plus_what_is_free_less_the_reserve(monkeypatch, held,
+                                                                             kept, free, limit):
     asked = _systemctl(monkeypatch)
-    monkeypatch.setattr(scope, "_slice_used_kb", lambda: used)
+    monkeypatch.setattr(scope, "_slice_held_kb", lambda: (held, kept))
     monkeypatch.setattr(scope, "_mem_available_kb", lambda: free)
     cmd = scope.command("fso-harness-s1", ["TasksMax=9", "MemoryMax=1K"])
     assert asked == [["systemctl", "--user", "set-property", "--runtime", scope.SLICE,
@@ -160,67 +163,129 @@ def test_the_shared_limit_is_what_is_held_plus_what_is_free_less_the_reserve(mon
                    "-p", "MemoryMax=1K"]
 
 
-def test_no_run_starts_without_the_shared_limit(monkeypatch, tmp_path):
-    _systemctl(monkeypatch, code=1)
-    monkeypatch.setattr(scope, "_slice_used_kb", lambda: 0)
+def test_nothing_starts_without_room_and_the_limit_stays_as_it_was(monkeypatch):
+    # a build or a match holder started now would leave every live run a tight limit for good
+    asked = _systemctl(monkeypatch, "")
+    monkeypatch.setattr(scope, "_mem_available_kb", lambda: 9 * GB)
+    with pytest.raises(HarnessError) as e:
+        scope.command("fso-harness-build-1", [])
+    assert e.value.code == EXIT_REFUSED
+    assert "9 GB available" in e.value.message
+    assert not [c for c in asked if "set-property" in c]
+
+
+def test_a_run_that_grows_while_the_limit_is_worked_out_makes_it_smaller(monkeypatch):
+    # 10 GB move from "free" to "held" between the two readings
+    now = {"held": 4 * GB, "free": 24 * GB}
+
+    def grow(answer):
+        now.update(held=14 * GB, free=14 * GB)
+        return answer
+    asked = _systemctl(monkeypatch)
+    monkeypatch.setattr(scope, "_slice_held_kb", lambda: grow((now["held"], now["held"])))
+    monkeypatch.setattr(scope, "_mem_available_kb", lambda: grow(now["free"]))
+    scope.command("u", [])
+    assert asked[-1][-1] == f"MemoryMax={10 * GB}K"     # read the other way round: 30 GB
+
+
+@pytest.mark.parametrize("fails", [{"show": 1}, {"sets": 1}])
+def test_no_run_starts_without_the_shared_limit(monkeypatch, tmp_path, fails):
+    asked = _systemctl(monkeypatch, "", **fails)
     monkeypatch.setattr(scope.subprocess, "Popen", lambda *a, **kw: pytest.fail("started"))
     with pytest.raises(HarnessError) as e:
-        scope.start("u", ["sh"], dict(os.environ), tmp_path / "log", [])
+        scope.start("u", [sys.executable], dict(os.environ), tmp_path / "log", [])
     assert e.value.code == EXIT_LAUNCH
     assert "Failed to connect to bus" in e.value.message
+    assert len(asked) == (1 if "show" in fails else 2)      # nothing set on a failed question
 
 
-def test_what_the_slice_holds_leaves_out_file_cache(monkeypatch, tmp_path):
-    group = tmp_path / "x.slice"
-    group.mkdir()
-    (group / "memory.current").write_text(f"{900 * 1024}\n")
-    (group / "memory.stat").write_text(f"anon 1\ninactive_file {300 * 1024}\n"
-                                       f"active_file {100 * 1024}\nshmem 5\n")
+def _group(tmp_path, monkeypatch, stat):
+    (tmp_path / "x.slice").mkdir()
+    (tmp_path / "x.slice" / "memory.current").write_text(f"{900 * 1024}\n")
+    (tmp_path / "x.slice" / "memory.stat").write_text(stat)
     monkeypatch.setattr(scope, "_CGROUPS", tmp_path)
     _systemctl(monkeypatch, "/x.slice")
-    assert scope._slice_used_kb() == 500
+
+
+def test_what_the_slice_holds_is_read_with_and_without_what_the_kernel_gives_back(monkeypatch,
+                                                                                  tmp_path):
+    _group(tmp_path, monkeypatch, f"anon 1\ninactive_file {300 * 1024}\nshmem {90 * 1024}\n"
+                                  f"active_file {100 * 1024}\nslab_reclaimable {50 * 1024}\n")
+    assert scope._slice_held_kb() == (900, 450)
     _systemctl(monkeypatch, "/gone.slice")          # ended between the two questions
-    assert scope._slice_used_kb() == 0
+    assert scope._slice_held_kb() == (0, 0)
     _systemctl(monkeypatch, "")                     # none runs
-    assert scope._slice_used_kb() == 0
+    assert scope._slice_held_kb() == (0, 0)
+
+
+def test_a_slice_that_cannot_be_read_is_not_taken_for_an_empty_one(monkeypatch, tmp_path):
+    _group(tmp_path, monkeypatch, "anon 1\n")       # not what the kernel writes
+    with pytest.raises(HarnessError) as e:
+        scope._slice_held_kb()
+    assert e.value.code == EXIT_LAUNCH
+    (tmp_path / "x.slice" / "memory.stat").unlink()
+    (tmp_path / "x.slice" / "memory.stat").mkdir()  # an error that is not "it went"
+    with pytest.raises(HarnessError):
+        scope._slice_held_kb()
+
+
+def test_the_real_slice_is_inside_app_slice_and_no_unit_test_uses_it():
+    text = Path(scope.__file__).read_text(encoding="utf-8")
+    (name,) = re.findall(r'^SLICE = "(.*)"$', text, re.M)
+    # one dash: a child of app.slice, not of a slice of ours that nothing limits
+    assert re.fullmatch(r"app-[a-z]+\.slice", name)
+    assert name != scope.SLICE
+
+
+def test_only_scope_py_builds_a_systemd_run_command():
+    root = Path(scope.__file__).parent
+    found = [p.name for p in root.rglob("*.py")
+             if re.search(r"""["']systemd-run["']""", p.read_text(encoding="utf-8"))]
+    assert found == ["scope.py"]
 
 
 @needs_systemd
-def test_two_scopes_together_cannot_pass_the_shared_limit(monkeypatch, tmp_path):
-    # Real systemd, a slice of the test's own, small numbers: each scope is well inside its own
-    # ceiling, the two are not inside the limit they share, and this test outside it lives on.
-    name = f"app-fsohtest{os.getpid()}.slice"
-    monkeypatch.setattr(scope, "SLICE", name)
-    monkeypatch.setattr(scope, "_MEM_FLOOR_KB", 150 * 1024)
-    monkeypatch.setattr(scope, "_mem_available_kb", lambda: 0)
-    hold = ("import time; time.sleep(1); b = b'x' * (100 << 20); "
-            "print('holds', flush=True); time.sleep(20)")
+def test_a_build_runs_as_a_first_victim_and_in_the_shared_slice(tmp_path):
+    # the real command build.py makes, around a program that says where it is
+    say = "print(open('/proc/self/oom_score_adj').read(), open('/proc/self/cgroup').read())"
+    r = subprocess.run([*scope.command(f"fso-harness-btest{os.getpid()}v", ["RuntimeMaxSec=60"]),
+                        *build._FIRST_VICTIM, sys.executable, "-c", say], capture_output=True,
+                       text=True, timeout=30, check=True)
+    assert r.stdout.split()[0] == "1000"
+    assert f"/app.slice/{scope.SLICE}/" in r.stdout
+
+
+@needs_systemd
+@pytest.mark.memcap
+def test_past_the_shared_limit_the_run_that_grew_goes_and_the_small_one_stays(monkeypatch,
+                                                                              tmp_path):
+    # Real systemd, small numbers: each scope is well inside its own ceiling, the two are not
+    # inside the limit they share. The second is started as a build is, the first as a session.
+    monkeypatch.setattr(scope, "_MEM_RESERVE_KB", 0)
+    monkeypatch.setattr(scope, "_MEM_FLOOR_KB", 0)
+    monkeypatch.setattr(scope, "_mem_available_kb", lambda: 200 * 1024)
+    hold = ("import sys, time; time.sleep(1); b = b'x' * (int(sys.argv[1]) << 20); "
+            "print('holds', flush=True); time.sleep(30)")
     units = [f"fso-harness-btest{os.getpid()}{c}" for c in "ab"]
     procs = []
     try:
-        for unit in units:
-            log = tmp_path / unit
-            procs.append(scope.start(unit, [sys.executable, "-c", hold], dict(os.environ), log,
+        for unit, size in zip(units, ("40", "300"), strict=True):
+            procs.append(scope.start(unit, [*build._FIRST_VICTIM, sys.executable, "-c", hold, size],
+                                     dict(os.environ), tmp_path / unit,
                                      ["MemoryMax=400M", "MemorySwapMax=0", "RuntimeMaxSec=60"]))
             if unit == units[0]:
-                _until(lambda log=log: "holds" in log.read_text())
-                assert 100 * 1024 <= scope._slice_used_kb() < 150 * 1024
-                # the second start would raise the limit by what the first holds
-                monkeypatch.setattr(scope, "_slice_used_kb", lambda: 0)
-        _until(lambda: any(p.poll() is not None for p in procs))
-        assert -9 in [p.poll() for p in procs]
-        shown = subprocess.run(["systemctl", "--user", "show", name, "-p", "ControlGroup"],
-                               capture_output=True, text=True, timeout=10, check=False).stdout
-        assert shown.strip().endswith(f"/app.slice/{name}")
+                _until(lambda: "holds" in (tmp_path / units[0]).read_text())
+                assert 40 * 1024 <= scope._slice_held_kb()[1] < 100 * 1024
+        _until(lambda: procs[1].poll() is not None)
+        assert procs[1].poll() == -9
+        assert procs[0].poll() is None
+        assert "holds" not in (tmp_path / units[1]).read_text()
     finally:
         for unit in units:
             subprocess.run(["systemctl", "--user", "kill", "--signal=SIGKILL", f"{unit}.scope"],
                            capture_output=True, timeout=10, check=False)
         for p in procs:
             p.wait(timeout=10)
-        for verb in ("stop", "revert"):
-            subprocess.run(["systemctl", "--user", verb, name], capture_output=True, timeout=10,
-                           check=False)
 
 
 def _until(true, seconds=15):

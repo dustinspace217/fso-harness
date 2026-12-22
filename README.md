@@ -43,9 +43,12 @@ agent (MCP client)  or  you (shell)
   this machine: neither the engine nor qtFRED shows up on the desktop's session bus
   (`tests/test_b_envleak.py`).
 - Every engine, qtFRED and build process runs in a scope with memory, CPU, task and runtime caps.
-  On Linux they also share one memory limit, set at each start so that 8 GB stay free for your own
-  programs. If they pass it together, the kernel ends harness processes, not yours; it may end a
-  run other than the one that grew.
+  On Linux they also share one memory limit, set at each start to leave your own programs 8 GB of
+  what is free then; with less than about 10 GB free nothing starts, builds included. If the runs
+  pass it together, the kernel ends one of theirs, the largest, and not one of yours. The limit
+  does not follow later changes: if your programs take much more memory after the last start, the
+  machine can still run short (harness processes then go first), and if they give memory back, the
+  runs keep the lower limit until the next start.
   At most 3 sessions run at once (`FSO_HARNESS_MAX_SESSIONS`), counting sessions still starting.
 - `lua`, `post_event` and sexps that use the engine's built-in Lua-running operators need a
   session launched with `--allow-eval`; each is written to `~/.local/state/fso-harness/audit.log`.
@@ -754,7 +757,7 @@ What the engine actually does under the harness, with sources, is recorded in
 ```
 pytest                                            # unit tier, no engine
 bounded-run pytest -m engine -p no:xdist          # real engine (needs FS2PATH, FSO_BIN)
-bounded-run pytest -m "engine and memcap" -p no:xdist   # the memory-cap kill; run it when scope.py changes
+bounded-run pytest -m memcap -p no:xdist   # the memory-cap kills; run it when scope.py changes
 bounded-run pytest -m qtfred -p no:xdist          # real qtFRED (QTFRED_BIN)
 bounded-run pytest -m vulkan -p no:xdist          # needs VK_ICD_FILENAMES and a GPU
 ```

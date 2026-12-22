@@ -7,10 +7,12 @@ no_update_check (autouse): fsoctl's update check is off (the switch, inherited b
 processes) and urlopen is replaced by a stand-in that fails the test at teardown if it is reached.
 fresh_scope_cache (autouse): launcher's per-process scope cache starts empty in every test.
 no_real_scope (autouse): the real scope, job and process-group calls of both modules of each
-pair (fsoctl.scope / win_scope: start, run, is_active, active_units, state, stop, _kill where
-present; linux_procs / win_procs: in_group, ask_stop) fail the test if reached (issue #87); a
+pair (fsoctl.scope / win_scope: start, run, command, is_active, active_units, state, stop, _kill
+where present; linux_procs / win_procs: in_group, ask_stop) fail the test if reached (issue #87); a
 test that means to call them, or tests a twin module's own function against fakes, carries the
 mark "real_scope". Real tiers keep them.
+own_slice (autouse): a scope a unit test really starts goes into a slice of this test process,
+never the one the user's sessions share (issue #98).
 no_real_runtime (autouse): the harness's own folders are under tmp_path except in the real tiers.
 no_listed_mod_folders (autouse): FSO_HARNESS_MOD_FOLDERS is unset except in the engine tier.
 no_real_pulse (autouse): sound._pactl raises PactlMissing and sound.check_device_names passes
@@ -40,6 +42,8 @@ are skipped where the account may not create them (Windows without Developer Mod
 """
 import functools
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -300,6 +304,30 @@ def roomy_machine(monkeypatch, request):
     monkeypatch.setattr(scope, "_mem_available_kb", lambda: 64 * 1048576)
     # The same for the scope module this OS really uses (the Job Object twin on Windows).
     monkeypatch.setattr(platform.scope, "_mem_available_kb", lambda: 64 * 1048576)
+
+
+TEST_SLICE = f"app-fsohtest{os.getpid()}.slice"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def forget_test_slice():
+    """After the whole run, stop the slice the tests used and drop the limit set on it. Not after
+    each test: a test's own stand-in for subprocess.run is still in place then."""
+    yield
+    if shutil.which("systemctl"):
+        for verb in ("stop", "revert"):
+            subprocess.run(["systemctl", "--user", verb, TEST_SLICE], capture_output=True,
+                           timeout=10, check=False)
+
+
+@pytest.fixture(autouse=True)
+def own_slice(monkeypatch, request):
+    """Keep unit tests off the slice the user's sessions share. WHY: starting a scope sets that
+    slice's memory limit, from the 64 GB roomy_machine makes up, so one plain pytest run took the
+    limit away from every live session (QA 2026-12-21)."""
+    if not any(request.node.get_closest_marker(m) for m in ("engine", "qtfred", "vulkan",
+                                                            "sound")):
+        monkeypatch.setattr(scope, "SLICE", TEST_SLICE)
 
 
 @pytest.fixture(autouse=True)

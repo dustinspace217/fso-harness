@@ -9,18 +9,21 @@ All of them, builds and match holders included, sit in one systemd slice with a 
 own (command()): each scope's ceiling is a share of what was free at ITS start, so several started
 together were promised more than the machine has.
 """
+import errno
 import shutil
 import subprocess
 import time
 from pathlib import Path
 
-from .errors import EXIT_ENGINE, EXIT_LAUNCH, HarnessError
+from .errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_REFUSED, HarnessError
 
 _MEM_FLOOR_KB = 2 * 1024 * 1024
 _MEM_SHARE = 0.60
 _MEM_RESERVE_KB = 8 * 1024 * 1024   # left for the desktop whatever the share says
-# WHY this name: a dash nests a slice, so this one stays inside app.slice, where the scopes were
-# before, and the desktop's share of the CPU against them does not change.
+# WHY this name: a dash nests a slice, so this one is inside app.slice, where the scopes were
+# before; beside app.slice it would get as much CPU as all the desktop's programs together. The
+# runs now share one part of app.slice's CPU where each had its own, so when the desktop is busy
+# they get less than before.
 SLICE = "app-fsoharness.slice"
 _CGROUPS = Path("/sys/fs/cgroup")
 _START_TIMEOUT = 10.0
@@ -58,7 +61,7 @@ def mem_cap_kb() -> int:
 
 
 def room_for_engine() -> str | None:
-    """Return why a new engine must not start now, or None when the box has room.
+    """Return why a new run must not start now, or None when the box has room.
 
     The check the per-scope ceiling cannot make: the ceiling is a share of MemAvailable at launch,
     which says nothing about the desktop needing memory of its own.
@@ -90,40 +93,59 @@ def caps(runtime_sec: int = 1800, cpu_cores: int = 8, tasks: int = 512,
             f"TasksMax={tasks}", f"RuntimeMaxSec={runtime_sec}"]
 
 
-def _slice_used_kb() -> int:
-    """Return the memory the slice's scopes hold, without file cache, in KiB (0 when none runs).
+def _slice_held_kb() -> tuple[int, int]:
+    """Return what the slice's scopes hold in KiB: (all of it, that without what the kernel gives
+    back when asked). (0, 0) when none runs; raises when it cannot be read, because a limit set as
+    if nothing were held would end what runs.
 
-    WHY without the cache: the kernel gives it back when it is needed, and MemAvailable counts it
-    as free already.
+    WHY the second figure: MemAvailable counts file cache and reclaimable kernel memory as free
+    already. Shared memory and tmpfs files are in neither list and stay in it.
     """
+    hint = "is systemd --user running? `systemctl --user status`"
     r = subprocess.run(["systemctl", "--user", "show", SLICE, "-p", "ControlGroup", "--value"],
                        capture_output=True, text=True, timeout=10, check=False)
+    if r.returncode != 0:
+        raise HarnessError(EXIT_LAUNCH, f"cannot ask systemd for {SLICE}: {r.stderr.strip()}", hint)
+    if not r.stdout.strip():
+        return 0, 0
     group = _CGROUPS / r.stdout.strip().lstrip("/")
-    if r.returncode != 0 or not r.stdout.strip():
-        return 0
     try:
-        used = int((group / "memory.current").read_text(encoding="utf-8"))
+        held = int((group / "memory.current").read_text(encoding="utf-8"))
         stat = dict(line.split() for line in
                     (group / "memory.stat").read_text(encoding="utf-8").splitlines())
-    except OSError:         # the last scope ended in between, and its slice with it
-        return 0
-    return max(0, used - int(stat["inactive_file"]) - int(stat["active_file"])) // 1024
+        back = sum(int(stat[k]) for k in ("inactive_file", "active_file", "slab_reclaimable"))
+    except (OSError, KeyError, ValueError) as e:
+        # the group went between the question and the read, or has no memory accounting
+        if isinstance(e, OSError) and e.errno in (errno.ENOENT, errno.ENODEV):
+            return 0, 0
+        raise HarnessError(EXIT_LAUNCH, f"cannot read what {SLICE} holds: {e!r}", hint) from e
+    return held // 1024, max(0, held - back) // 1024
 
 
 def _limit_slice() -> None:
     """Set what all harness scopes may hold together: what they hold now, plus what is free less
-    the desktop's reserve. Raises when systemd refuses.
+    the desktop's reserve. Raises when there is no room for another run, or systemd refuses.
 
-    Set at every start, because what is free changes and systemd keeps the last value. Never below
-    what is held now plus the floor, so setting it ends nothing by itself. Over the limit the
-    kernel ends processes INSIDE the slice, which can be another run than the one that grew
-    (probed 2026-12-21: both of two test scopes died): the limit is there to save the desktop's
-    programs, and each scope's own ceiling still stands. It does not follow the desktop: memory
-    other programs take after the last start is not taken off it.
+    Set at every start, because what is free changes and systemd keeps the last value.
+    - What is held is read BEFORE what is free: a run that grows in between then makes the limit
+      smaller, not larger (QA XA-2).
+    - Never under all that is held, file cache included: set below cache that was not on disk yet,
+      it killed the process that wrote it (measured 2026-12-21).
+    - It stays until the next start. Memory the desktop takes after that is not taken off it, and
+      memory the desktop gives back is not added.
+    Over the limit the kernel ends the largest process INSIDE the slice (every run has the same
+    oom_score_adj: runner.make_first_oom_victim, build.py), which can be another run than the one
+    that grew. The limit is there to save the desktop's programs; each scope's own ceiling still
+    stands.
     """
-    room = max(_MEM_FLOOR_KB, _mem_available_kb() - _MEM_RESERVE_KB)
+    held, kept = _slice_held_kb()
+    reason = room_for_engine()
+    if reason:
+        raise HarnessError(EXIT_REFUSED, f"no memory room for another run: {reason}",
+                           "close other programs, or sessions (`fsoctl stop <id>`), and try again")
+    limit = max(kept + _mem_available_kb() - _MEM_RESERVE_KB, held)
     r = subprocess.run(["systemctl", "--user", "set-property", "--runtime", SLICE,
-                        f"MemoryMax={_slice_used_kb() + room}K"],
+                        f"MemoryMax={limit}K"],
                        capture_output=True, text=True, timeout=10, check=False)
     if r.returncode != 0:
         raise HarnessError(EXIT_LAUNCH, "cannot set the memory limit all harness runs share: "

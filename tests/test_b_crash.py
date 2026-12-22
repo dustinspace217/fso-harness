@@ -41,14 +41,17 @@ def test_runtime_limit_and_oom_are_named(tmp_runtime, ended):
     b = _s(status="exited", engine_pid=1, ended_by="oom", memory_max="2097152K",
            exit_info={"returncode": -9, "signal": "SIGKILL", "at": 1.0})
     hints = crash.report(b.id)["hints"]
-    assert any("MemoryMax=2097152K" in h for h in hints)
+    (hint,) = [h for h in hints if "MemoryMax=2097152K" in h]
+    assert "all harness runs together" in hint
+    assert "the machine ran out" in hint
 
 
 def test_sigkill_points_at_memory_max_and_the_journal(tmp_runtime, ended):
     s = _s(status="exited", engine_pid=4242, memory_max="4194304K", ended_by="exit",
            exit_info={"returncode": -9, "signal": "SIGKILL", "at": 1.0})
     hints = crash.report(s.id)["hints"]
-    assert any("MemoryMax" in h and f"journalctl --user -u {s.scope}.scope" in h for h in hints)
+    assert any("MemoryMax" in h and "all harness runs share" in h
+               and f"journalctl --user -u {s.scope}.scope" in h for h in hints)
     # SIGKILL never dumps core, so the old "core size limits" hint pointed the wrong way.
     assert not any("core" in h.lower() and "limit" in h.lower() for h in hints)
 
