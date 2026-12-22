@@ -639,12 +639,19 @@ def _cfg_replay(p: argparse.ArgumentParser) -> None:
                    help="refuse an unseeded recording or a build that cannot take the seed")
     p.add_argument("--no-sound", action="store_true",
                    help="replay a --sound recording silent (when its sound cannot start)")
+    p.add_argument("--checks", metavar="FILE", help="a check file (guide checks): the reply also "
+                   "has its verdict on the new run so far (it is still running)")
 
 
 @register("replay", "launch a new session and re-issue a recorded session's actions", _cfg_replay)
 def _cli_replay(args: argparse.Namespace) -> dict:
     """CLI wrapper for replay()."""
+    from . import checks  # noqa: PLC0415 - checks imports channel, which imports this module
+    wanted = checks.load(args.checks) if args.checks else None     # refused before the launch
     if args.require_seed:
         require_seed(args.source_id, args.binary)
-    return replay(args.source_id, args.speed, args.binary, args.renderer, args.align,
-                  sound=False if args.no_sound else None)
+    out = replay(args.source_id, args.speed, args.binary, args.renderer, args.align,
+                 sound=False if args.no_sound else None)
+    if wanted is not None:
+        out["checks"] = checks.of_runs(wanted, {"new": out["id"]})["new"]
+    return out

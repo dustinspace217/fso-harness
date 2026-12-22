@@ -565,7 +565,7 @@ def wait_for(id: str, kind: str, value: str, timeout: float = 60.0) -> str:
 @mcp.tool()
 def replay(source_id: str, speed: float = 1.0, binary: str | None = None,
            renderer: str | None = None, align: str = "time", require_seed: bool = False,
-           no_sound: bool = False) -> str:
+           no_sound: bool = False, checks_file: str | None = None) -> str:
     """Launch a new session like source_id (same seed) and re-issue the actions that succeeded
     there (same commands, not guaranteed same results). Failed actions are listed under
     `skipped`; `warnings` are the new launch's. align: time (each gameplay action waits for its
@@ -574,10 +574,13 @@ def replay(source_id: str, speed: float = 1.0, binary: str | None = None,
     recorded session did. require_seed: refuse an unseeded recording or a build without -seed;
     a multiplayer recording is refused. A --sound recording replays with sound; no_sound=true
     replays it silent. released_late: held actions that ran late or not at all; null when that
-    could not be read, and released_late_unread when the list may be short."""
+    could not be read, and released_late_unread when the list may be short. checks_file: `checks`
+    has its verdict on the new run so far (final=false: it still runs; ask the checks tool
+    later)."""
     return _ctl("replay", f"--speed={speed}", *_opt("binary", binary),
                 *_opt("renderer", renderer), f"--align={align}",
                 *_opt("require-seed", require_seed), *_opt("no-sound", no_sound),
+                *_opt("checks", checks_file),
                 *_pos(source_id), timeout=3600)
 
 
@@ -820,15 +823,17 @@ def frame_stats(mission: str, mods: str = "", seconds: float = 30.0,
 
 @mcp.tool()
 def compare(a: str, b: str, steps_file: str, launch: str = "{}", pos_tol: float = 1.0,
-            hull_tol: float = 1.0, image_tol: float = 0.01, require_seed: bool = False) -> str:
+            hull_tol: float = 1.0, image_tol: float = 0.01, require_seed: bool = False,
+            checks_file: str | None = None) -> str:
     """Run a scenario (JSON steps file) on builds a and b; diff state and screenshots. For a build
     you do not trust put "network": "sandbox" in launch; without it both run outside the sandbox.
     identical_within_tolerance needs matching snapshots, goals/events and image difference.
     `warnings`: what each launch warned about, "a: " or "b: " in front. require_seed: refuse a
-    build that cannot take the shared seed, before any launch."""
+    build that cannot take the shared seed, before any launch. checks_file (guide checks):
+    `checks` has its verdict on each run, a and b; it does not change the comparison's own."""
     return _ctl("compare", f"--a={a}", f"--b={b}", f"--steps={steps_file}", f"--launch={launch}",
                 f"--pos-tol={pos_tol}", f"--hull-tol={hull_tol}", f"--image-tol={image_tol}",
-                *_opt("require-seed", require_seed), timeout=7200)
+                *_opt("require-seed", require_seed), *_opt("checks", checks_file), timeout=7200)
 
 
 @mcp.tool()

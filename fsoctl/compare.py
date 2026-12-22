@@ -20,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import game, launcher, observe, platform, scenario, session
+from . import checks, game, launcher, observe, platform, scenario, session
 from .cli import register
 from .errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_REFUSED, EXIT_USAGE, HarnessError
 from .launcher import LaunchRequest
@@ -565,16 +565,22 @@ def _cfg_compare(p: argparse.ArgumentParser) -> None:
                    help="largest screenshot mean absolute error (0..1) still called identical")
     p.add_argument("--require-seed", action="store_true",
                    help="refuse, before any launch, a build that cannot take the shared seed")
+    p.add_argument("--checks", metavar="FILE", help="a check file (guide checks): the reply also "
+                   "has its verdict on each run")
 
 
 @register("compare", "run one scenario on two builds and diff the snapshots", _cfg_compare)
 def _cli_compare(args: argparse.Namespace) -> dict:
     """CLI wrapper for compare()."""
     launch, steps = _launch_object(args.launch), _load_steps(args.steps)
+    wanted = checks.load(args.checks) if args.checks else None     # refused before any launch
     if args.require_seed:
         require_seed(launch, [args.a, args.b])
-    return compare(args.a, args.b, launch, steps,
-                   {"pos": args.pos_tol, "hull": args.hull_tol, "image": args.image_tol})
+    out = compare(args.a, args.b, launch, steps,
+                  {"pos": args.pos_tol, "hull": args.hull_tol, "image": args.image_tol})
+    if wanted is not None:
+        out["checks"] = checks.of_runs(wanted, {"a": out["a"], "b": out["b"]})
+    return out
 
 
 def _cfg_rc(p: argparse.ArgumentParser) -> None:

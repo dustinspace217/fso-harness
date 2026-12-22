@@ -242,8 +242,11 @@ launch's seed (examples/pilot/pilot.lua `make_rng`).
 
 Write what the run should and should not do in a check file once, then let `checks <id> <file>`
 judge it, live or after the stop, instead of holding the expectations in your own context and
-reading `events` yourself. The same file judges a `replay` or each run of a `compare`: run
-`checks` on each session id.
+reading `events` yourself. `compare` and `replay` take the file too (`--checks FILE`, MCP
+`checks_file`): `compare`'s reply then has the verdict on each run under `checks`, `a` and `b`,
+and it does not change the comparison's own; `replay`'s has the new run's so far, usually with
+`final: false`, since that session still runs (ask `checks <id>` again later). A run that could
+not be judged has an `error` there instead.
 
 A check file is a JSON list of checks:
 ```json

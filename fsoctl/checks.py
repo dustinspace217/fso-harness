@@ -643,11 +643,29 @@ def _live_clock(sess) -> tuple | None:
 
 
 def run(sid: str, path: str) -> dict:
-    """Evaluate the check file at `path` over session sid's event log (live, or the disk copy
+    """judge() with the check file at `path`."""
+    return judge(sid, load(path))
+
+
+def of_runs(checks: list, runs: dict[str, str]) -> dict:
+    """Return {label: judge()'s answer} for `runs`, {label: session id}; for `--checks` on compare
+    and replay (issue #93). A run that cannot be judged gives {"id", "error", "hint"}: the
+    comparison or replay is done by then, and its result must not be lost with the verdict."""
+    out = {}
+    for label, sid in runs.items():
+        try:
+            out[label] = judge(sid, checks)
+        except (HarnessError, OSError) as e:
+            out[label] = {"id": sid, "error": getattr(e, "message", str(e)),
+                          "hint": getattr(e, "hint", "")}
+    return out
+
+
+def judge(sid: str, checks: list) -> dict:
+    """Evaluate `checks` (load()'s list) over session sid's event log (live, or the disk copy
     once the engine has stopped); return evaluate()'s answer plus the session id. Whether the
     engine is gone, and its clock, are read BEFORE the log: an engine that ends during the read
     then counts as running, whose verdicts are the cautious ones (QA CR67-5, TA67-5)."""
-    checks = load(path)
     sess = session.load(sid)
     if sess.role == "standalone":
         raise HarnessError(EXIT_REFUSED, "a standalone server runs no bridge frames, so its log "

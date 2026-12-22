@@ -1,10 +1,17 @@
 """Group D fix-wave tests for compare's verdict (QA SF-12, TA-9)."""
+import argparse
 import subprocess
 
 import pytest
 
 from fsoctl import compare, features, scenario, session, xinput
-from fsoctl.errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_TIMEOUT, HarnessError
+from fsoctl.errors import (
+    EXIT_ENGINE,
+    EXIT_LAUNCH,
+    EXIT_REFUSED,
+    EXIT_TIMEOUT,
+    HarnessError,
+)
 
 
 def _state(goals=("G",), events=("E",), truncated=False):
@@ -487,13 +494,60 @@ def test_compare_require_seed_refuses_before_any_launch(monkeypatch):
     monkeypatch.setattr(compare, "_load_steps", lambda path: [{"snapshot": "t"}])
     args = type("A", (), {"a": "/a", "b": "/b", "launch": "{}", "steps": "s.json",
                           "pos_tol": 1.0, "hull_tol": 1.0, "image_tol": 0.01,
-                          "require_seed": True})()
+                          "require_seed": True, "checks": None})()
     compare._cli_compare(args)
     assert order == [["/a", "/b"], "ran"]
     args.require_seed = False                     # C88-6: not checked unless asked
     order.clear()
     compare._cli_compare(args)
     assert order == ["ran"]
+
+
+def _compare_args(**kw):
+    return argparse.Namespace(**{"a": "/a", "b": "/b", "launch": "{}", "steps": "s.json",
+                                 "pos_tol": 1.0, "hull_tol": 1.0, "image_tol": 0.01,
+                                 "require_seed": False, "checks": None, **kw})
+
+
+def test_compare_checks_gives_a_verdict_on_each_run(monkeypatch, tmp_path):
+    # issue #93; the file is read once, before the launches: a run can take an hour
+    path = tmp_path / "c.json"
+    path.write_text('[{"name": "n", "forbid": {"kind": "death"}}]', encoding="utf-8")
+    monkeypatch.setattr(compare, "_load_steps", lambda _path: [{"snapshot": "t"}])
+
+    def ran(*a):
+        path.unlink()
+        return {"a": "s1", "b": "s2", "identical_within_tolerance": True}
+    monkeypatch.setattr(compare, "compare", ran)
+    asked = []
+
+    def judge(sid, wanted):
+        asked.append((sid, wanted))
+        if sid == "s2":
+            raise HarnessError(EXIT_REFUSED, "no log", "launch again")
+        return {"id": sid, "verdict": "failed"}
+    monkeypatch.setattr(compare.checks, "judge", judge)
+    out = compare._cli_compare(_compare_args(checks=str(path)))
+    assert out == {"a": "s1", "b": "s2", "identical_within_tolerance": True,
+                   "checks": {"a": {"id": "s1", "verdict": "failed"},
+                              "b": {"id": "s2", "error": "no log", "hint": "launch again"}}}
+    assert asked == [(s, [{"name": "n", "forbid": {"kind": "death"}}]) for s in ("s1", "s2")]
+
+
+def test_compare_refuses_a_bad_check_file_before_any_launch(monkeypatch, tmp_path):
+    monkeypatch.setattr(compare, "_load_steps", lambda path: [{"snapshot": "t"}])
+    monkeypatch.setattr(compare, "compare", lambda *a: pytest.fail("launched"))
+    path = tmp_path / "c.json"
+    path.write_text('[{"name": "n", "forbid": {"kind": "deaht"}}]', encoding="utf-8")
+    with pytest.raises(HarnessError) as e:
+        compare._cli_compare(_compare_args(checks=str(path)))
+    assert "deaht" in e.value.message
+
+
+def test_compare_without_a_check_file_says_nothing_of_checks(monkeypatch):
+    monkeypatch.setattr(compare, "_load_steps", lambda path: [{"snapshot": "t"}])
+    monkeypatch.setattr(compare, "compare", lambda *a: {"a": "s1", "b": "s2"})
+    assert compare._cli_compare(_compare_args()) == {"a": "s1", "b": "s2"}
 
 
 def test_compare_require_seed_refuses_launches_that_take_no_seed():
