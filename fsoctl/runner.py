@@ -270,9 +270,9 @@ def _record_exit(sid: str, code: int | None, ended_by: str | None = None) -> Non
     """Store how the run ended: the engine's exit code/signal (if known) and ended_by.
 
     Receives: code (Popen return code, negative = signal; None if the engine never ran or did not
-    exit), ended_by (None = the engine exited by itself: "oom" if the scope's OOM killer fired,
-    else "exit"). A status of "stopped" is kept; otherwise the status becomes "exited", or
-    "stopped" when ended_by is "stop".
+    exit), ended_by (None = the engine exited by itself: "oom" if any OOM killer ended a process
+    of the scope, else "exit"). A status of "stopped" is kept; otherwise the status becomes
+    "exited", or "stopped" when ended_by is "stop".
     """
     if ended_by is None:
         ended_by = "oom" if _oom_kills() > 0 else "exit"

@@ -44,6 +44,7 @@ def test_runtime_limit_and_oom_are_named(tmp_runtime, ended):
     (hint,) = [h for h in hints if "MemoryMax=2097152K" in h]
     assert "all harness runs together" in hint
     assert "the machine ran out" in hint
+    assert f"systemctl --user show {scope.SLICE} -p MemoryMax" in hint
 
 
 def test_sigkill_points_at_memory_max_and_the_journal(tmp_runtime, ended):

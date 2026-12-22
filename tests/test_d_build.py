@@ -108,6 +108,8 @@ def test_oom_kill_is_named(tree, monkeypatch, text, rc):
     assert r["ok"] is False and r["oom_suspected"] is True
     assert "its own memory limit" in r["note"]
     assert "all harness runs together" in r["note"]
+    # stopped with its scope: that can also have been a person's doing (build.py's own hint)
+    assert ("was stopped: by someone" in r["note"]) == (rc in (-15, 143))
 
 
 def test_a_build_refused_for_memory_leaves_the_last_log_and_stops_nothing(tree, monkeypatch):

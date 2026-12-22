@@ -218,6 +218,10 @@ def _result(returncode: int, log: Path) -> dict:
         out["note"] = ("a build process was killed, most likely out of memory: the build hit its "
                        "own memory limit, or all harness runs together hit theirs; retry with "
                        "fewer --jobs, or when fewer sessions run")
+        if returncode in (-15, 143):
+            out["note"] = (f"the build's scope was stopped: by someone (`systemctl --user stop`), "
+                           f"or because {out['note']}. `journalctl --user -u {log.stem}.scope` "
+                           "says which")
     return out
 
 

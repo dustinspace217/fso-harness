@@ -6,10 +6,11 @@ together (cgroup), which a process-group kill does not guarantee. Caps follow bo
 (a share of MemAvailable, no swap, CPU and task ceilings) plus a runtime limit.
 
 All of them, builds and match holders included, sit in one systemd slice with a memory limit of its
-own (command()): each scope's ceiling is a share of what was free at ITS start, so several started
-together were promised more than the machine has.
+own (command()): a session's or build's ceiling is a share of what was free at ITS start, so
+several started together were promised more than the machine has.
 """
 import errno
+import os
 import shutil
 import subprocess
 import time
@@ -26,6 +27,7 @@ _MEM_RESERVE_KB = 8 * 1024 * 1024   # left for the desktop whatever the share sa
 # they get less than before.
 SLICE = "app-fsoharness.slice"
 _CGROUPS = Path("/sys/fs/cgroup")
+_LOCK_WAIT = 30.0     # seconds to wait while another start sets the shared limit (milliseconds)
 _START_TIMEOUT = 10.0
 _KILL_WAIT = 10.0     # seconds to wait for a SIGKILLed scope to end
 POLITE_STOP_SEC = 20  # stop()'s wait for `systemctl stop` before it escalates to SIGKILL
@@ -94,12 +96,13 @@ def caps(runtime_sec: int = 1800, cpu_cores: int = 8, tasks: int = 512,
 
 
 def _slice_held_kb() -> tuple[int, int]:
-    """Return what the slice's scopes hold in KiB: (all of it, that without what the kernel gives
-    back when asked). (0, 0) when none runs; raises when it cannot be read, because a limit set as
-    if nothing were held would end what runs.
+    """Return what the slice holds in KiB: (what cannot be dropped at once, that without file cache
+    still to be written). (0, 0) when there is no such slice or no accounting; raises when it
+    cannot be read, because a limit set as if nothing were held would end what runs.
 
-    WHY the second figure: MemAvailable counts file cache and reclaimable kernel memory as free
-    already. Shared memory and tmpfs files are in neither list and stay in it.
+    WHY not all it holds: MemAvailable counts file cache and reclaimable kernel memory as free
+    already, and the slice keeps the cache of runs long ended (4 GB of it, with none running).
+    Shared memory and tmpfs files are in neither and stay in both figures.
     """
     hint = "is systemd --user running? `systemctl --user status`"
     r = subprocess.run(["systemctl", "--user", "show", SLICE, "-p", "ControlGroup", "--value"],
@@ -114,12 +117,19 @@ def _slice_held_kb() -> tuple[int, int]:
         stat = dict(line.split() for line in
                     (group / "memory.stat").read_text(encoding="utf-8").splitlines())
         back = sum(int(stat[k]) for k in ("inactive_file", "active_file", "slab_reclaimable"))
+        unwritten = int(stat["file_dirty"]) + int(stat["file_writeback"])
     except (OSError, KeyError, ValueError) as e:
         # the group went between the question and the read, or has no memory accounting
         if isinstance(e, OSError) and e.errno in (errno.ENOENT, errno.ENODEV):
             return 0, 0
         raise HarnessError(EXIT_LAUNCH, f"cannot read what {SLICE} holds: {e!r}", hint) from e
-    return held // 1024, max(0, held - back) // 1024
+    kept = max(0, held - back)
+    return min(held, kept + unwritten) // 1024, kept // 1024
+
+
+def _lock_dir() -> Path:
+    """Return the user's runtime folder, the same for every runtime root and checkout."""
+    return Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
 
 
 def _limit_slice() -> None:
@@ -129,24 +139,31 @@ def _limit_slice() -> None:
     Set at every start, because what is free changes and systemd keeps the last value.
     - What is held is read BEFORE what is free: a run that grows in between then makes the limit
       smaller, not larger (QA XA-2).
-    - Never under all that is held, file cache included: set below cache that was not on disk yet,
-      it killed the process that wrote it (measured 2026-12-21).
+    - Never under what cannot be dropped: set below file cache that was not on disk yet, it killed
+      the process that wrote it; below cache that was, nothing happened (measured 2026-12-21).
+    - One start at a time, whatever its runtime root: a figure read earlier must not be set later.
     - It stays until the next start. Memory the desktop takes after that is not taken off it, and
       memory the desktop gives back is not added.
-    Over the limit the kernel ends the largest process INSIDE the slice (every run has the same
-    oom_score_adj: runner.make_first_oom_victim, build.py), which can be another run than the one
-    that grew. The limit is there to save the desktop's programs; each scope's own ceiling still
-    stands.
+    Over the limit the kernel ends the largest single PROCESS inside the slice (sessions and builds
+    have the same oom_score_adj: runner.make_first_oom_victim, build.py). That can be an engine
+    when it was a build of many small compilers that grew. Where systemd-oomd watches user slices
+    (Fedora), it may end a whole scope first. The limit is there to save the desktop's programs;
+    each scope's own ceiling still stands. Not in it: runs of a harness older than this, which are
+    outside the slice, and memory a graphics driver does not charge to the process.
     """
-    held, kept = _slice_held_kb()
-    reason = room_for_engine()
-    if reason:
-        raise HarnessError(EXIT_REFUSED, f"no memory room for another run: {reason}",
-                           "close other programs, or sessions (`fsoctl stop <id>`), and try again")
-    limit = max(kept + _mem_available_kb() - _MEM_RESERVE_KB, held)
-    r = subprocess.run(["systemctl", "--user", "set-property", "--runtime", SLICE,
-                        f"MemoryMax={limit}K"],
-                       capture_output=True, text=True, timeout=10, check=False)
+    from . import session  # noqa: PLC0415 - session imports platform, which imports this module
+    with session.file_lock(_lock_dir() / "fso-harness-memory.lock", _LOCK_WAIT):
+        held, kept = _slice_held_kb()
+        reason = room_for_engine()
+        if reason:
+            raise HarnessError(EXIT_REFUSED, f"no memory room for another run: {reason}",
+                               "close other programs, or sessions (`fsoctl stop <id>`), and try "
+                               "again")
+        # at least the floor: what is free may have dropped since room_for_engine looked
+        room = max(_mem_available_kb() - _MEM_RESERVE_KB, _MEM_FLOOR_KB)
+        r = subprocess.run(["systemctl", "--user", "set-property", "--runtime", SLICE,
+                            f"MemoryMax={max(kept + room, held)}K"],
+                           capture_output=True, text=True, timeout=10, check=False)
     if r.returncode != 0:
         raise HarnessError(EXIT_LAUNCH, "cannot set the memory limit all harness runs share: "
                            f"{r.stderr.strip()}",

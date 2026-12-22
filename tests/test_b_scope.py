@@ -1,8 +1,9 @@
 """scope.stop on a scope that will not die politely (QA SL-4 / CR-1 / SF-4), and scope states.
 
-The first test starts a REAL systemd user scope, like test_scope.py does, but stays in the unit
-tier: it never touches the game folder, so it cannot fight other worktrees over the bridge copy.
-It is bounded by RuntimeMaxSec=60 and always SIGKILLed in its finally block.
+The tests marked needs_systemd start REAL systemd user scopes, like test_scope.py does, but stay in
+the unit tier: they never touch the game folder, so they cannot fight other worktrees over the
+bridge copy, and they use a slice of the test process's own (conftest own_slice). Each scope is
+bounded by RuntimeMaxSec=60.
 """
 import os
 import re
@@ -14,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import build, scope
-from fsoctl.errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_REFUSED, HarnessError
+from fsoctl import build, scope, session
+from fsoctl.errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_REFUSED, EXIT_TIMEOUT, HarnessError
 
 # these test the scope functions themselves (issue #87's tripwire leaves them alone)
 pytestmark = pytest.mark.real_scope
@@ -148,8 +149,7 @@ def _systemctl(monkeypatch, group="/user.slice/x.slice", show=0, sets=0):
 @pytest.mark.parametrize("held, kept, free, limit", [
     (0, 0, 36 * GB, 28 * GB),                   # the desktop keeps 8 GB
     (20 * GB, 20 * GB, 16 * GB, 28 * GB),       # what runs already is in it: the same 28 GB
-    (20 * GB, 15 * GB, 21 * GB, 28 * GB),       # file cache is not counted twice
-    (20 * GB, 5 * GB, 11 * GB, 20 * GB)])       # and the limit is never under what is held
+    (20 * GB, 5 * GB, 16 * GB, 20 * GB)])       # never under what cannot be dropped at once
 def test_the_shared_limit_is_what_is_held_plus_what_is_free_less_the_reserve(monkeypatch, held,
                                                                              kept, free, limit):
     asked = _systemctl(monkeypatch)
@@ -188,6 +188,33 @@ def test_a_run_that_grows_while_the_limit_is_worked_out_makes_it_smaller(monkeyp
     assert asked[-1][-1] == f"MemoryMax={10 * GB}K"     # read the other way round: 30 GB
 
 
+def test_the_floor_holds_when_what_is_free_drops_after_the_check(monkeypatch):
+    asked = _systemctl(monkeypatch, "")
+    free = iter([11 * GB, 7 * GB])
+    monkeypatch.setattr(scope, "_mem_available_kb", lambda: next(free))
+    scope.command("u", [])
+    assert asked[-1][-1] == f"MemoryMax={2 * GB}K"
+
+
+def test_two_starts_do_not_set_the_limit_at_once(monkeypatch, tmp_path):
+    # the lock is the user's, not a runtime root's: another checkout's start waits for it too
+    asked = _systemctl(monkeypatch, "")
+    monkeypatch.setattr(scope, "_LOCK_WAIT", 0.1)
+    with session.file_lock(tmp_path / "fso-harness-memory.lock", 1), \
+            pytest.raises(HarnessError) as e:
+        scope.command("u", [])
+    assert e.value.code == EXIT_TIMEOUT
+    assert asked == []
+    scope.command("u", [])
+    assert len(asked) == 2
+
+
+def test_the_lock_is_in_the_users_runtime_folder(monkeypatch):
+    monkeypatch.undo()                  # own_slice's stand-in
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/7")
+    assert scope._lock_dir() == Path("/run/user/7")
+
+
 @pytest.mark.parametrize("fails", [{"show": 1}, {"sets": 1}])
 def test_no_run_starts_without_the_shared_limit(monkeypatch, tmp_path, fails):
     asked = _systemctl(monkeypatch, "", **fails)
@@ -210,8 +237,9 @@ def _group(tmp_path, monkeypatch, stat):
 def test_what_the_slice_holds_is_read_with_and_without_what_the_kernel_gives_back(monkeypatch,
                                                                                   tmp_path):
     _group(tmp_path, monkeypatch, f"anon 1\ninactive_file {300 * 1024}\nshmem {90 * 1024}\n"
-                                  f"active_file {100 * 1024}\nslab_reclaimable {50 * 1024}\n")
-    assert scope._slice_held_kb() == (900, 450)
+                                  f"active_file {100 * 1024}\nslab_reclaimable {50 * 1024}\n"
+                                  f"file_dirty {70 * 1024}\nfile_writeback {30 * 1024}\n")
+    assert scope._slice_held_kb() == (550, 450)     # 350 of the cache is on disk: it can go
     asked = _systemctl(monkeypatch, "/x.slice")
     scope._slice_held_kb()
     assert asked == [["systemctl", "--user", "show", scope.SLICE, "-p", "ControlGroup", "--value"]]

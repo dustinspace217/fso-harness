@@ -13,6 +13,7 @@ import subprocess
 import time
 
 from . import channel, launcher, logs, platform, session
+from . import scope as linux_scope
 from .cli import register
 from .errors import HarnessError
 from .platform import scope
@@ -164,7 +165,8 @@ def _end_hints(sess: session.Session, sig: str | None, core: dict | None) -> lis
         hints.append(f"the kernel's OOM killer ended a process: the session hit its own memory "
                      f"limit (MemoryMax={sess.memory_max}), or all harness runs together hit "
                      f"theirs, or the machine ran out; in the last two another program may be "
-                     f"the one that grew; see {journal}")
+                     f"the one that grew; see {journal}, and `systemctl --user show "
+                     f"{linux_scope.SLICE} -p MemoryMax` for the shared limit as it is now")
     elif sig == "SIGKILL" and sess.ended_by != "stop":
         hints.append(f"SIGKILL usually means a memory limit (the session's MemoryMax="
                      f"{sess.memory_max}, or the one all harness runs share) or a stop that "

@@ -321,13 +321,14 @@ def forget_test_slice():
 
 
 @pytest.fixture(autouse=True)
-def own_slice(monkeypatch, request):
+def own_slice(monkeypatch, request, tmp_path):
     """Keep unit tests off the slice the user's sessions share. WHY: starting a scope sets that
     slice's memory limit, from the 64 GB roomy_machine makes up, so one plain pytest run took the
     limit away from every live session (QA 2026-12-21)."""
     if not any(request.node.get_closest_marker(m) for m in ("engine", "qtfred", "vulkan",
                                                             "sound")):
         monkeypatch.setattr(scope, "SLICE", TEST_SLICE)
+        monkeypatch.setattr(scope, "_lock_dir", lambda: tmp_path)
 
 
 @pytest.fixture(autouse=True)

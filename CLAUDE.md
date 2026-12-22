@@ -71,7 +71,7 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   now plus MemAvailable less 8 GB; with no room it refuses. The dash keeps it inside app.slice (a
   slice beside it would get as much CPU as all of the desktop's programs). It is there for the
   desktop, never to share memory out: over it the kernel may end a run that did not grow. Measured:
-  setting it under what is held, unwritten file cache included, kills; and a run without
+  setting it under what is held kills, file cache not yet written included; and a run without
   oom_score_adj 1000 (builds, before) has the others killed for its growth. Start no scope except
   through `scope.command`, and let no unit test set the real slice (conftest `own_slice`).
 - **Display: headless Weston (default shell) + a FULL-SCREEN Xwayland** when weston, Xwayland and
