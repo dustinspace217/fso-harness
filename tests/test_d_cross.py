@@ -34,6 +34,8 @@ def test_failed_build_carries_exit_failed(tmp_path, tmp_runtime, monkeypatch):
     (wt / "build" / "CMakeCache.txt").write_text("")
     # build.scope, not fsoctl.scope: on Windows the product uses win_scope (issue #87)
     monkeypatch.setattr(build.scope, "caps", lambda **kw: [])
+    # raising=False: win_scope has none
+    monkeypatch.setattr(build.scope, "command", lambda unit, props: [unit], raising=False)
     monkeypatch.setattr(build.scope, "is_active", lambda unit: False)
     monkeypatch.setattr(build.programs, "find", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(build.platform, "NAME", "linux")     # the Linux build command

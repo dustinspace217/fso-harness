@@ -190,9 +190,10 @@ def no_update_check(monkeypatch):
 # check for those paths); a test that swaps launcher.scope or launcher.procs for a module other
 # than the twins; calls made at import, at collection or in a module- or session-scoped fixture
 # (outside a test's monkeypatch; none exists today);
-# systemd-run started by build.py directly; calls made in child processes; and the read-only
+# calls made in child processes; and the read-only
 # lookups (pid_alive, pid_start, pid_ended, gone, socket_owner_pids, loaded_libraries).
-_REAL_SCOPE_CALLS = ("start", "run", "is_active", "active_units", "state", "stop", "_kill")
+_REAL_SCOPE_CALLS = ("start", "run", "command", "is_active", "active_units", "state", "stop",
+                     "_kill")
 _REAL_PROCS_CALLS = ("in_group", "ask_stop")
 _REAL_TIERS = ("engine", "qtfred", "vulkan", "sound", "winlive", "real_scope")
 

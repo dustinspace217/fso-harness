@@ -245,17 +245,15 @@ def build(worktree: str, build_dir: str = "build", targets: list[str] | None = N
         log.parent.mkdir(exist_ok=True)
         argv = _argv(bdir, jobs, config, targets)
         props = scope.caps(runtime_sec=int(timeout) + 60, cpu_cores=jobs)
+        # before the try: a scope that was refused has nothing to stop
+        cmd = [] if platform.NAME == "windows" else scope.command(unit, props) + argv
         with open(log, "wb") as out:
             try:
                 if platform.NAME == "windows":
                     returncode = scope.run(unit, argv, out, props, timeout)
                 else:
-                    cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
-                           "--unit", unit]
-                    for prop in props:
-                        cmd += ["-p", prop]
                     returncode = subprocess.run(
-                        cmd + argv, cwd=wt, stdin=subprocess.DEVNULL, stdout=out,
+                        cmd, cwd=wt, stdin=subprocess.DEVNULL, stdout=out,
                         stderr=subprocess.STDOUT, timeout=timeout, check=False).returncode
             except subprocess.TimeoutExpired as e:
                 scope.stop(unit)

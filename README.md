@@ -43,6 +43,9 @@ agent (MCP client)  or  you (shell)
   this machine: neither the engine nor qtFRED shows up on the desktop's session bus
   (`tests/test_b_envleak.py`).
 - Every engine, qtFRED and build process runs in a scope with memory, CPU, task and runtime caps.
+  On Linux they also share one memory limit, set at each start so that 8 GB stay free for your own
+  programs. If they pass it together, the kernel ends harness processes, not yours; it may end a
+  run other than the one that grew.
   At most 3 sessions run at once (`FSO_HARNESS_MAX_SESSIONS`), counting sessions still starting.
 - `lua`, `post_event` and sexps that use the engine's built-in Lua-running operators need a
   session launched with `--allow-eval`; each is written to `~/.local/state/fso-harness/audit.log`.
@@ -415,6 +418,7 @@ itself opens no port and adds no firewall rule.
   `api_docs` and `frame_stats` were run this way; `replay` was not.
 - **Crash backtraces need `cdb`.** Without it `crash_report` still names the engine's own
   crash dump, the exit code and the log. Function names need the engine's `.pdb` beside it.
+- **No memory limit across sessions and builds.** Each has its own; on Linux they share one too.
 - **A session at its memory limit is not ended.** A Windows job's limit makes the engine's
   memory requests fail; what the engine does then is up to the engine. Linux ends the run.
 - **`launch` refuses when less than about 10 GB of memory is free** (8 GB kept for your

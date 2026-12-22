@@ -161,11 +161,13 @@ def _end_hints(sess: session.Session, sig: str | None, core: dict | None) -> lis
                      "see runner.log and `journalctl -t fso-harness`; the prefs folder was "
                      "emptied")
     elif sess.ended_by == "oom":
-        hints.append(f"the scope hit its memory limit (MemoryMax={sess.memory_max}) and the "
-                     f"kernel's OOM killer ended a process; see {journal}")
+        hints.append(f"the kernel's OOM killer ended a process: the session hit its own memory "
+                     f"limit (MemoryMax={sess.memory_max}), or all harness runs together hit "
+                     f"theirs, and then another run may be the one that grew; see {journal}")
     elif sig == "SIGKILL" and sess.ended_by != "stop":
-        hints.append(f"SIGKILL usually means the scope's memory limit (MemoryMax="
-                     f"{sess.memory_max}) or a stop that had to force-kill; see {journal}")
+        hints.append(f"SIGKILL usually means a memory limit (the session's MemoryMax="
+                     f"{sess.memory_max}, or the one all harness runs share) or a stop that "
+                     f"had to force-kill; see {journal}")
     if sig in _CORE_SIGNALS and not core:
         hints.append("no core dump found for the engine yet; systemd-coredump may still be in "
                      "progress (run crash_report again in a minute), or size/storage limits "

@@ -54,11 +54,13 @@ def test_cmake_error_keeps_its_explanation():
 
 @pytest.fixture
 def tree(tmp_path, tmp_runtime, monkeypatch):
-    """A configured-looking worktree; scope.caps / is_active / stop stubbed (no systemd)."""
+    """A configured-looking worktree; scope.caps / command / is_active / stop stubbed (no
+    systemd)."""
     wt = tmp_path / "wt"
     (wt / "build").mkdir(parents=True)
     (wt / "build" / "CMakeCache.txt").write_text("")
     monkeypatch.setattr(scope, "caps", lambda **kw: [])
+    monkeypatch.setattr(scope, "command", lambda unit, props: ["in-a-scope", unit, *props])
     monkeypatch.setattr(scope, "is_active", lambda unit: False)
     # build() asks where cmake is; the answer must not depend on the test machine
     monkeypatch.setattr(build.programs, "find", lambda name: f"/usr/bin/{name}")
