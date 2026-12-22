@@ -169,3 +169,15 @@ def test_a_launch_holds_the_bridge_from_inside_the_install_lock(tmp_runtime, tmp
         assert bridge_install.install(tmp_path, held)["updated"] is not current
         assert [f.closed for f in files] == ([False] if busy_files_refuse else [])
     assert all(f.closed for f in files)
+
+
+def test_a_bridge_that_goes_while_it_is_read_is_not_current(tmp_runtime, tmp_path, monkeypatch):
+    # seen on Windows with two launches at once from two state folders (each has its own lock)
+    version = bridge_install.install(tmp_path)["version"]
+    target = tmp_path / paths.BRIDGE_MOD
+
+    def gone(root):
+        raise FileNotFoundError(2, "No such file or directory", str(root))
+    assert bridge_install._current(target, version) is True
+    monkeypatch.setattr(bridge_install, "_tree_hash", gone)
+    assert bridge_install._current(target, version) is False

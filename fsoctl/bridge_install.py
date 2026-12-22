@@ -61,8 +61,11 @@ def _current(target: Path, version: str) -> bool:
     if not target.is_dir():
         return False
     vfile = target / VERSION_FILE
-    return (vfile.is_file() and vfile.read_text(encoding="utf-8") == version
-            and _tree_hash(target) == version)
+    try:
+        return (vfile.is_file() and vfile.read_text(encoding="utf-8") == version
+                and _tree_hash(target) == version)
+    except FileNotFoundError:
+        return False    # replaced while it was read, by a launch that has another state folder
 
 
 def _move_away(target: Path, old: Path) -> None:
