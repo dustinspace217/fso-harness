@@ -7,7 +7,6 @@ import shutil
 import contextlib
 import errno
 import os
-import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +15,7 @@ import pytest
 
 from fsoctl import channel, crash, launcher, paths, runner, safefs, sandbox, session
 from fsoctl.errors import EXIT_REFUSED, HarnessError
+from tests import conftest
 
 _REPO = Path(__file__).resolve().parent.parent
 # The sandbox's command line is prlimit -> keyctl -> bwrap (sandbox.py), so all three must be
@@ -287,11 +287,9 @@ def test_unlinked_but_open_bytes_trip_the_free_floor(tmp_runtime, tmp_path):
         proc = subprocess.Popen([sys.executable, "-m", "fsoctl.runner", s.id], env=env,
                                 stdout=runner_log, stderr=runner_log, start_new_session=True)
     try:
-        proc.wait(timeout=90)
+        conftest.exit_code(proc, 90)
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait(timeout=10)
+        conftest.end_group(proc)
     final = session.load(s.id)
     log = (session.run_dir(s) / "runner.log").read_text()
     assert final.ended_by == "disk_limit", (final.ended_by, final.exit_info, log[-800:])

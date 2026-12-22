@@ -22,7 +22,10 @@ done
 exec 3< <(Xvfb -displayfd 1 -screen 0 1280x800x24 -nolisten tcp 2>/dev/null)
 XP=$!
 read -r -t 10 DNUM <&3 || { echo "Xvfb did not start"; exit 1; }
-unset WAYLAND_DISPLAY
+# None of the desktop's own addresses: no D-Bus, no logout handshake, no runtime folder.
+unset WAYLAND_DISPLAY SESSION_MANAGER XAUTHORITY
+mkdir -m 700 "$D/run"
+export XDG_RUNTIME_DIR="$D/run" DBUS_SESSION_BUS_ADDRESS="unix:path=$D/run/no-bus"
 export DISPLAY=":$DNUM" SDL_VIDEODRIVER=x11 GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1 FSO_PREFERENCES_PATH="$D/prefs/"
 cd "$D/game" || exit 1
 read -r -a EXTRA <<< "${FRED_EXTRA:-}"

@@ -78,10 +78,13 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   "No harness testing should ever cause my system to log out"). A test cleanup ran `systemctl --user
   revert` after every pytest session; under mutmut that was 64 reloads in a minute, after which
   systemd took KWin and Plasma for gone and stopped them. The verbs in use were checked to cause none
-  (`SAFE_VERBS`, tests/test_sealed_desktop.py); `revert`, `daemon-reload`, `enable`, `edit` and the
-  like are refused by that test. The default test run has no address for systemd, D-Bus or the login
-  manager (conftest, the seal): `XDG_RUNTIME_DIR` as well as the bus address, since systemctl needs
-  only the first. A test that needs the real thing carries `live_systemd` or a real tier's mark.
+  (`SAFE_VERBS`, tests/test_sealed_desktop.py); that test finds `revert`,
+  `daemon-reload`, `enable`, `edit` and the like in the forms it lists, and pins those it misses. The default test run has no address for systemd, D-Bus, the login
+  manager, the desktop's windows or its sound (tests/seal.py): `XDG_RUNTIME_DIR` as well as the bus
+  address, since systemctl needs only the first. A test that needs the real thing carries
+  `live_systemd` or a real tier's mark, and the seal is lifted for that test alone. seal.py runs
+  before fsoctl is imported (a mutant's import is broken code too) and imports nothing of it. A test
+  never signals a process group whose leader it has reaped (conftest `exit_code`, `end_group`).
 - **Display: headless Weston (default shell) + a FULL-SCREEN Xwayland** when weston, Xwayland and
   a GPU render node exist; Xvfb otherwise, for the sandbox, and on `--display xvfb`
   (fsoctl/display.py; plan docs/superpowers/plans/2026-11-18-weston-display.md). Probed
@@ -311,7 +314,7 @@ fix."
 - `bounded-run pytest -m "live_systemd and not memcap" -p no:xdist`: the tests that start real
   systemd scopes; run them after touching fsoctl/scope.py (the default run leaves them out).
 - Mutation tests: `bounded-run tests/mutate.sh <mutmut run arguments>`, never `mutmut run` itself
-  (conftest refuses it). A mutant is broken code, so it runs in a bwrap jail with no systemd, no
+  (tests/seal.py refuses it). A mutant is broken code, so it runs in a bwrap jail with no systemd, no
   sockets of the desktop, no other processes in sight and only `mutants/` writable.
 - `ruff check .` clean; `shellcheck probes/*.sh mcp/*.sh tests/*.sh` clean.
 - Lua: `luajit -bl fsoctl/bridge/fso_harness_bridge/data/scripts/fsoharness.lua > /dev/null` for a

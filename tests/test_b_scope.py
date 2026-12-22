@@ -1,7 +1,7 @@
 """scope.stop on a scope that will not die politely (QA SL-4 / CR-1 / SF-4), and scope states.
 
 The tests marked needs_systemd start REAL systemd user scopes, so they are the live_systemd tier and
-not in the default run, which cannot reach systemd (conftest, the seal). They never touch the game
+not in the default run, which cannot reach systemd (tests/seal.py). They never touch the game
 folder and use a slice of the test process's own (conftest own_slice). Each scope is bounded by
 RuntimeMaxSec=60.
 """
@@ -11,15 +11,18 @@ import shutil
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
 
 from fsoctl import build, scope, session
 from fsoctl.errors import EXIT_ENGINE, EXIT_LAUNCH, EXIT_REFUSED, EXIT_TIMEOUT, HarnessError
+from tests import conftest, seal
 
 # these test the scope functions themselves (issue #87's tripwire leaves them alone)
 pytestmark = pytest.mark.real_scope
+_LOCK_DIR = scope._lock_dir         # the real one: conftest's own_slice replaces it in every test
 
 
 def _user_manager_up() -> bool:
@@ -35,14 +38,15 @@ def _user_manager_up() -> bool:
 
 @pytest.fixture
 def user_manager():
-    """Skip the test where no user manager answers. Asked when the test runs, not at import:
-    during collection the run is still sealed."""
+    """Fail where no user manager answers. Asked when the test runs, not at import: only then is
+    the seal lifted. WHY not skip: these run only when asked for, and a skip would also be what a
+    seal that no longer lifts looks like: a green run that tested nothing."""
     if not _user_manager_up():
-        pytest.skip("needs a systemd user manager")
+        pytest.fail(f"no systemd user manager answers in {os.environ.get('XDG_RUNTIME_DIR')}")
 
 
 def needs_systemd(test):
-    """Mark `test` as one that starts real scopes (live_systemd), skipped without systemd."""
+    """Mark `test` as one that starts real scopes (live_systemd)."""
     return pytest.mark.live_systemd(pytest.mark.usefixtures("user_manager")(test))
 
 
@@ -220,9 +224,8 @@ def test_two_starts_do_not_set_the_limit_at_once(monkeypatch, tmp_path):
 
 
 def test_the_lock_is_in_the_users_runtime_folder(monkeypatch):
-    monkeypatch.undo()                  # own_slice's stand-in
     monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/7")
-    assert scope._lock_dir() == Path("/run/user/7")
+    assert _LOCK_DIR() == Path("/run/user/7")
 
 
 @pytest.mark.parametrize("fails", [{"show": 1}, {"sets": 1}])
@@ -328,6 +331,53 @@ def test_past_the_shared_limit_the_run_that_grew_goes_and_the_small_one_stays(mo
                            capture_output=True, timeout=10, check=False)
         for p in procs:
             p.wait(timeout=10)
+
+
+def _reloads() -> str:
+    """When the user's systemd last read its units: any reload moves it (manager.c,
+    manager_reloading_start; checked in 262.2)."""
+    return subprocess.run(["systemctl", "--user", "show", "-p", "UnitsLoadTimestampMonotonic"],
+                          capture_output=True, text=True, timeout=10, check=True).stdout
+
+
+@needs_systemd
+def test_a_scopes_whole_life_and_its_cleanup_never_make_systemd_reload(tmp_path):
+    # what logged the user out on 2026-12-21, asked of the real systemd: limit, start, stop, forget
+    before, unit = _reloads(), f"fso-harness-btest{os.getpid()}r"
+    proc = scope.start(unit, ["sleep", "60"], dict(os.environ), tmp_path / "log",
+                       ["RuntimeMaxSec=60"])
+    limit = Path(seal.real_runtime_dir()) / "systemd" / "user.control" / f"{scope.SLICE}.d"
+    try:
+        assert list(limit.iterdir())              # so this is the folder systemd uses
+        assert scope.is_active(unit)
+    finally:
+        scope.stop(unit)
+        proc.wait(timeout=10)
+        conftest.forget_slice(scope.SLICE, seal.real_runtime_dir())
+    assert not limit.exists()
+    assert _reloads() == before
+
+
+@pytest.mark.parametrize("ended, active, said", [
+    (None, [False, True], None),
+    (3, [False], "exited with status 3"),
+    (None, [False] * 99, "did not become active")])
+def test_start_waits_until_systemd_knows_the_scope(monkeypatch, tmp_path, ended, active, said):
+    # stands in for systemd, so the default run covers what start() makes of its answers
+    answers = iter(active)
+    monkeypatch.setattr(scope, "command", lambda unit, props: ["systemd-run", unit, *props])
+    monkeypatch.setattr(scope, "is_active", lambda unit: next(answers))
+    monkeypatch.setattr(scope, "_START_TIMEOUT", 0.3)
+    child = types.SimpleNamespace(poll=lambda: ended, returncode=ended)
+    ran = []
+    monkeypatch.setattr(scope.subprocess, "Popen", lambda cmd, **kw: ran.append(cmd) or child)
+    if said is None:
+        assert scope.start("u", ["true"], dict(os.environ), tmp_path / "log", ["P=1"]) is child
+    else:
+        with pytest.raises(HarnessError, match=said) as e:
+            scope.start("u", ["true"], dict(os.environ), tmp_path / "log", ["P=1"])
+        assert e.value.code == EXIT_LAUNCH
+    assert ran == [["systemd-run", "u", "P=1", "true"]]
 
 
 def _until(true, seconds=15):

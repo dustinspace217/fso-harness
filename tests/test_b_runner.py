@@ -4,7 +4,6 @@ The SIGTERM tests run the real runner as a child process with a stand-in "engine
 that sleeps) and a real Xvfb, as the unit tier: no game data, no scope, bounded waits, and every
 process is killed in a finally block.
 """
-import contextlib
 import os
 import socket
 import dataclasses
@@ -20,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from fsoctl import launcher, runner, session
+from tests import conftest
 
 _REPO = Path(__file__).resolve().parent.parent
 
@@ -129,14 +129,12 @@ def _run_and_terminate(tmp_runtime, sess, marker: bool,
         rec = session.load(sess.id)
         assert rec.status == "running", "runner never started the stand-in engine"
         proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=30) == 143
+        assert conftest.exit_code(proc, 30) == 143
         xvfb_pid = session.load(sess.id).xvfb_pid
         xvfb_gone = _gone_within(xvfb_pid, 5) if expect_xvfb else xvfb_pid is None
     finally:
         # Normally nothing is left; ProcessLookupError then is the expected outcome.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait(timeout=10)
+        conftest.end_group(proc)
     return session.load(sess.id), xvfb_gone
 
 
@@ -301,15 +299,13 @@ def test_the_runner_ends_the_run_itself_at_its_runtime_limit(tmp_runtime, tmp_pa
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             start_new_session=True)
     try:
-        assert proc.wait(timeout=30) == 143
+        assert conftest.exit_code(proc, 30) == 143
         got = session.load(s.id)
         assert got.ended_by == "runtime_limit" and got.status == "exited"
         assert got.exit_info["signal"] == "SIGTERM"      # the stand-in got the polite stop
         assert _gone_within(got.xvfb_pid, 5), "Xvfb outlived its runner"
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait(timeout=10)
+        conftest.end_group(proc)
 
 
 def test_a_stop_while_the_engine_registers_still_reaps_it(tmp_runtime, sigmask, monkeypatch):

@@ -22,7 +22,7 @@ fsoctl = ["bridge/**/*"]
 [tool.mutmut]
 # Mutation testing (workspace QA): mutate the package, run the unit tier. ONLY through its jail,
 # `bounded-run tests/mutate.sh <names>`: a mutant is broken code, and on 2026-12-21 mutation runs
-# made systemd stop the user's desktop (tests/conftest.py, the seal, refuses them outside it).
+# made systemd stop the user's desktop (tests/seal.py refuses them outside it).
 source_paths = ["fsoctl"]
 # Files the unit tier reads as fixtures (tests/test_d_docs.py, test_guide.py, test_examples.py,
 # test_network_default.py reads mcp/server.py, test_sound.py reads pytest.ini, test_census.py

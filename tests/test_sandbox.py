@@ -12,7 +12,6 @@ Three groups:
   records unchanged), since a write inside the sandbox's private /tmp "succeeds" harmlessly.
   Needs bwrap and Xvfb; skipped without them.
 """
-import contextlib
 import json
 import os
 import shutil
@@ -28,7 +27,7 @@ import pytest
 from fsoctl import cli, launcher, runner, sandbox, session
 from fsoctl.errors import EXIT_LAUNCH, EXIT_REFUSED, EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
-from tests import conftest
+from tests import conftest, seal
 
 _REPO = Path(__file__).resolve().parent.parent
 # The sandbox's command line is prlimit -> keyctl -> bwrap (sandbox.py), so all three must be
@@ -540,12 +539,10 @@ def _run_hostile(tmp_runtime: Path, tmp_path: Path, runtime: str) -> tuple:
         rec = session.load(s.id)
         out = json.loads(probe.read_text())
         proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=40) == 143
+        assert conftest.exit_code(proc, 40) == 143
     finally:
         if proc is not None:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=10)
+            conftest.end_group(proc)
         for kid in cfg["keys"].values():
             subprocess.run(["keyctl", "unlink", kid], capture_output=True, timeout=5, check=False)
         final = session.load(s.id)
@@ -568,7 +565,7 @@ def test_hostile_engine_reaches_nothing_outside_its_sandbox(tmp_runtime, tmp_pat
     if runtime == "production":
         # named outright: the run is sealed (conftest), so the default would lead nowhere, and
         # putting XDG_RUNTIME_DIR back would give the test the user's systemd too
-        monkeypatch.setenv("FSO_HARNESS_RUNTIME", f"{conftest.real_runtime_dir()}/fso-harness")
+        monkeypatch.setenv("FSO_HARNESS_RUNTIME", f"{seal.real_runtime_dir()}/fso-harness")
     out, cfg, rec, final, run, before = _run_hostile(tmp_runtime, tmp_path, runtime)
     # Network: loopback only, and nothing outside reachable.
     assert out["interfaces"] == ["lo"]
@@ -1015,11 +1012,9 @@ def test_the_watchdog_ends_a_session_whose_prefs_outgrow_the_cap(tmp_runtime, tm
         proc = subprocess.Popen([sys.executable, "-m", "fsoctl.runner", s.id], env=env,
                                 stdout=runner_log, stderr=runner_log, start_new_session=True)
     try:
-        rc = proc.wait(timeout=60)              # the watchdog ends it; nothing else would
+        rc = conftest.exit_code(proc, 60)              # the watchdog ends it; nothing else would
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait(timeout=10)
+        conftest.end_group(proc)
     final = session.load(s.id)
     log = (session.run_dir(s) / "runner.log").read_text()
     assert final.ended_by == "disk_limit", (rc, final.ended_by, final.exit_info, log[-500:])

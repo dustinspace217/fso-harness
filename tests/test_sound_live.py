@@ -98,7 +98,7 @@ def _until(check):
 def _openal():
     """The libopenal to test: the one FSO_BIN loads when set, else the system's."""
     if os.environ.get("FSO_BIN"):
-        return sound._openal_lib(os.environ["FSO_BIN"])
+        return sound._openal_lib(os.environ["FSO_BIN"], None, os.getcwd())
     for lib in ("/usr/lib64/libopenal.so.1", "/usr/lib/x86_64-linux-gnu/libopenal.so.1"):
         if Path(lib).exists():
             return lib
@@ -147,7 +147,7 @@ def test_the_devices_fso_names_are_the_session_sink_and_it_never_falls_back(sink
         for guard in ("node.dont-reconnect", "node.dont-fallback", "node.dont-move"):
             assert s["props"].get(guard) == "true", (guard, s["props"])
     # The sink goes away under a playing engine: silence, never the default devices.
-    sound._pactl("unload-module", str(sink))
+    assert sound.remove_sink(sink, SID) is None    # only while the index is still ours
     assert _until(lambda: not [s for s in _streams(p.pid) if s["device"] == name])
     time.sleep(1.0)                 # time for a session manager to move a stream, if it would
     assert p.poll() is None
@@ -185,7 +185,7 @@ def test_an_alsa_child_of_the_engine_plays_into_the_session_sink_or_not_at_all(s
     assert _linked(p.pid)
     assert [s["device"] for s in _streams(p.pid)] == [sound.sink_name(SID)]
     p.kill()
-    sound._pactl("unload-module", str(sink))
+    assert sound.remove_sink(sink, SID) is None    # only while the index is still ours
     late = engine_like(argv)
     try:          # fails, or plays nowhere (QA WP-3): either way on no device
         assert late.wait(timeout=_WAIT) != 0
