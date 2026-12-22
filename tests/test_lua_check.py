@@ -9,12 +9,13 @@ import json
 import ntpath
 import os
 import posixpath
+import time
 
 from pathlib import Path
 
 import pytest
 
-from fsoctl import docs, game, lua_check, session
+from fsoctl import docs, game, lua_check, lua_types, session
 from fsoctl.errors import EXIT_REFUSED, HarnessError
 
 API = {"version": 2, "elements": [
@@ -652,7 +653,8 @@ def _lib(name, *children, short=""):
     return {"type": "library", "name": name, "shortName": short, "children": list(children)}
 
 
-def _index(kind):
+def _index(*kinds):
+    kind = kinds[0] if len(kinds) == 1 else {"type": "alternative", "elements": list(kinds)}
     return {"type": "function", "name": "__indexer", "returnType": "event", "children": [],
             "parameters": [[{"name": "Index", "type": kind}]]}
 
@@ -663,8 +665,8 @@ API_N = {"version": 2, "elements": [
     _lib("UserInterface", _lib("MultiGeneral", _lib("NetPlayers", _index("number")),
                                {"type": "property", "name": "StatusText", "children": []},
                                {"type": "function", "name": "getNetGame"}), short="ui"),
-    _lib("Base", _lib("GameEvents", _index("number/string")), short="ba"),
-    _lib("Mission", _lib("Ships", _index("number/string")), _lib("Weapons", _index("number")),
+    _lib("Base", _lib("GameEvents", _index("number", "string")), short="ba"),
+    _lib("Mission", _lib("Ships", _index("number", "string")), _lib("Weapons", _index("number")),
          short="mn")]}
 
 
@@ -679,7 +681,7 @@ def test_every_level_of_the_reference_is_read():
     assert lua_check.api_names(API_N) == {
         "UserInterface", "ui", "MultiGeneral", "NetPlayers", "StatusText", "getNetGame", "Base",
         "ba", "GameEvents", "Mission", "mn", "Ships", "Weapons", "__indexer"}
-    assert lua_check.name_lists(API_N) == {"GameEvents", "Ships"}
+    assert lua_check.list_names(lua_types.Api(API_N), []) == {"GameEvents", "Ships"}
 
 
 @pytest.mark.parametrize("code", [
@@ -697,12 +699,37 @@ def test_working_code_on_nested_libraries_and_lists_passes(nested, code):
     ("local b = ui.MultiGeneral.Bogus", ".Bogus"), ("ui.MultiGeneral:bogus()", ":bogus()"),
     ("local w = mn.Weapons.Alpha", ".Alpha"),                    # that list takes numbers only
     ("local s = mn.Ships[1].Bogus", ".Bogus"),                   # a ship, not the list
-    ("local e = ba.GameEvents e = f() return e.Bogus", None),    # one of two: not judged by this
     ("local e = ba.GameEvents[1] return e.Bogus", ".Bogus"),
-    ("local e = ba.GameEvents local e = ui.MultiGeneral return e.Bogus", ".Bogus")])
+    ("local e = ba.GameEvents e = f() return e.Bogus", ".Bogus"),       # set to a list, not only
+    ("local e = f() e = ba.GameEvents return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents local e = ba.GameEvents[1] return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents e = ui.MultiGeneral.StatusText return e.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents local e = ui.MultiGeneral return e.Bogus", ".Bogus"),
+    ("local a, e = ba.GameEvents, f() return e.Bogus", ".Bogus"),       # whose value is whose?
+    ("return ba.GameEvents.Fine.Bogus", ".Bogus")])
 def test_a_wrong_name_beside_a_list_is_still_refused(nested, code, word):
     found, _ = nested(code)
-    assert (len(found) == 1 and found[0].startswith(word)) if word else found == [], found
+    assert len(found) == 1 and found[0].startswith(word), found
+
+
+def test_the_message_offers_no_brackets_for_the_name_it_refused(nested):
+    # x["Misspelt"] aborts the engine as x.Misspelt does, and this check does not see it
+    (found,), _ = nested("return me.StatusTxt")
+    assert '["StatusTxt"]' not in found and "do not make a misspelt member safe" in found
+
+
+def test_a_list_variable_set_in_a_loaded_file_is_known(nested, tmp_path):
+    (tmp_path / "a.lua").write_text("Events = ba.GameEvents", encoding="utf-8")
+    code = f'dofile("{(tmp_path / "a.lua").as_posix()}") return Events.GS_EVENT_QUIT_GAME'
+    assert nested(code) == ([], [])
+
+
+def test_a_big_file_with_many_unknown_names_is_checked_in_one_pass(nested):
+    # it searched the whole text once for each use of an unknown name (QA WP-4)
+    code = "local e = ba.GameEvents\n" + "x = Other.Field\ny = e.GS_EVENT\n" * 20000
+    start = time.monotonic()
+    found, _ = nested(code)
+    assert len(found) == 1 and time.monotonic() - start < 10
 
 
 @pytest.mark.parametrize("code, word", [
