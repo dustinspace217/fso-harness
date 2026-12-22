@@ -246,7 +246,9 @@ reading `events` yourself. `compare` and `replay` take the file too (`--checks F
 `checks_file`): `compare`'s reply then has the verdict on each run under `checks`, `a` and `b`,
 and it does not change the comparison's own; `replay`'s has the new run's so far, usually with
 `final: false`, since that session still runs (ask `checks <id>` again later). A run that could
-not be judged has an `error` there instead.
+not be judged has an `error` there instead. A `compare` that itself ends in an error has no
+`checks`: run `checks` on the ids in the error's details (`finished`, and `id` for the run that
+failed).
 
 A check file is a JSON list of checks:
 ```json

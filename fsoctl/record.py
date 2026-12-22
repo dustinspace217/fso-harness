@@ -640,7 +640,7 @@ def _cfg_replay(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-sound", action="store_true",
                    help="replay a --sound recording silent (when its sound cannot start)")
     p.add_argument("--checks", metavar="FILE", help="a check file (guide checks): the reply also "
-                   "has its verdict on the new run so far (it is still running)")
+                   "has its verdict on the new run so far")
 
 
 @register("replay", "launch a new session and re-issue a recorded session's actions", _cfg_replay)
@@ -653,5 +653,10 @@ def _cli_replay(args: argparse.Namespace) -> dict:
     out = replay(args.source_id, args.speed, args.binary, args.renderer, args.align,
                  sound=False if args.no_sound else None)
     if wanted is not None:
-        out["checks"] = checks.of_runs(wanted, {"new": out["id"]})["new"]
+        try:
+            out["checks"] = checks.judge_or_error(out["id"], wanted)
+        except BaseException:       # cancelled: nobody gets the id, so the session must not stay
+            from . import launcher  # noqa: PLC0415 - launcher imports channel imports record
+            launcher._stop_on_cancel(out["id"])
+            raise
     return out

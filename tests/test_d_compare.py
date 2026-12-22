@@ -306,7 +306,7 @@ def test_a_failed_comparison_names_the_run_and_keeps_the_other_ones_warnings(fak
     with pytest.raises(HarnessError) as e:
         compare.compare("/a", "/b", {}, [{"snapshot": "t"}])
     assert e.value.details == {"id": "s2", "run": "b", "launch_warnings": [
-        "a: seed 7 was not passed", "b: software"]}
+        "a: seed 7 was not passed", "b: software"], "finished": {"a": "s1"}}
     with pytest.raises(HarnessError) as e:
         compare.renderer_compare("/a", {}, [{"snapshot": "t"}])
     assert e.value.details["run"] == "vulkan"
@@ -324,6 +324,7 @@ def test_a_failed_comparison_names_the_run_and_keeps_the_other_ones_warnings(fak
                             lambda *a, warned=warned: {**through(*a), "warnings": warned})
         with pytest.raises(HarnessError, match="magick compare failed") as e:
             _compare()
+        assert set(e.value.details.pop("finished")) == {"a", "b"}   # their ids (issue #93)
         assert e.value.details == want
 
 
@@ -530,8 +531,25 @@ def test_compare_checks_gives_a_verdict_on_each_run(monkeypatch, tmp_path):
     out = compare._cli_compare(_compare_args(checks=str(path)))
     assert out == {"a": "s1", "b": "s2", "identical_within_tolerance": True,
                    "checks": {"a": {"id": "s1", "verdict": "failed"},
-                              "b": {"id": "s2", "error": "no log", "hint": "launch again"}}}
+                              "b": {"id": "s2", "error": "no log", "hint": "launch again",
+                                    "code": EXIT_REFUSED, "details": {}}}}
     assert asked == [(s, [{"name": "n", "forbid": {"kind": "death"}}]) for s in ("s1", "s2")]
+
+
+def test_a_failed_comparison_names_the_runs_that_were_through(monkeypatch):
+    # issue #93: with them the caller can still run `checks` on a run that finished
+    def once(binary, launch, steps, renderer):
+        if binary == "/b":
+            raise HarnessError(EXIT_ENGINE, "engine gone", "", {"id": "s2"})
+        return {"id": "s1", "snapshots": {}}
+    monkeypatch.setattr(compare, "_run_once", once)
+    with pytest.raises(HarnessError) as e:
+        compare._run_both({"a": ("/a", "opengl"), "b": ("/b", "opengl")}, {}, [], {})
+    assert e.value.details["finished"] == {"a": "s1"}
+    assert (e.value.details["id"], e.value.details["run"]) == ("s2", "b")
+    with pytest.raises(HarnessError) as e:
+        compare._run_both({"a": ("/b", "opengl"), "b": ("/a", "opengl")}, {}, [], {})
+    assert "finished" not in e.value.details
 
 
 def test_compare_refuses_a_bad_check_file_before_any_launch(monkeypatch, tmp_path):

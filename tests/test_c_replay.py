@@ -3,6 +3,7 @@ TA-8). launcher.launch / launcher.stop are stubbed: these are unit tests of repl
 import argparse
 import os
 import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -352,6 +353,43 @@ def test_replay_checks_gives_the_new_runs_verdict(tmp_runtime, monkeypatch, tmp_
                         lambda sid, wanted: {"id": sid, "final": False, "checks": len(wanted)})
     assert record._cli_replay(args) == {"id": "s2", "replayed": 3,
                                         "checks": {"id": "s2", "final": False, "checks": 1}}
+
+
+@pytest.mark.parametrize("error, said", [
+    (HarnessError(EXIT_REFUSED, "no log", "h"), "no log"), (OSError("gone"), "OSError: gone"),
+    (subprocess.TimeoutExpired("systemctl", 10), "TimeoutExpired: "),
+    (TypeError("unhashable type"), "TypeError: unhashable type")])
+def test_a_replay_that_cannot_be_judged_still_says_what_it_did(tmp_runtime, monkeypatch, tmp_path,
+                                                               error, said):
+    out = _judged(monkeypatch, tmp_path, error)
+    assert (out["id"], out["replayed"]) == ("s2", 3)
+    assert out["checks"]["id"] == "s2"
+    assert out["checks"]["error"].startswith(said)
+    assert out["checks"]["hint"]
+
+
+def test_a_replay_cancelled_while_it_is_judged_stops_its_session(tmp_runtime, monkeypatch,
+                                                                 tmp_path):
+    # nobody gets the new id then, and the engine would hold a session slot
+    stopped = []
+    monkeypatch.setattr(launcher, "_stop_on_cancel", stopped.append)
+    with pytest.raises(SystemExit):
+        _judged(monkeypatch, tmp_path, SystemExit(143))
+    assert stopped == ["s2"]
+
+
+def _judged(monkeypatch, tmp_path, error):
+    """Run the replay verb with a check file and a judge that raises `error`."""
+    (tmp_path / "c.json").write_text('[{"name": "n", "forbid": {"kind": "death"}}]',
+                                     encoding="utf-8")
+
+    def judge(sid, wanted):
+        raise error
+    monkeypatch.setattr(record, "replay", lambda *a, **k: {"id": "s2", "replayed": 3})
+    monkeypatch.setattr(checks, "judge", judge)
+    return record._cli_replay(argparse.Namespace(
+        source_id="s1", speed=1.0, binary=None, renderer=None, align="time", require_seed=False,
+        no_sound=False, checks=str(tmp_path / "c.json")))
 
 
 def test_require_seed_names_the_real_reason(tmp_runtime, monkeypatch):

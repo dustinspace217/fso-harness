@@ -647,18 +647,19 @@ def run(sid: str, path: str) -> dict:
     return judge(sid, load(path))
 
 
-def of_runs(checks: list, runs: dict[str, str]) -> dict:
-    """Return {label: judge()'s answer} for `runs`, {label: session id}; for `--checks` on compare
-    and replay (issue #93). A run that cannot be judged gives {"id", "error", "hint"}: the
-    comparison or replay is done by then, and its result must not be lost with the verdict."""
-    out = {}
-    for label, sid in runs.items():
-        try:
-            out[label] = judge(sid, checks)
-        except (HarnessError, OSError) as e:
-            out[label] = {"id": sid, "error": getattr(e, "message", str(e)),
-                          "hint": getattr(e, "hint", "")}
-    return out
+def judge_or_error(sid: str, checks: list) -> dict:
+    """Return judge()'s answer, or {"id", "error", "hint", ...} for a run that cannot be judged;
+    for `--checks` on compare and replay (issue #93), whose own work is done by then: its result,
+    and the id of a replay that still runs, must not be lost with the verdict. Hence every
+    Exception: systemctl can time out (TimeoutExpired), and a build under test writes the log."""
+    try:
+        return judge(sid, checks)
+    except HarnessError as e:
+        return {"id": sid, "error": e.message, "hint": e.hint, "code": e.code,
+                "details": e.details}
+    except Exception as e:
+        return {"id": sid, "error": f"{type(e).__name__}: {e}",
+                "hint": "run `checks` on this id again"}
 
 
 def judge(sid: str, checks: list) -> dict:

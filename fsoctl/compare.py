@@ -436,7 +436,8 @@ def _run_both(runs: dict[str, tuple[str, str]], launch: dict, steps: list,
               tol: dict) -> tuple[dict, dict, dict]:
     """Run the scenario for each of the two runs {name: (binary, renderer)}, in order, and diff
     them; return both results and the diffs. An error's details say which run it ended ("run"; none
-    when both were through), and carry the warnings of every launch so far (issue #31)."""
+    when both were through) and the ids of the runs that were through ("finished"), and carry the
+    warnings of every launch so far (issue #31)."""
     done: dict[str, dict] = {}
     try:
         for name, (binary, renderer) in runs.items():
@@ -445,6 +446,8 @@ def _run_both(runs: dict[str, tuple[str, str]], launch: dict, steps: list,
         return a, b, _diff_runs(a, b, tol)
     except HarnessError as e:
         failed = next((name for name in runs if name not in done), None)
+        if done:
+            e.details["finished"] = {name: r["id"] for name, r in done.items()}
         if failed:
             e.details["run"] = failed
             done[failed] = {"warnings": e.details.pop("launch_warnings", None)}
@@ -579,7 +582,7 @@ def _cli_compare(args: argparse.Namespace) -> dict:
     out = compare(args.a, args.b, launch, steps,
                   {"pos": args.pos_tol, "hull": args.hull_tol, "image": args.image_tol})
     if wanted is not None:
-        out["checks"] = checks.of_runs(wanted, {"a": out["a"], "b": out["b"]})
+        out["checks"] = {run: checks.judge_or_error(out[run], wanted) for run in ("a", "b")}
     return out
 
 

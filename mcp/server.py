@@ -574,9 +574,9 @@ def replay(source_id: str, speed: float = 1.0, binary: str | None = None,
     recorded session did. require_seed: refuse an unseeded recording or a build without -seed;
     a multiplayer recording is refused. A --sound recording replays with sound; no_sound=true
     replays it silent. released_late: held actions that ran late or not at all; null when that
-    could not be read, and released_late_unread when the list may be short. checks_file: `checks`
-    has its verdict on the new run so far (final=false: it still runs; ask the checks tool
-    later)."""
+    could not be read, and released_late_unread when the list may be short. checks_file
+    (absolute path): `checks` has its verdict on the new run so far; final=false: it can still
+    change, ask the checks tool later."""
     return _ctl("replay", f"--speed={speed}", *_opt("binary", binary),
                 *_opt("renderer", renderer), f"--align={align}",
                 *_opt("require-seed", require_seed), *_opt("no-sound", no_sound),
@@ -829,8 +829,9 @@ def compare(a: str, b: str, steps_file: str, launch: str = "{}", pos_tol: float 
     you do not trust put "network": "sandbox" in launch; without it both run outside the sandbox.
     identical_within_tolerance needs matching snapshots, goals/events and image difference.
     `warnings`: what each launch warned about, "a: " or "b: " in front. require_seed: refuse a
-    build that cannot take the shared seed, before any launch. checks_file (guide checks):
-    `checks` has its verdict on each run, a and b; it does not change the comparison's own."""
+    build that cannot take the shared seed, before any launch. checks_file (absolute path;
+    guide checks): `checks` has its verdict on each run, a and b; it does not change the
+    comparison's own."""
     return _ctl("compare", f"--a={a}", f"--b={b}", f"--steps={steps_file}", f"--launch={launch}",
                 f"--pos-tol={pos_tol}", f"--hull-tol={hull_tol}", f"--image-tol={image_tol}",
                 *_opt("require-seed", require_seed), *_opt("checks", checks_file), timeout=7200)

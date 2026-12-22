@@ -142,7 +142,8 @@ for fn_name, kwargs in CASES.items():
         raise AssertionError(f"{fn_name}: {argv} does not parse: {e}") from e
     # Each plain value must land in the parser field of the same name (QA TA2-11): a tool that
     # swapped x and y, or mission and mods, would still parse but act on the wrong thing.
-    for name, value in kwargs.items():
+    for param, value in kwargs.items():
+        name = {"checks_file": "checks", "steps_file": "steps"}.get(param, param)
         if name in ns and isinstance(value, (str, int, float)) and not isinstance(value, bool):
             got = ns[name]
             same = (float(got) == float(value) if isinstance(value, (int, float))
