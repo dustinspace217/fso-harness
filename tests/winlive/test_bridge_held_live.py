@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -21,6 +22,16 @@ with bridge_install.keep_open(Path(sys.argv[1])):
 """
 
 
+def _line(process):
+    """Return the next line `process` prints; "" when it says nothing for 30 s (it is ended)."""
+    timer = threading.Timer(30, process.kill)
+    timer.start()
+    try:
+        return process.stdout.readline().strip()
+    finally:
+        timer.cancel()
+
+
 @pytest.mark.parametrize("ends", ["by itself", "killed"])
 def test_a_bridge_another_process_holds_is_not_replaced(tmp_path, tmp_runtime, monkeypatch,
                                                         child_env, ends):
@@ -34,7 +45,7 @@ def test_a_bridge_another_process_holds_is_not_replaced(tmp_path, tmp_runtime, m
     holder = subprocess.Popen([sys.executable, "-c", HOLD, str(fs2)], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, env=child_env)
     try:
-        assert holder.stdout.readline().strip() == "held"
+        assert _line(holder) == "held"
         # the same version goes on beside it, and can be held twice
         assert bridge_install.install(fs2)["updated"] is False
         bridge_install.keep_open(fs2).close()
@@ -50,7 +61,7 @@ def test_a_bridge_another_process_holds_is_not_replaced(tmp_path, tmp_runtime, m
         else:
             holder.stdin.write("\n")
             holder.stdin.flush()
-        holder.wait(timeout=30)
+        assert (holder.wait(timeout=30) == 0) == (ends == "by itself")
         assert bridge_install.install(fs2)["updated"] is True
         assert lua.read_text(encoding="utf-8") != "-- another version"
     finally:
@@ -83,7 +94,7 @@ def test_the_engine_holds_the_bridge_when_its_runner_has_died(tmp_path, tmp_runt
     lua = fs2 / paths.BRIDGE_MOD / "data" / "scripts" / "fsoharness.lua"
     runner = subprocess.Popen([sys.executable, "-c", RUNNER, str(fs2)], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, env=child_env)
-    engine = int(runner.stdout.readline())
+    engine = int(_line(runner))
     try:
         runner.kill()
         runner.wait(timeout=30)

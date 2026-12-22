@@ -18,7 +18,7 @@ from fsoctl.launcher import LaunchRequest
 
 def _fs2(tmp_runtime, monkeypatch):
     """Point FS2PATH at an empty game folder and make the bridge install a no-op."""
-    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2: {"updated": False})
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2, *_: {"updated": False})
     game = tmp_runtime.parent / "FS2"
     game.mkdir()
     monkeypatch.setenv("FS2PATH", str(game))
@@ -104,7 +104,7 @@ def test_launch_result_and_status_report_web_panel(tmp_runtime, monkeypatch):
     srv = _standalone()
     _alive(monkeypatch, srv)
     want = {"port": srv.web_port, "user": srv.web_user, "password": srv.web_password}
-    monkeypatch.setattr(launcher, "_start", lambda req: (srv, False))
+    monkeypatch.setattr(launcher, "_start", lambda req, *_: (srv, False))
     monkeypatch.setattr(launcher, "_wait_ready", lambda req, sid: {})
     monkeypatch.setattr(launcher, "web_panel_up", lambda sess, wait=0.0: True)
     out = launcher.launch(LaunchRequest(binary="/bin/true", match=srv.match, role="standalone"))
@@ -129,7 +129,7 @@ def test_web_password_not_in_audit_or_journal(tmp_runtime, monkeypatch):
     _alive(monkeypatch)
     srv = _standalone()
     _alive(monkeypatch, srv)
-    monkeypatch.setattr(launcher, "_start", lambda req: (srv, False))
+    monkeypatch.setattr(launcher, "_start", lambda req, *_: (srv, False))
     monkeypatch.setattr(launcher, "_wait_ready", lambda req, sid: {})
     monkeypatch.setattr(launcher, "web_panel_up", lambda sess, wait=0.0: True)
     monkeypatch.setattr(launcher, "listening", lambda s: True)

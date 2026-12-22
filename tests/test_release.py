@@ -234,7 +234,7 @@ def test_the_launch_records_the_engine_and_still_the_path_it_was_given(tmp_path,
     fs2 = tmp_path / "FS2"
     fs2.mkdir()
     monkeypatch.setenv("FS2PATH", str(fs2))
-    monkeypatch.setattr(launcher.bridge_install, "install", lambda path: {"updated": False})
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda path, *_: {"updated": False})
     monkeypatch.setattr(launcher, "check_capacity", lambda: [])
     monkeypatch.setattr(launcher.scope, "state", lambda unit: "inactive")       # issue #87
     binary = make(tmp_path / "r")
@@ -323,7 +323,7 @@ def test_a_release_launched_with_sound_is_checked_by_its_engine(tmp_path, tmp_ru
     fs2 = tmp_path / "FS2"
     fs2.mkdir()
     monkeypatch.setenv("FS2PATH", str(fs2))
-    monkeypatch.setattr(launcher.bridge_install, "install", lambda path: {"updated": False})
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda path, *_: {"updated": False})
     monkeypatch.setattr(launcher, "check_capacity", lambda: [])
     monkeypatch.setattr(launcher.scope, "state", lambda unit: "inactive")       # issue #87
     monkeypatch.setattr(sound, "create_sink", lambda sid: 1)
@@ -370,7 +370,7 @@ def test_a_launch_finds_the_reference_api_docs_filed(tmp_path, tmp_runtime, monk
     fs2.mkdir()
     monkeypatch.setenv("FS2PATH", str(fs2))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    monkeypatch.setattr(launcher.bridge_install, "install", lambda path: {"updated": False})
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda path, *_: {"updated": False})
     monkeypatch.setattr(launcher, "check_capacity", lambda: [])
     exe = tmp_path / "fs2_open"
     exe.write_bytes(b"engine\0-seed\0")

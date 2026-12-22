@@ -169,11 +169,6 @@ def main(sid: str) -> int:
         s.runner_pid, s.runner_start = os.getpid(), procs.pid_start(os.getpid())
     sess = session.update(sid, mark_runner)
     run = session.run_dir(sess)
-    if (run / session.STOP_MARKER).exists():
-        # Told to stop before there is an engine (a launch cancelled in its first moments):
-        # start none. An engine with no window yet cannot be asked to close.
-        _record_exit(sid, None, "stop")
-        return ENDED_BY_HARNESS
     try:
         bridge = bridge_install.keep_open(Path(sess.fs2path))
     except (HarnessError, OSError) as e:        # no engine yet: nothing is running
@@ -181,6 +176,11 @@ def main(sid: str) -> int:
                      else f"the installed bridge could not be read: {e}")
     with bridge:
         os.set_inheritable(bridge.fileno(), True)       # the engine starts with close_fds=False
+        if (run / session.STOP_MARKER).exists():
+            # Told to stop before there is an engine (a launch cancelled in its first moments):
+            # start none. An engine with no window yet cannot be asked to close.
+            _record_exit(sid, None, "stop")
+            return ENDED_BY_HARNESS
         return _run_engine(sess, run, started)
 
 

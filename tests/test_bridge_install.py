@@ -1,10 +1,11 @@
+import contextlib
 import os
 from pathlib import Path
 
 import pytest
 
-from fsoctl import bridge_install, paths
-from fsoctl.errors import EXIT_REFUSED, HarnessError
+from fsoctl import bridge_install, paths, session
+from fsoctl.errors import EXIT_REFUSED, EXIT_TIMEOUT, HarnessError
 
 
 @pytest.fixture(autouse=True)
@@ -145,3 +146,26 @@ def test_a_bridge_replaced_while_the_session_starts_is_not_taken(tmp_runtime, tm
     if change == "edited":
         target.rename(tmp_path / "elsewhere")       # nothing is left open (Windows would refuse)
 
+
+@pytest.mark.parametrize("busy_files_refuse", [True, False])
+@pytest.mark.parametrize("current", [True, False])
+def test_a_launch_holds_the_bridge_from_inside_the_install_lock(tmp_runtime, tmp_path, monkeypatch,
+                                                                busy_files_refuse, current):
+    if current:
+        bridge_install.install(tmp_path)
+    monkeypatch.setattr(bridge_install.platform, "BUSY_FILES_REFUSE", busy_files_refuse)
+    keep_open, files = bridge_install.keep_open, []
+
+    def kept(fs2):
+        # another launch cannot come in between: the lock is still held
+        with pytest.raises(HarnessError) as e, \
+                session.file_lock(bridge_install._lock_path(fs2), 0):
+            pass
+        assert e.value.code == EXIT_TIMEOUT
+        files.append(keep_open(fs2))
+        return files[-1]
+    monkeypatch.setattr(bridge_install, "keep_open", kept)
+    with contextlib.ExitStack() as held:
+        assert bridge_install.install(tmp_path, held)["updated"] is not current
+        assert [f.closed for f in files] == ([False] if busy_files_refuse else [])
+    assert all(f.closed for f in files)

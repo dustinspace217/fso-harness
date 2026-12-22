@@ -16,13 +16,14 @@ FS2PATH/fso_harness_bridge, first in -mod), so a refresh is a takeover of shared
 - on Windows that list holds only the sessions of one runtime root and login, so each session also
   keeps a file of the folder open while it lives, its runner and its engine both (keep_open):
   Windows does not rename a folder with an open file in it, whoever asks, and lets go when the
-  processes end, however they end (tests/winlive/test_bridge_held_live.py; issue #94). A launch
-  that finds the bridge replaced before its runner came to hold it fails (keep_open's check);
+  processes end, however they end (tests/winlive/test_bridge_held_live.py; issue #94). The launch
+  itself holds it from the install until then;
 - the new copy is built in a temporary folder inside FS2PATH and renamed into place;
 - a folder of that name without the harness stamp is never deleted (it is not ours).
 WHY not a versioned folder per hash: the fixed folder name is assumed by -mod, channel_dir and the
 shadow folders, and old versions would pile up in the user's game folder (QA fix-wave ruling).
 """
+import contextlib
 import hashlib
 import os
 import shutil
@@ -84,9 +85,9 @@ def keep_open(fs2: Path) -> BinaryIO:
     """Open a file of the installed bridge for a session to hold while it lives, and return it.
 
     The version file, which every installed bridge has or it is not current. Raises EXIT_REFUSED
-    when the folder is not the bridge this harness ships: between a launch installing it and its
-    runner coming here, a launch from another runtime root may have replaced it. Looked at after
-    the file is open: from then on no launch can replace it (a file in it can still be edited).
+    when the folder is not the bridge this harness ships (its launch may have ended, and another
+    replaced it, before the runner came here). Looked at after the file is open: from then on no
+    launch can replace it (a file in it can still be edited).
     """
     target = fs2 / paths.BRIDGE_MOD
     changed = HarnessError(EXIT_REFUSED, f"the bridge in {target} was replaced or removed while "
@@ -102,6 +103,12 @@ def keep_open(fs2: Path) -> BinaryIO:
         held.close()
         raise
     return held
+
+
+def _hold_for_launch(fs2: Path, held: contextlib.ExitStack | None) -> None:
+    """Keep the bridge open until `held` closes; only where an open file stops a rename."""
+    if held is not None and platform.BUSY_FILES_REFUSE:
+        held.enter_context(keep_open(fs2))
 
 
 def _replace(fs2: Path, target: Path, version: str) -> None:
@@ -140,8 +147,12 @@ def _lock_path(fs2: Path) -> Path:
     return locks / f"bridge-{key}.lock"
 
 
-def install(fs2: Path) -> dict:
+def install(fs2: Path, held: contextlib.ExitStack | None = None) -> dict:
     """Ensure FS2PATH/fso_harness_bridge matches the shipped bridge; return path/version/updated.
+
+    held: a launch's own (launcher.launch). On Windows it then also keeps the bridge open, from
+    inside the lock until the launch ends, by which time the session's runner holds it: no other
+    launch can replace it in between.
 
     Raises EXIT_REFUSED when a refresh is needed but any harness scope is running (launch calls
     this before its own session's scope exists, so every listed scope is another session), when
@@ -152,6 +163,7 @@ def install(fs2: Path) -> dict:
     target = fs2 / paths.BRIDGE_MOD
     with session.file_lock(_lock_path(fs2), _LOCK_WAIT):
         if _current(target, version):
+            _hold_for_launch(fs2, held)
             return {"path": str(target), "version": version, "updated": False}
         busy = [u.removeprefix("fso-harness-").removesuffix(".scope")
                 for u in scope.active_units()]
@@ -167,4 +179,5 @@ def install(fs2: Path) -> dict:
                                f"{target} exists but was not installed by fso-harness (no {STAMP})",
                                "move or rename that folder; the harness needs this folder name")
         _replace(fs2, target, version)
+        _hold_for_launch(fs2, held)
     return {"path": str(target), "version": version, "updated": True}

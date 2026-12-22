@@ -317,7 +317,7 @@ def test_assign_port_skips_ports_used_by_live_sessions_only(tmp_runtime, monkeyp
 @pytest.mark.linux
 def test_prepare_writes_multi_cfg_and_switches(tmp_runtime, monkeypatch):
     _match_alive(monkeypatch)
-    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2: {"updated": False})
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2, *_: {"updated": False})
     game = tmp_runtime.parent / "FS2"       # fs2path() wants an existing folder
     game.mkdir()
     monkeypatch.setenv("FS2PATH", str(game))
@@ -635,7 +635,7 @@ def test_one_server_and_one_mission_per_match(tmp_runtime, monkeypatch):
 @pytest.mark.linux
 def test_multi_launch_switch_and_multi_cfg_for_every_role(tmp_runtime, monkeypatch):
     _match_alive(monkeypatch)
-    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2: {"updated": False})
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2, *_: {"updated": False})
     game = tmp_runtime.parent / "FS2"
     game.mkdir()
     monkeypatch.setenv("FS2PATH", str(game))
@@ -669,7 +669,7 @@ def test_a_standalone_is_told_it_compares_no_event_states(tmp_runtime, monkeypat
 
 def _captured_start(monkeypatch, tmp_runtime):
     """Stub scope.start to capture the runner argv; returns the dict it fills."""
-    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2: {"updated": False})
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2, *_: {"updated": False})
     game = tmp_runtime.parent / "FS2"
     game.mkdir(exist_ok=True)
     monkeypatch.setenv("FS2PATH", str(game))
@@ -1000,7 +1000,7 @@ def test_wait_for_players_is_refused_where_it_means_nothing(tmp_runtime, monkeyp
 @pytest.mark.parametrize("role, most", [("host", 12), ("client", 11)])   # a standalone takes one
 def test_wait_for_players_reaches_the_bridge(tmp_runtime, monkeypatch, role, most):
     _match_alive(monkeypatch)
-    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2: {"updated": False})
+    monkeypatch.setattr(launcher.bridge_install, "install", lambda fs2, *_: {"updated": False})
     game = tmp_runtime.parent / "FS2"
     game.mkdir()
     monkeypatch.setenv("FS2PATH", str(game))
@@ -1033,3 +1033,38 @@ def test_the_port_limits_are_themselves_allowed(port, ok):
     req = LaunchRequest(binary=BINARY, match="m0a1b2c3d", role="host", port=port)
     with contextlib.nullcontext() if ok else pytest.raises(HarnessError, match="is outside"):
         launcher._check_multi_values(req)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_launch_keeps_what_the_install_opened_until_it_returns(monkeypatch, fails):
+    # issue #94: on Windows bridge_install.install puts the open bridge file on this stack
+    noted = []
+
+    def start(req, held):
+        held.callback(noted.append, "let go")
+        return "a session", False
+
+    def rest(req, held):
+        launcher._start(req, held)
+        noted.append("the launch goes on")
+        if fails:
+            raise HarnessError(EXIT_LAUNCH, "stop here", "")
+        return {"id": "s1"}
+    monkeypatch.setattr(launcher, "_start", start)
+    monkeypatch.setattr(launcher, "_launch", rest)
+    with pytest.raises(HarnessError) if fails else contextlib.nullcontext():
+        launcher.launch(LaunchRequest(binary=BINARY))
+    assert noted == ["the launch goes on", "let go"]
+
+
+def test_both_ways_to_start_hand_the_install_that_stack(tmp_runtime, monkeypatch):
+    given = []
+
+    def start(req, held=None):
+        given.append(held)
+        raise HarnessError(EXIT_LAUNCH, "far enough", "")
+    monkeypatch.setattr(launcher, "_start", start)
+    for way in (launcher.launch, lambda req: launcher.run_to_exit(req, 5)):
+        with pytest.raises(HarnessError):
+            way(LaunchRequest(binary=BINARY))
+    assert [type(g) for g in given] == [contextlib.ExitStack] * 2

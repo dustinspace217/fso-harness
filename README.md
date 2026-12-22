@@ -30,8 +30,7 @@ agent (MCP client)  or  you (shell)
 
 - No daemon. Every call reads the session from disk, so any client can pick up any session.
 - The bridge mod is copied into your game folder as `fso_harness_bridge/` and refreshed when its
-  contents differ from the harness's copy (refused, with the ids, while another session is
-  running). Nothing else in your game folder is written, except scratch mods you create on
+  contents differ from the harness's copy (refused while another session is running). Nothing else in your game folder is written, except scratch mods you create on
   purpose (`fso_harness_scratch_<id>/`) and files you extract with `vp extract`.
 - Your own pilots, settings and missions are never used: each session has its own preferences
   folder and, on Linux, its own `HOME`/`XDG_*` folders inside its run folder (FSO's legacy
@@ -387,8 +386,7 @@ itself opens no port and adds no firewall rule.
   `FSO_HARNESS_RUNTIME` or from another login: each session keeps a file of it open, and
   Windows does not move a folder with an open file in it. A launch that needs another version of
   the bridge is refused until the session ends; one that needs the same version runs beside it.
-  In a session's first moments, before it holds the bridge, it is that session that fails and
-  says to launch again. Not covered: sessions of a harness older than this, and a game folder on
+  Not covered: sessions of a harness older than this, and a game folder on
   a network share used from more than one PC.
 - **A runtime folder outside your profile is as open as its parent folder.** The default
   folders are under your profile, which other accounts cannot read. Windows has no
