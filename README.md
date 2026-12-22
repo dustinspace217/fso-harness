@@ -468,7 +468,7 @@ reports them.
 
 | | |
 |---|---|
-| **Sessions** | `launch`, `status`, `stop`, `list`, `cleanup` |
+| **Sessions** | `launch`, `status`, `stop`, `list`, `cleanup`, `doctor` (what a workflow lacks on this machine, before you run it) |
 | **Startup stages** (launch flags, each independent) | `--skip-movies`, `--pilot chooser\|existing:NAME\|create:NAME`, `--dismiss-popups`, `--mission` (skips the main hall), `--campaign` (starts a campaign's current mission from the main hall; `events --kinds campaign` reports each handoff), `--skip-command-briefing` (also skips a fiction viewer, which comes before it), `--skip-briefing` (also the red alert screen) |
 | **Look** | `screenshot` (crop/scale), `log` (tail, grep, problems: warnings/errors/asserts/Lua errors), `state` (game state, mission time, player, ships with position/forward vector/hull/shields/target, goals, events) |
 | **Act** | `sexp` (eval / number / run), `pilot` (axes and fire for N mission seconds), `autopilot on\|off`, `time` (compression %, pause, resume), `keys`, `click`, `drag`, `scroll`, `answer_popup`, `lua` and `post_event` (only with `--allow-eval`, audited) |
