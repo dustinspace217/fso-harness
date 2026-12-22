@@ -152,6 +152,19 @@ for fn_name, kwargs in CASES.items():
         elif name in ns and isinstance(value, bool):   # a flag the tool dropped (QA TA-8)
             assert ns[name] is value, f"{fn_name}: {name}={value!r} landed as {ns[name]!r}"
 
+# telemetry's around form takes no hz, so it is a call of its own; a record's number is an int
+for around in ("collision", 17):
+    calls.clear()
+    server.telemetry(S, "read", seconds=2, around=around)
+    argv = calls[-1][0][calls[-1][0].index("--json"):]
+    ns = parser.parse_args(argv)
+    assert (ns.around, ns.seconds, ns.hz) == (str(around), 2.0, None), argv
+
+# ... which the SDK checks against the tool's schema before the function sees it
+tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+schema = getattr(tools["telemetry"], "inputSchema", None) or tools["telemetry"].input_schema
+assert {"type": "integer"} in schema["properties"]["around"]["anyOf"]
+
 # pilot with stop_on_collision left at its default must keep the stop on (QA TA-10): the loop
 # above only sees the False case, so a tool that always sent --no-stop-on-collision would pass.
 calls.clear()

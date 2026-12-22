@@ -496,14 +496,20 @@ def pilot(id: str, pitch: float = 0.0, heading: float = 0.0, bank: float = 0.0,
 
 
 @mcp.tool()
-def telemetry(id: str, action: str, seconds: float = 10.0, hz: float = 2.0) -> str:
+def telemetry(id: str, action: str, seconds: float | None = None, hz: float | None = None,
+              around: str | int | None = None) -> str:
     """Per-frame flight telemetry, OFF unless switched on: action on | off | read | clear.
     Turn it on only for runs that need flight-quality data (it costs work every frame). read
     returns a summary (aim error, % of frames within 3 degrees of the target, wiggle = turn-rate
-    sign flips per second, collisions) plus samples at `hz` (max 10) over the last `seconds`
-    (max 120), as compact arrays under one column list (aim/distance -1 = no target). Every
-    reply has `error` (an error switches it off) and `last_row_t` vs `now` (rows stopped)."""
-    return _ctl("telemetry", f"--seconds={seconds}", f"--hz={hz}", *_pos(id, action))
+    sign flips per second, collisions) plus samples at `hz` (2, max 10) over the last `seconds`
+    (10, max 120), as compact arrays under one column list (aim/distance -1 = no target). Every
+    reply has `error` (an error switches it off) and `last_row_t` vs `now` (rows stopped).
+    around: a kind (collision, death, player_lethal_hit...: the newest) or a record's `i` from
+    events; read then returns EVERY recorded frame within `seconds` (0.5, max 5) of it, at most 400
+    (rows_left_out counts the rest); no hz. Right after the event only the frames before it exist:
+    advance a second first."""
+    return _ctl("telemetry", *_opt("seconds", seconds), *_opt("hz", hz), *_opt("around", around),
+                *_pos(id, action))
 
 
 @mcp.tool()
