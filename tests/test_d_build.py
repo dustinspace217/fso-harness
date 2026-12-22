@@ -110,6 +110,21 @@ def test_oom_kill_is_named(tree, monkeypatch, text, rc):
     assert "all harness runs together" in r["note"]
 
 
+def test_a_build_refused_for_memory_leaves_the_last_log_and_stops_nothing(tree, monkeypatch):
+    wt, stopped = tree
+    _fake_run(monkeypatch, "the last build\n", 0)
+    log = Path(build.build(str(wt))["log"])
+
+    def full(unit, props):
+        raise HarnessError(EXIT_REFUSED, "no memory room for another run", "")
+    monkeypatch.setattr(scope, "command", full)
+    with pytest.raises(HarnessError) as e:
+        build.build(str(wt))
+    assert e.value.code == EXIT_REFUSED
+    assert log.read_text() == "the last build\n"
+    assert stopped == []
+
+
 def test_build_timeout_stops_the_scope(tree, monkeypatch):
     wt, stopped = tree
 

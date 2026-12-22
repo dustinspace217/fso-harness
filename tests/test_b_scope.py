@@ -212,6 +212,9 @@ def test_what_the_slice_holds_is_read_with_and_without_what_the_kernel_gives_bac
     _group(tmp_path, monkeypatch, f"anon 1\ninactive_file {300 * 1024}\nshmem {90 * 1024}\n"
                                   f"active_file {100 * 1024}\nslab_reclaimable {50 * 1024}\n")
     assert scope._slice_held_kb() == (900, 450)
+    asked = _systemctl(monkeypatch, "/x.slice")
+    scope._slice_held_kb()
+    assert asked == [["systemctl", "--user", "show", scope.SLICE, "-p", "ControlGroup", "--value"]]
     _systemctl(monkeypatch, "/gone.slice")          # ended between the two questions
     assert scope._slice_held_kb() == (0, 0)
     _systemctl(monkeypatch, "")                     # none runs
