@@ -1,6 +1,7 @@
 """Group D fix-wave tests for compare's verdict (QA SF-12, TA-9)."""
 import argparse
 import json
+import shutil
 import subprocess
 
 import pytest
@@ -371,6 +372,41 @@ def test_pictures_of_different_sizes_are_not_compared(tmp_path, monkeypatch):
     with pytest.raises(FileNotFoundError):
         compare.diff_images(a, str(tmp_path / "none.png"), "o.png")
     assert len(ran) == 3
+
+
+def test_how_imagemagick_is_called_and_what_its_exit_codes_mean(monkeypatch):
+    calls, ends = [], [(0, "0 (0)"), (1, "13107 (0.2)"), (2, " " + "x" * 300)]
+
+    def run(argv, **kw):
+        calls.append((argv, kw))
+        code, said = ends.pop(0)
+        return subprocess.CompletedProcess(argv, code, "", said)
+    monkeypatch.setattr(compare.subprocess, "run", run)
+    monkeypatch.setattr(compare, "_magick", lambda: "magick")
+    monkeypatch.setattr(compare, "_png_size", lambda path: None)        # no such files here
+    assert compare.diff_images("a.png", "b.png", "o.png")["mean_abs_diff"] == 0.0
+    assert compare.diff_images("a.png", "b.png", "o.png")["mean_abs_diff"] == 0.2   # 1: they differ
+    with pytest.raises(HarnessError) as e:
+        compare.diff_images("a.png", "b.png", "o.png")
+    assert (e.value.code, e.value.message) == (EXIT_LAUNCH, "magick compare failed: " + "x" * 200)
+    assert e.value.hint == "the screenshots are a.png and b.png"
+    assert calls == [(["magick", "compare", "-metric", "MAE", "a.png", "b.png", "o.png"],
+                      {"capture_output": True, "text": True, "timeout": compare._MAGICK_TIMEOUT,
+                       "check": False})] * 3
+
+
+@pytest.mark.skipif(shutil.which("magick") is None, reason="needs ImageMagick 7")
+def test_real_pictures(tmp_path):
+    def draw(name, size, grey):
+        path = str(tmp_path / name)
+        subprocess.run(["magick", "-size", size, f"xc:gray({grey}%)", path], check=True)
+        return path
+    a, lighter, half = draw("a.png", "8x6", 40), draw("b.png", "8x6", 60), draw("c.png", "4x6", 40)
+    out = str(tmp_path / "o.png")
+    assert compare.diff_images(a, a, out)["mean_abs_diff"] == 0
+    assert compare.diff_images(a, lighter, out)["mean_abs_diff"] == pytest.approx(0.2, abs=0.01)
+    assert compare._png_size(out) == (8, 6)
+    assert compare.diff_images(a, half, out)["sizes"] == [(8, 6), (4, 6)]
 
 
 def test_a_difference_in_size_is_said_and_is_never_identical(fake_runs, monkeypatch):
