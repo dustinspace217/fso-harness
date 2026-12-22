@@ -3564,9 +3564,11 @@ end
 
 -- How many of ship s's working guns have the ship with signature `sig` as their target. A big
 -- ship's guns pick targets of their own (turret_enemy_objnum, aiturret.cpp), so a cruiser can shell
--- a freighter while its own Target is something else, or nothing. A gun that is destroyed or locked
--- keeps its last target for good (the engine clears it only while it runs the gun: aicode.cpp
--- ai_process_subobjects, aiturret.cpp ai_turret_execute_behavior), so those do not count.
+-- a freighter while its own Target is something else, or nothing. The engine looks at a gun's target
+-- again only while it runs the gun (aicode.cpp ai_process_subobjects, aiturret.cpp
+-- ai_turret_execute_behavior), so one that is destroyed or locked keeps its last: those do not
+-- count. A ship told to play dead keeps its guns' targets and its own the same way, and nothing Lua
+-- can read tells that (its order is cleared with the others): the guide says so.
 local function turrets_on(s, sig)
 	local n = 0
 	for i = 1, #s do

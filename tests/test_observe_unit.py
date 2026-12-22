@@ -292,12 +292,17 @@ def test_sitrep_protect_names_the_ship_and_needs_a_bridge_that_knows_it(obs):
     answers.append({"protect": {}})
     cli.VERBS["sitrep"][2](cli.build_parser().parse_args(["sitrep", s.id, "--protect", "Iota 2"]))
     assert sent[-1][1]["protect"] == "Iota 2"
+    for limit in (1, observe._SITREP_MAX):               # both ends are allowed
+        observe.sitrep(s.id, radius=0.5, limit=limit)
+        assert sent[-1][1]["limit"] == limit
 
 
 @pytest.mark.parametrize("call", [lambda sid: observe.events(sid, since=-1),
                                   lambda sid: observe.events(sid, limit=0),
                                   lambda sid: observe.damage(sid, limit=501),
-                                  lambda sid: observe.sitrep(sid, radius=0)])
+                                  lambda sid: observe.sitrep(sid, radius=0),
+                                  lambda sid: observe.sitrep(sid, limit=0),
+                                  lambda sid: observe.sitrep(sid, limit=observe._SITREP_MAX + 1)])
 def test_read_verbs_refuse_bad_ranges(obs, call):
     s, sent, _, _ = obs
     with pytest.raises(HarnessError) as e:

@@ -124,8 +124,10 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   counts the attacker's working guns that have it as their target: a big ship's guns choose for
   themselves, and one that is destroyed or locked does not count. `dying` is a ship breaking up.
   `your_range` and `direction` say where each is from you. Unguided shots are not in it: `damage`
-  with the ship as target says who has hit it. In multiplayer another player who has selected the
-  ship is listed too, and a client's picture can lag or miss an attacker: ask the host's session.
+  with the ship as target says who has hit it. A ship the mission told to play dead keeps its last
+  target and stays listed. In multiplayer another player who has selected the ship is listed too,
+  and a client's picture can lag or miss an attacker: ask the session of the player who hosts; in a
+  game a standalone runs every player is a client, and no session has the full picture.
 - **Who hurt whom:** `damage` (optionally `target`), totals for this run of the mission.
   `available: false` means nothing feeds the ledger for this run, and `why` says which: the
   build has no On Ship Damage hook (FSO before 2026-11-07), or the session is a multiplayer
