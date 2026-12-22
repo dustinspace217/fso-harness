@@ -4838,6 +4838,90 @@ test("sitrep_lists_threats_incoming_and_the_player", function(W)
 	eq(#call(W, H, 2, "sitrep", { radius = 400 }).result.threats, 1, "radius")
 end)
 
+-- Issue #96: the threats to a ship that is not the player's. The player is at 0 looking along +z, the
+-- escort at z = 1000 looking the other way, and its threats are on both sides of it, so that near to
+-- one is not near to the other and ahead of one is behind the other.
+local function escort_world(W)
+	-- a ship whose # and [i] give its subsystems: guns[i] = { target or false, hull, locked }
+	local function armed(name, sig, extra, guns, axes)
+		local s = flyer(name, sig, extra, axes)
+		for i, g in ipairs(guns or {}) do
+			s[i] = stubs.handle({ Target = g[1] or stubs.ship("-").Target, HitpointsLeft = g[2] or 50,
+			                      TurretLocked = g[3] == true })
+		end
+		return s
+	end
+	local hostile = { Team = stubs.team("Hostile") }
+	local function at(z, extra)
+		local t = { Position = vec(0, 0, z) }
+		for k, v in pairs(extra or {}) do t[k] = v end
+		return t
+	end
+	local E = { me = armed("Alpha 1", 1) }
+	E.iota = armed("Iota 1", 2, at(1000, { HitpointsLeft = 30, HitpointsMax = 120,
+		Shields = { CombinedMax = 200, CombinedLeft = 50 } }), { { false } },
+		{ vec(-1, 0, 0), vec(0, 1, 0), vec(0, 0, -1) })
+	E.turncoat = armed("Beta 1", 3, at(-1500, { Team = stubs.team("Neutral"), Target = E.iota,
+		isDying = function() return true end }))
+	E.cruiser = armed("Mara", 4, at(3000, { Team = hostile.Team, Target = E.me }),
+		{ { E.iota }, { false }, { E.me }, { E.iota }, { E.iota, 0 }, { E.iota, 50, true } })
+	E.disarmed = armed("Mara 2", 5, at(900, hostile), { { E.iota, 0 }, { E.iota, 50, true } })
+	rawset(E.me, "Target", E.iota)           -- the player's own target does not make it a threat
+	W.ships = { E.me, E.iota, E.turncoat, E.cruiser, E.disarmed }
+	W.registry = { E.me, E.iota, E.turncoat, E.cruiser, E.disarmed, stubs.ship("Late 1") }
+	W.player = E.me
+	local function bomb(target, z, by) return shot(by, "Weapon", "Cyclops", { HomingObject = target,
+		Position = vec(0, 0, z), Physics = stubs.handle({ Velocity = vec(0, 0, -50) }) }) end
+	W.weapons = { bomb(E.iota, 700, nil), bomb(E.me, 1100, E.cruiser), bomb(E.iota, 1200, E.cruiser) }
+	return E
+end
+
+test("sitrep_protect_lists_the_threats_to_another_ship", function(W)
+	escort_world(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	local r = call(W, H, 1, "sitrep", { protect = "iota 1" }).result
+	local p = r.protect
+	eq(p.name, "Iota 1", "found whatever the case"); eq(p.hull_pct, 25, "hull"); eq(p.shield_pct, 25, "shields")
+	eq(p.your_range, 1000, "how far from the player"); eq(p.direction.forward, 1, "and where")
+	local near, far = p.incoming[1], p.incoming[2]
+	eq(#p.incoming, 2, "only what homes on it"); eq(near.range, 200, "nearest to it first"); eq(far.range, 300, "then")
+	eq(near.eta, 4, "to it"); eq(near.weapon, "Cyclops", "what"); eq(near.fired_by, "Mara", "whom to go after")
+	eq(near.your_range, 1200, "from the player"); eq(far.your_range, 700, "too")
+	eq(far.direction.forward, 1, "ahead of the player")
+	eq(near.direction.forward, 1, "ahead of the player, though behind the escort")
+	eq(far.fired_by, nil, "its launcher is gone")
+	local mara, beta = p.attackers[1], p.attackers[2]
+	eq(#p.attackers, 2, "not the ship with dead or locked guns alone, nor the player")
+	eq(mara.name, "Mara", "nearest to it first, by guns alone"); eq(mara.range, 2000, "from it")
+	eq(mara.your_range, 3000, "from the player"); eq(mara.turrets, 2, "working guns on it")
+	eq(mara.direction.forward, 1, "ahead of the player"); eq(mara.dying, false, "whole")
+	eq(beta.team, "Neutral", "a turncoat"); eq(beta.turrets, 0, "no guns"); eq(beta.range, 2500, "farther")
+	eq(beta.direction.forward, -1, "behind the player"); eq(beta.dying, true, "breaking up")
+	eq(beta.hull_pct, 75, "hull"); eq(beta.class, "GTF Ulysses", "class")
+	eq(r.incoming[1].fired_by, nil, "the player's own list is as it was"); eq(r.incoming[1].your_range, nil, "too")
+	eq(r.incoming[1].range, 1100, "and from the player")
+end)
+
+test("sitrep_protect_limits_refusals_and_a_dead_player", function(W)
+	local E = escort_world(W)
+	local H = boot(W, { hooks = ALL_HOOKS })
+	local p = call(W, H, 2, "sitrep", { protect = "Iota 1", limit = 1 }).result.protect
+	eq(#p.attackers, 1, "cut"); eq(p.attackers_total, 2, "and says so")
+	eq(#p.incoming, 1, "cut"); eq(p.incoming_total, 2, "and says so")
+	eq(call(W, H, 3, "sitrep").result.protect, nil, "only when asked")
+	has(call(W, H, 4, "sitrep", { protect = "Nobody" }).error, "no ship named Nobody")
+	has(call(W, H, 5, "sitrep", { protect = "Late 1" }).error, "Late 1 is not in the mission now")
+	W.wings = { stubs.handle({ Name = "Iota" }) }
+	has(call(W, H, 6, "sitrep", { protect = "Iota" }).error, "Iota is not in the mission now")
+	W.ships, W.player = { E.iota, E.turncoat, E.cruiser }, stubs.ghost()
+	-- the player is dead: no directions, the rest stands
+	send(W, 7, "sitrep", { protect = "Iota 1" })
+	frames(H, 1)
+	p = reply(W, 7).result.protect
+	eq(#p.attackers, 2, "still there"); eq(p.attackers[1].your_range, nil, "from nobody")
+	eq(p.incoming[1].direction, nil, "no direction"); eq(p.incoming[1].range, 200, "still from it")
+end)
+
 test("summary_has_the_sim_result_shape", function(W)
 	local H = boot(W, { seed = 99 })
 	frames(H, 2)

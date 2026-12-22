@@ -3608,8 +3608,16 @@ local function sitrep_threats(me, radius)
 	return found
 end
 
--- Weapons homing on the player, nearest first, with time to impact at their speed.
-local function sitrep_incoming(me)
+-- Where `other` is for the player (nulls without a player ship): how far, and which way.
+local function seen_by(me, other)
+	if not me then return json.null, json.null end
+	return bearing_of(me, other)
+end
+
+-- Weapons homing on ship `me`, nearest first, with time to impact at their speed. When `me` is not
+-- the player's ship (escort = true), the direction is the one from the player's ship `viewer` (nil
+-- once it is dead), with its range as your_range, and fired_by names the ship to go after.
+local function sitrep_incoming(me, escort, viewer)
 	local my_sig = me:getSignature()
 	local inc = {}
 	for i = 1, #mn.Weapons do
@@ -3621,10 +3629,71 @@ local function sitrep_incoming(me)
 			inc[#inc + 1] = { weapon = try(function() return w.Class.Name end, json.null),
 			                  range = range, direction = dir,
 			                  eta = speed > 0 and r2(range / speed) or json.null }
+			if escort then
+				local e = inc[#inc]
+				e.your_range, e.direction = seen_by(viewer, w)
+				e.fired_by = (H.who(w)) or json.null
+			end
 		end
 	end
 	table.sort(inc, function(a, b) return a.range < b.range end)
 	return inc
+end
+
+-- How many of ship s's working guns have the ship with signature `sig` as their target. A big
+-- ship's guns pick targets of their own (turret_enemy_objnum, aiturret.cpp), so a cruiser can shell
+-- a freighter while its own Target is something else, or nothing. The engine looks at a gun's target
+-- again only while it runs the gun (aicode.cpp ai_process_subobjects, aiturret.cpp
+-- ai_turret_execute_behavior), so one that is destroyed or locked keeps its last: those do not
+-- count. A ship told to play dead keeps its guns' targets and its own the same way, and nothing Lua
+-- can read tells that (its order is cleared with the others): the guide says so.
+local function turrets_on(s, sig)
+	local n = 0
+	for i = 1, #s do
+		local gun = s[i]
+		local t = gun.Target
+		if t and t:isValid() and t:getSignature() == sig and gun.HitpointsLeft > 0
+		   and not gun.TurretLocked then n = n + 1 end
+	end
+	return n
+end
+
+-- Threats to another ship (issue #96, escort missions): its state, the weapons homing on it and the
+-- ships that target it, whatever their team (a turncoat wing is Neutral, not Hostile), the player's
+-- own ship apart. range is from that ship, your_range and direction from the player. Nearest to it
+-- first, `limit` of each, with the totals beside them.
+local function sitrep_protect(name, me, limit)
+	H.require_ship(name)
+	local ship = mn.Ships[name]
+	if not named(ship, name) then
+		H.raise(name .. " is not in the mission now", "it is a wing, or has not arrived, left or died")
+	end
+	local sig = ship:getSignature()
+	local yours, dir = seen_by(me, ship)
+	local out = { name = ship.Name, class = try(function() return ship.Class.Name end, json.null),
+		hull_pct = pct(try(function() return ship.HitpointsLeft end), ship.HitpointsMax),
+		shield_pct = pct(try(function() return ship.Shields.CombinedLeft end),
+		                 try(function() return ship.Shields.CombinedMax end)),
+		your_range = yours, direction = dir, incoming = {}, attackers = {} }
+	local inc, found = sitrep_incoming(ship, true, me), {}
+	for i = 1, #mn.Ships do
+		local s = mn.Ships[i]
+		local t, guns = s.Target, turrets_on(s, sig)
+		local aimed = t ~= nil and t:isValid() and t:getSignature() == sig
+		if (aimed or guns > 0) and not (me and s:getSignature() == me:getSignature()) then
+			yours, dir = seen_by(me, s)
+			found[#found + 1] = { name = s.Name, class = try(function() return s.Class.Name end, json.null),
+				team = try(function() return s.Team.Name end, json.null), range = (bearing_of(ship, s)),
+				your_range = yours, direction = dir, turrets = guns,
+				dying = try(function() return s:isDying() end, json.null),
+				hull_pct = pct(try(function() return s.HitpointsLeft end), s.HitpointsMax) }
+		end
+	end
+	table.sort(found, function(a, b) return a.range < b.range end)
+	for i = 1, math.min(#inc, limit) do out.incoming[i] = inc[i] end
+	for i = 1, math.min(#found, limit) do out.attackers[i] = found[i] end
+	out.incoming_total, out.attackers_total = #inc, #found
+	return out
 end
 
 H.handlers.sitrep = function(args)
@@ -3646,6 +3715,7 @@ H.handlers.sitrep = function(args)
 		for i = 1, math.min(#inc, limit) do out.incoming[i] = inc[i] end
 		out.incoming_total = #inc          -- the list above is cut at `limit` (issue #33)
 	end
+	if args.protect ~= nil then out.protect = sitrep_protect(tostring(args.protect), me, limit) end
 	for i = 1, #mn.Goals do
 		local g = mn.Goals[i]
 		out.goals[#out.goals + 1] = { name = g.Name, status = H.goal_text(g) }

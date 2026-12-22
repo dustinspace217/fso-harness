@@ -215,17 +215,23 @@ def damage(sid: str, target: str | None = None, limit: int = 50) -> dict:
     return game.call(sid, "damage", args, timeout=_READ_TIMEOUT)
 
 
-def sitrep(sid: str, radius: float = 5000.0, limit: int = 8) -> dict:
+def sitrep(sid: str, radius: float = 5000.0, limit: int = 8, protect: str | None = None) -> dict:
     """Return the player's situation (see the module doc), with "not_recorded" as in events()
-    for the kinds its `recent` list shows."""
+    for the kinds its `recent` list shows. `protect`, a ship's name: the reply also has the threats
+    to that ship under `protect` (issue #96)."""
     _require_observe(sid)
     if radius <= 0 or not 1 <= limit <= _SITREP_MAX:
         raise HarnessError(EXIT_USAGE, f"radius must be > 0 and limit 1..{_SITREP_MAX}",
                            "e.g. --radius 3000 --limit 5")
+    args: dict[str, Any] = {"radius": radius, "limit": limit}
+    if protect is not None:
+        args["protect"] = protect
+    r = game.call(sid, "sitrep", args, timeout=_READ_TIMEOUT)
+    if protect is not None and "protect" not in r:      # a bridge from before the option
+        raise HarnessError(EXIT_REFUSED, "this session's bridge does not know `protect`",
+                           "launch a new session")
     # of the kinds its `recent` list shows (the bridge's sitrep handler)
-    return _say_not_recorded(
-        game.call(sid, "sitrep", {"radius": radius, "limit": limit}, timeout=_READ_TIMEOUT),
-        ["death", "message", "player_lethal_hit", "arrive", "depart"])
+    return _say_not_recorded(r, ["death", "message", "player_lethal_hit", "arrive", "depart"])
 
 
 def summary(sid: str) -> dict:
@@ -672,12 +678,14 @@ def _cfg_sitrep(p: argparse.ArgumentParser) -> None:
     p.add_argument("id")
     p.add_argument("--radius", type=float, default=5000.0, help="hostiles within this range (m)")
     p.add_argument("--limit", type=int, default=8)
+    p.add_argument("--protect", metavar="SHIP", help="also the threats to this ship: weapons "
+                   "homing on it and every ship but yours targeting it, whatever its team")
 
 
 @register("sitrep", "the player's situation: hull, threats, incoming weapons, goals", _cfg_sitrep)
 def _cli_sitrep(args: argparse.Namespace) -> dict:
     """CLI wrapper for sitrep()."""
-    return sitrep(args.id, args.radius, args.limit)
+    return sitrep(args.id, args.radius, args.limit, args.protect)
 
 
 def _cfg_id(p: argparse.ArgumentParser) -> None:

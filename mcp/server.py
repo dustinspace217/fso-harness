@@ -626,12 +626,15 @@ def bridge_info(id: str) -> str:
 
 
 @mcp.tool()
-def sitrep(id: str, radius: float = 5000.0, limit: int = 8) -> str:
+def sitrep(id: str, radius: float = 5000.0, limit: int = 8, protect: str | None = None) -> str:
     """The player's situation in one small reply: hull, shields, energy, afterburner, ammo,
     target; hostiles within radius (nearest first, targeting_me); missiles homing on the player
     with eta; goals; the last few events (deaths, messages, hits, goals; not_recorded as in
-    `events`)."""
-    return _ctl("sitrep", f"--radius={radius}", f"--limit={limit}", *_pos(id), timeout=60)
+    `events`). protect: a ship to escort; `protect` then has its hull, the weapons homing on it
+    (fired_by, eta) and the ships but yours targeting it, of any team and at any range (turrets =
+    their working guns on it), nearest to it first; your_range and direction are from the player."""
+    return _ctl("sitrep", f"--radius={radius}", f"--limit={limit}", *_opt("protect", protect),
+                *_pos(id), timeout=60)
 
 
 @mcp.tool()

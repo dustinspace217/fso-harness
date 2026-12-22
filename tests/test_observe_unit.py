@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import channel, checks, features, game, launcher, observe, paths, record, session
+from fsoctl import channel, checks, cli, features, game, launcher, observe, paths, record, session
 from fsoctl.errors import EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_USAGE, HarnessError
 from fsoctl.platform import safefs
 from tests.fake_bridge import FakeBridge
@@ -280,10 +280,29 @@ def test_read_verbs_pass_their_arguments(obs):
         ("sitrep", {"radius": 900, "limit": 2})]
 
 
+def test_sitrep_protect_names_the_ship_and_needs_a_bridge_that_knows_it(obs):
+    # issue #96; an older bridge ignores the argument, and its answer would read as "no threats"
+    s, sent, answers, _ = obs
+    answers += [{"protect": {"name": "Iota 1"}}, {"player": None}]
+    assert observe.sitrep(s.id, protect="Iota 1")["protect"] == {"name": "Iota 1"}
+    assert sent[0][1] == {"radius": 5000.0, "limit": 8, "protect": "Iota 1"}
+    with pytest.raises(HarnessError, match="does not know") as e:
+        observe.sitrep(s.id, protect="Iota 1")
+    assert e.value.code == EXIT_REFUSED
+    answers.append({"protect": {}})
+    cli.VERBS["sitrep"][2](cli.build_parser().parse_args(["sitrep", s.id, "--protect", "Iota 2"]))
+    assert sent[-1][1]["protect"] == "Iota 2"
+    for limit in (1, observe._SITREP_MAX):               # both ends are allowed
+        observe.sitrep(s.id, radius=0.5, limit=limit)
+        assert sent[-1][1]["limit"] == limit
+
+
 @pytest.mark.parametrize("call", [lambda sid: observe.events(sid, since=-1),
                                   lambda sid: observe.events(sid, limit=0),
                                   lambda sid: observe.damage(sid, limit=501),
-                                  lambda sid: observe.sitrep(sid, radius=0)])
+                                  lambda sid: observe.sitrep(sid, radius=0),
+                                  lambda sid: observe.sitrep(sid, limit=0),
+                                  lambda sid: observe.sitrep(sid, limit=observe._SITREP_MAX + 1)])
 def test_read_verbs_refuse_bad_ranges(obs, call):
     s, sent, _, _ = obs
     with pytest.raises(HarnessError) as e:
