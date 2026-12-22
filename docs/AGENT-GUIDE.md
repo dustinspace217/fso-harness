@@ -29,8 +29,8 @@ Always `stop` sessions you started.
    For a branch you do not trust add `"network": "sandbox"` to `launch`; without it both run as you.
 3. Look at `state_diffs` (ship list, goals, events are the strong signals; positions drift a
    little between any two runs) and `image.mean_abs_diff` plus the diff image.
-   `event_name_shared` and `status_unknown` entries are not differences but parts neither run
-   could read (`not_identical_because` lists them on their own line); retail SM1-01 always has
+   `event_name_shared`, `status_unknown` and `unread` entries are not differences but parts
+   neither run could read (`not_identical_because` lists them on their own line); retail SM1-01 always has
    two, so no comparison of it is "identical".
 
 ## Check a rendering bug on Vulkan
@@ -38,8 +38,8 @@ Always `stop` sessions you started.
 1. Make sure `VK_ICD_FILENAMES` points at the GPU's Vulkan ICD and the build has Vulkan.
 2. `renderer_compare` with a scenario that reaches the scene in question. The result says which
    renderer each run really used (`renderers`), so a silent fallback cannot fool you.
-   `event_name_shared` and `status_unknown` entries in `state_diffs` are parts neither run could
-   read, not renderer differences (SM1-01 always has two).
+   `event_name_shared`, `status_unknown` and `unread` entries in `state_diffs` are parts neither
+   run could read, not renderer differences (SM1-01 always has two).
 
 ## Write and check a mission or a table in a scratch mod
 
@@ -109,7 +109,12 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   frame `f` and mission time `t`. `kinds` filters. After the engine stops or crashes, `events`
   reads the copy the bridge kept on disk (`from_files: true`, up to about a real second behind:
   under time compression that is more mission time, except before `lua`, `sexp` or
-  `post_event`, which write it first).
+  `post_event`, which write it first). `not_recorded` names the kinds this session could not
+  write, or not all of, and why (a hook its build lacks, a multiplayer client, a standalone):
+  one of those missing from the reply does not mean it did not happen. `sitrep` and `advance`
+  have it too. Single events that cannot be watched (two of one name) are in the run's
+  `events_unwatched` record instead, written once at the run's start: ask for that kind with
+  `since=0`.
 - **Where you stand:** `sitrep`: hull, shields, energy, afterburner, ammo, target; hostiles in
   range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
   events. Cheaper than `state` for a fighter's-eye view.
@@ -131,8 +136,9 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   `target=SHIP`, `attacker=SHIP`, `lethal=1|0` (a name containing a comma cannot be given);
   met by the first matching hit after the call,
   and `detail.hit` is that hit (works as `advance`'s `until_kind` too).
-- **How it ended:** `summary`: `termination` (running, player_died, mission_end),
-  goals, simulated seconds, seed.
+- **How it ended:** `summary`: `termination` (running, player_died, mission_end,
+  not_in_mission), goals, simulated seconds, seed. `termination_note` says when the player's
+  death or the mission's end could not show there (a hook the build lacks).
 
 Deaths, arrivals, departures, subsystems, messages and damage come from engine hooks the build
 must have; `bridge_info` (a verb and an MCP tool) lists each hook as installed, "not in this
@@ -322,7 +328,9 @@ A check file is a JSON list of checks:
 5. Lessons from flying SM1-01 this way (probe-results section 19 has the sources):
    - **pcall does not save you from API mistakes.** A missing name or a wrong argument type
      throws a C++ exception that ends the engine even inside `pcall`. The `lua` tool refuses the
-     shapes it can see in the text: an unknown library function such as `ba.getControlMode`, a
+     shapes it can see in the text: a name a library does not have, such as `ba.getControlMode`
+     (writing one is as fatal: a library takes no new names, so `mn.foo = 1` or `mn["foo"] = 1`
+     ends the engine; keep yours in a table of your own), a
      colon call on the no-self `control_info` functions, and a capitalised field or a method that
      no class or library in the build's API has (`Stats.MissionPrimaryFriendlyHits`, real name
      `...FriendlyHit`), including in files loaded with `loadfile("/abs/path")`, whenever

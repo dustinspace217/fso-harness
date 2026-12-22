@@ -10,11 +10,20 @@ the handle is: this module sees that only where the text settles it (check 4), s
 instructions keep the rule to ask getBreedName() first.
 
 What it checks, against this build's own scripting.json (the api_docs cache):
-  1. `<lib>.<name>` for the libraries in _CHECKED_LIBS (short or full name, e.g. ba / Base) where
-     <name> is neither a member of that library nor declared by the code itself (`lib.name = ...`
-     or `function lib.name`): FSO library tables accept new keys (scripting/ade.cpp, index STEP 1
-     reads user keys first, STEP 6 stores new ones), so that is valid Lua. Skipped for a library
-     name the code rebinds (`local ba`, `ba =`, a parameter, a loop variable).
+  1. `<lib>.<name>`, `<lib>:<name>` or `<lib>["<name>"]` for the libraries in _CHECKED_LIBS
+     (short or full name, e.g. ba / Base) where <name> is not a member of that library, read,
+     written or defined: libraries are userdata and take no new names (scripting/ade.cpp,
+     ade_lib), so `mn.foo = 1`, `function mn.foo()`, `function mn:foo()` and `mn["foo"] = 1` each
+     end the engine (probe-results section 19; until 2026-12-21 this check let them through and
+     its message advised the last). Skipped for a library's name the code gives a value of its
+     own (a local, a parameter, a loop variable, `ba =`), or another file of the call sets as a
+     global; and for a full name any text of the call gives a member the library lacks
+     (`Mission.phase = 2`), which may be a table an earlier call made.
+     Refused, though it works: a name replaced by an earlier call when this one only reads it,
+     writes deeper than one key or first in a list (a short name: any use), or replaced by way of
+     _G["ba"] or rawset. Passed, though fatal: the library under another name
+     (`local m = mn; m.foo = 1`, `_G.mn.foo`), and a key that is a variable, a [[long string]] or
+     has an escape in it.
   2. Colon calls (with parentheses or the string/table call forms) on the control_info functions
      whose C++ bindings parse no self argument.
   3. Handle members that exist nowhere: `x.Field` with a capitalised name (FSO properties are
@@ -28,20 +37,20 @@ What it checks, against this build's own scripting.json (the api_docs cache):
      (2026-10-15). Limit: a handle the text does not settle passes (a global, a parameter, a loop
      variable, a call's result, a local with values of two kinds), and so does `.Name` on a
      missile reached through `Target`, which the API calls an object, as a ship is.
-All run on the code with comments and string literals blanked, so text inside them never
-matches. Files the code loads with loadfile / dofile and a literal absolute path ("..." or '...'
-or a [[long string]], with or without parentheses) are checked too, one level deep. Every other
-load is reported back as not checked, so a "passed" never overstates what was looked at
-(issue #86): a path built at run time (a variable, a concatenation), a relative or network path,
-a file that could not be read, code from loadstring / load (text built at run time), modules
-from require, a loader used as a value (`local f = dofile`), a loader reached through _G,
-rawget, getfenv or package, sexp text given to mn.runSEXP / evaluateSEXP / evaluateNumericSEXP
-that is not a literal or holds "eval" (script-eval runs Lua) unless it is literals with names
-only inside !...! slots, and whatever a read file loads in turn. A local that reuses a loader's
-name is listed wherever it is used. FSO opens every standard Lua library (scripting/lua.cpp,
-luaL_openlibs), so all five loaders exist in the engine. A file already read at the first level
-is not listed again when another read file loads it. Still unseen: a loader reached by an alias
-the text does not show.
+All run on the code with comments and string literals blanked, so text inside them never matches
+(a key in brackets is read from the code itself, where the brackets are code). Files the code
+loads with loadfile / dofile and a literal absolute path ("..." or '...' or a [[long string]],
+with or without parentheses) are checked too, one level deep. Every other load is reported back
+as not checked, so a "passed" never overstates what was looked at (issue #86): a path built at
+run time (a variable, a concatenation), a relative or network path, a file that could not be
+read, code from loadstring / load (text built at run time), modules from require, a loader used
+as a value (`local f = dofile`), a loader reached through _G, rawget, getfenv or package, sexp
+text given to mn.runSEXP / evaluateSEXP / evaluateNumericSEXP that is not a literal or holds
+"eval" (script-eval runs Lua) unless it is literals with names only inside !...! slots, and
+whatever a read file loads in turn. A local that reuses a loader's name is listed wherever it is
+used. FSO opens every standard Lua library (scripting/lua.cpp, luaL_openlibs), so all five
+loaders exist in the engine. A file already read at the first level is not listed again when
+another read file loads it. Still unseen: a loader reached by an alias the text does not show.
 """
 import json
 import os
@@ -52,9 +61,9 @@ from pathlib import Path
 
 from . import lua_types
 
-# Libraries the check applies to. WHY an allowlist and not "every library": a library table can be
-# extended by user code, and short names such as opt, ts, gl, ui, parse or async are also common
-# local variable names, so checking them would refuse valid code (QA CR-2). These are the
+# Libraries the check applies to. WHY an allowlist and not "every library": short names such as
+# opt, ts, gl, ui, parse or async are also common names of the code's own, so checking them would
+# refuse valid code (QA CR-2). These are the
 # libraries agents call constantly and whose names are not ordinary words. io is FSO's Controls
 # library, installed over Lua's standard io (scripting/api/libs/controls.cpp:23, lua.cpp:236-239),
 # so `io.write` is exactly the kind of habit this check exists for (QA CR-8).
@@ -70,9 +79,12 @@ _CALL_OPENERS = "(\"'[{"            # what may follow a function name in a Lua c
 
 # `name.member`, not preceded by a word character, ":" or a single "." (that would be a field of
 # something else), but allowed right after the ".." concatenation operator (QA CR-1).
-_LIB_USE = re.compile(r"(?:(?<=\.\.)|(?<![\w.:]))([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)")
+_LIB_USE = re.compile(r"(?:(?<=\.\.)|(?<![\w.:]))([A-Za-z_]\w*)\s*[.:]\s*([A-Za-z_]\w*)")
+_LIB_KEY = re.compile(r"(?:(?<=\.\.)|(?<![\w.:]))([A-Za-z_]\w*)\s*"
+                      r"\[\s*(?:([\"'])([^\"'\\\n]*)\2|(\d+))\s*\]")
+_SET = re.compile(r"\s*=(?!=)")
 _DECLARE = re.compile(r"(?<![\w.:])([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*=(?!=)"
-                      r"|\bfunction\s+([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)")
+                      r"|\bfunction\s+([A-Za-z_]\w*)\s*[.:]\s*([A-Za-z_]\w*)")
 # A loader's name as a name of its own (not a field such as ba.load or a method x:load), found in
 # the blanked text, so a mention in a comment or string is not a load (QA CR-6).
 # Right after "..", the concatenation operator, a name is a name too (QA CR-1's rule for
@@ -181,15 +193,6 @@ def strip_comments_and_strings(code: str) -> str:
     return "".join(out)
 
 
-def _rebound(name: str, bare: str) -> bool:
-    """True when the code binds `name` itself: local, assignment, function parameter, or loop."""
-    w = re.escape(name)
-    return bool(re.search(rf"\blocal\s+(?:\w+\s*,\s*)*{w}\b", bare)
-                or re.search(rf"(?<![\w.:]){w}\s*=(?!=)", bare)
-                or re.search(rf"\bfunction\b[^(]*\([^)]*\b{w}\b[^)]*\)", bare)
-                or re.search(rf"\bfor\s+(?:\w+\s*,\s*)*{w}\b", bare))
-
-
 def library_members(api: dict) -> dict[str, set[str]]:
     """Return {library name: member names} for the checked libraries, by short AND full name."""
     libs = {}
@@ -287,32 +290,33 @@ def _not_said(kinds: list[str], nowhere: list[str]) -> list[str]:
     return [p for p in kinds if re.match(r"[.:]\w+", p)[0] not in said]
 
 
-def declared(texts: list[str]) -> set[tuple[str, str]]:
-    """Return the (table, key) pairs the code assigns or defines, over all texts (already bare)."""
-    out = set()
-    for bare in texts:
-        for m in _DECLARE.finditer(bare):
-            out.add((m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4)))
-    return out
+def own_tables(code: str, bare: str, libs: dict[str, set[str]]) -> set[str]:
+    """Return the libraries' full names the text gives a member the library lacks. WHY: Mission or
+    Graphics may be a table an earlier call made, and code that writes to it says so; the engine's
+    own would end on that write. Every other use of the name in the call is let through with it."""
+    writes = {(m[1] or m[3], m[2] or m[4]) for m in _DECLARE.finditer(bare)}
+    writes |= {(m[1], m[3] if m[4] is None else m[4]) for m in _LIB_KEY.finditer(code)
+               if bare[m.start(1)] != " " and _SET.match(bare, m.end())}
+    return {lib for lib, name in writes
+            if lib in libs and lib not in _CHECKED_LIBS and name not in libs[lib]}
 
 
 def problems_in(code: str, bare: str, libs: dict[str, set[str]],
-                decl: set[tuple[str, str]]) -> list[str]:
+                taken: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """Return one message per refusable mistake in this code (empty list = clean).
 
     Receives the original code, the same code blanked by strip_comments_and_strings (offsets
-    match), the library members, and the declarations gathered from every text of this call.
+    match), the library members, and the names the call's other texts give a value.
     """
-    found, rebound = [], {}
-    for m in _LIB_USE.finditer(bare):
-        lib, name = m.group(1), m.group(2)
-        if lib not in libs or name in libs[lib] or (lib, name) in decl:
-            continue
-        if lib not in rebound:                       # one search per library, not per use
-            rebound[lib] = _rebound(lib, bare)
-        if not rebound[lib]:
-            found.append(f"{lib}.{name}: this build's '{lib}' library has no '{name}' "
-                         f"(if you add it yourself, write {lib}[\"{name}\"])")
+    found, bound = [], taken | lua_types.bound(bare) | own_tables(code, bare, libs)
+    uses = [(m[1], m[2], f"{m[1]}.{m[2]}") for m in _LIB_USE.finditer(bare)]
+    # the key is read from the original code; blanked there, it is in a comment or a string
+    uses += [(m[1], m[3] if m[4] is None else m[4], m[0]) for m in _LIB_KEY.finditer(code)
+             if bare[m.start(1)] != " "]
+    for lib, name, said in uses:
+        if lib in libs and name not in libs[lib] and lib not in bound:
+            found.append(f"{said}: this build's '{lib}' library has no '{name}', and "
+                         "libraries take no new names (keep your own in a table of yours)")
     for m in _COLON_NO_SELF.finditer(bare):
         # What follows the name is read from the ORIGINAL code: in the blanked copy a string
         # argument (ci:f"X") is spaces. The scan stops at the first non-blank, so it is bounded.
@@ -529,16 +533,18 @@ def check(code: str, scripting_json: Path) -> tuple[list[str], list[str]]:
     unchecked += nested
     if len(unchecked) > _UNCHECKED_MAX:
         unchecked = [*unchecked[:_UNCHECKED_MAX], f"... and {len(unchecked) - _UNCHECKED_MAX} more"]
-    decl = declared([b for _, b, _ in texts])
     keys = declared_keys([b for _, b, _ in texts])
     roots = table_roots([b for _, b, _ in texts])
-    types, bound = lua_types.Api(api), [lua_types.bound(b) for _, b, _ in texts]
+    types = lua_types.Api(api)
+    # a table a file keeps to itself (`local Mission = {}`) says nothing of the others' Mission
+    bound = [lua_types.set_globally(b) | (own_tables(text, b, libs) - lua_types.bound(b))
+             for text, b, _ in texts]
     found = []
     for i, (text, b, prefix) in enumerate(texts):
         nowhere = member_problems(b, names, keys, roots)
         taken = set().union(*bound[:i], *bound[i + 1:])
         kinds = _not_said(lua_types.problems(types, b, taken), nowhere)
-        found += [prefix + p for p in problems_in(text, b, libs, decl) + nowhere + kinds]
+        found += [prefix + p for p in problems_in(text, b, libs, taken) + nowhere + kinds]
     if len(found) > _REPORT_MAX:
         found = [*found[:_REPORT_MAX], f"... and {len(found) - _REPORT_MAX} more"]
     return found, unchecked

@@ -168,6 +168,10 @@ def test_the_refusal_names_who_has_the_member():
     "x = cur.Name; local cur = mn.Weapons[1]",                  # before it is declared
     "row = { tgt = mn.Weapons[1] }; return tgt.Name",           # a table's key is no variable
     "local w = mn.Weapons[1]; return cfg . w . Name",           # a field of that name
+    # a list assignment right after another list, or in a loop over pairs
+    "local w = mn.Weapons[1]\nfor i, s in ipairs(q) do w, n = s, i end\nx = w.Name",
+    "local w = mn.Weapons[1]\nlocal a, b = nil, nil\nw, n = q(), 1\nx = w.Name",
+    "local w = mn.Weapons[1]\nlocal a, b\nw, n = q(), 1\nx = w.Name",
     "local self = mn.Weapons[1]; function T:label() return self.Name end",
     "local arg = mn.Weapons[1]; function f(...) return arg.n end",          # Lua 5.1 binds arg
 ])
@@ -182,7 +186,7 @@ def test_what_is_right_or_not_settled_passes(code):
     "w,\nv = mn.Ships[1], 2", "w, seen[key(1)] = mn.Ships[1], true", "w, f(1).y, t[u[1]] = q()",
     "w, seen[ids[n].id] = mn.Ships[1], true", "w, t[a[i] + 1] = q()", "w, f(g(1)).y = q()",
     "v, w, t[a[b[1]].c] = q()", f"w, t[{'1 + ' * 60}1] = q()",
-    "function w() end", "local function w() end", "t = { w = mn.Ships[1] }",
+    "function w() end", "function w () end", "local function w() end", "t = { w = mn.Ships[1] }",
     "local W, w = 1", "for W, w in q do end"])
 def test_a_local_with_any_other_value_is_not_followed(more):
     assert _p("local w = mn.Weapons[1]\nx = w.Name") != []       # followed without `more`
@@ -235,6 +239,7 @@ def test_odd_code_takes_no_long_time(code):
     # near the size of the largest file read (1 MiB); each takes about a second or less
     start = time.monotonic()
     _p(code)
+    lua_check.problems_in(code, code, {"mn": {"Ships"}, "Mission": {"Ships"}})
     assert time.monotonic() - start < 10
 
 

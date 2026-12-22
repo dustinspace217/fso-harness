@@ -65,5 +65,5 @@ PROBE_MOD="$HERE/mp_probe_mod" "${NS[@]}" bash "$HERE/run_probe.sh" "${SECONDS_C
 kill "$SRV" 2>/dev/null
 for _ in $(seq 1 20); do kill -0 "$SRV" 2>/dev/null || break; sleep 0.5; done   # bounded 10 s
 kill -9 "$SRV" 2>/dev/null; SRV=""
-echo "6. server log tail:"; tail -n 40 "$OUT/srv/data/fs2_open.log" 2>/dev/null || tail -n 40 "$OUT/server.out"
+echo "6. server log tail:"; tail -n 40 "$OUT/srv/data/fs2_standalone.log" 2>/dev/null || tail -n 40 "$OUT/server.out"
 echo "done; folder kept: $OUT"

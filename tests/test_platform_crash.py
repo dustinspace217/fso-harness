@@ -492,6 +492,11 @@ def test_the_report_tells_a_found_dump_from_a_missing_one_and_a_debug_log_from_n
     hints = crash.report(s.id)["hints"]
     assert not any("no crash dump" in h for h in hints)          # there is one
     assert any("release build: no fs2_open.log" in h for h in hints)
+    s.extra_args = ["-Stdout_Log"]                               # a debug build writes no file then
+    session.save(s)
+    hints = crash.report(s.id)["hints"]
+    assert not any("no fs2_open.log" in h for h in hints)
+    assert any("a debug build's log is in the engine log" in h for h in hints)
     log = session.prefs_dir(s) / "data" / "fs2_open.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("FreeSpace 2 Open version: 26.2.0\n", encoding="utf-8")

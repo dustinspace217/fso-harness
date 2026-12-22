@@ -33,15 +33,14 @@ API = {"version": 2, "elements": [
 
 
 def _p(code):
-    """problems_in for one text, with that text's own declarations.
+    """problems_in for one text.
 
     WHY library_members runs here and not once at import: mutmut picks the tests for a mutant
     by coverage, and code run while the module is imported is credited to no test, so every
     library_members mutant survived the first mutation pass untested.
     """
     bare = lua_check.strip_comments_and_strings(code)
-    return lua_check.problems_in(code, bare, lua_check.library_members(API),
-                                 lua_check.declared([bare]))
+    return lua_check.problems_in(code, bare, lua_check.library_members(API))
 
 
 def test_library_members_only_checked_libraries_by_short_and_full_name():
@@ -55,6 +54,95 @@ def test_library_members_tolerates_missing_keys():
     assert lua_check.library_members({"elements": [{"type": "library", "name": "Base",
                                                     "shortName": "ba"}]}) == {"ba": set(),
                                                                               "Base": set()}
+
+
+@pytest.mark.parametrize("code, said", [
+    ("ba.nope = 1", "ba.nope"), ("function ba.nope() end", "ba.nope"),
+    ("function ba:nope() end", "ba.nope"), ("ba:nope()", "ba.nope"),
+    ("ba:helper()", "ba.helper"),                               # a member of mn, not of ba
+    ("ba['nope'] = 1", "ba['nope']"), ('ba [ "nope" ] = 1', 'ba [ "nope" ]'),
+    ("x = ba['my key']", "ba['my key']"), ("x = ba[1]", "ba[1]"), ("x = ba['']", "ba['']"),
+    ("x = 'a'..ba['nope']", "ba['nope']"), ("ba.nope = {}; x = ba.nope", "ba.nope"),
+    ("x = Base.nope", "Base.nope"), ("y, ba.nope = 1, 2", "ba.nope"),
+    ("Base.GameEvents = 1; x = Base.nope", "Base.nope"),        # a member it has says nothing
+    ("Base['GameEvents'] = 1; x = Base.nope", "Base.nope"),
+    ("x = Base['nope']", "Base['nope']"), ("x = Base['nope'] == 1", "Base['nope']"),   # reads
+    ("x = y -- Base['q']\n= 1; z = Base.nope", "Base.nope"),                          # a comment
+    # read in a list, not set by one
+    ("local b1, m1 = ba, mn\ny = 1\nba.nope()", "ba.nope"),
+    ("f(ba, x) y = 1 ba.nope()", "ba.nope")])
+def test_a_name_a_library_lacks_is_refused_in_every_form(code, said):
+    # each kind ends the engine (probe-results section 19); until 2026-12-21 the check passed
+    # all of these but the plain reads, and its message advised one
+    api = {**API, "elements": [*API["elements"], {"type": "library", "name": "Other",
+                                                  "children": [{"name": "helper"}]}]}
+    bare = lua_check.strip_comments_and_strings(code)
+    found = lua_check.problems_in(code, bare, lua_check.library_members(api))
+    assert [p.split(": this build")[0] for p in found] == [said]
+    assert "None" not in found[0]
+
+
+@pytest.mark.parametrize("sets", [
+    "ba = { nope = 1 }", "ba, n = {}, 0", "n, ba = 0, {}", "_G.ba = {}", "function ba() end",
+    "local a, b\nba, n = {}, 0"])
+def test_a_library_another_text_of_the_call_replaces_is_not_checked(tmp_path, sets):
+    lib = _write(tmp_path / "lib.lua", sets)
+    assert lua_check.check(f'dofile("{lib}"); x = ba.nope', _api_file(tmp_path))[0] == []
+    _write(tmp_path / "lib.lua", "x = ba.nope")                  # and the other way round
+    assert lua_check.check(f'{sets}; dofile("{lib}")', _api_file(tmp_path))[0] == []
+
+
+@pytest.mark.parametrize("keeps", [
+    "local ba = ba", "function pick(ba) end", "for _, ba in pairs(t) do end",
+    "for ba = 1, 2 do end", "local n, ba = 1, 2", "local ba, n = 1, 2", "local ba",
+    "y, ba.GameEvents = 1, 2", "local function ba() end", "function ba.print() end"])
+def test_a_name_another_file_keeps_to_itself_does_not_switch_the_check_off(tmp_path, keeps):
+    lib = _write(tmp_path / "lib.lua", keeps)
+    found, _ = lua_check.check(f'dofile("{lib}"); ba.nope()', _api_file(tmp_path))
+    assert [f.split(":")[0] for f in found] == ["ba.nope"]
+
+
+def test_a_full_name_one_text_makes_a_table_is_one_for_the_others(tmp_path):
+    lib = _write(tmp_path / "lib.lua", "Mission.phase = 2")
+    assert lua_check.check(f'dofile("{lib}"); return Mission.phase', _api_file(tmp_path))[0] == []
+    _write(tmp_path / "lib.lua", "x = Mission.phase")
+    assert len(lua_check.check(f'dofile("{lib}")', _api_file(tmp_path))[0]) == 1
+
+
+def test_a_table_another_file_keeps_to_itself_does_not_switch_a_full_name_off(tmp_path):
+    lib = _write(tmp_path / "lib.lua", "local Mission = {} function Mission.go() end")
+    found, _ = lua_check.check(f'dofile("{lib}"); x = Mission.nope', _api_file(tmp_path))
+    assert [f.split(":")[0] for f in found] == ["Mission.nope"]
+
+
+def test_every_file_of_the_call_counts_whatever_its_place(tmp_path):
+    # a file that cannot be read ends nothing, a name set in the middle file reaches the first
+    # text, and what each file loads is listed
+    gone = (tmp_path / "gone.lua").as_posix()
+    one = _write(tmp_path / "one.lua", "ba = {}; dofile('/x/a.lua')")
+    two = _write(tmp_path / "two.lua", "y = mn.nope; dofile('/x/b.lua')")
+    code = "".join(f'dofile("{f}"); ' for f in (gone, one, two)) + "x = ba.nope"
+    found, unchecked = lua_check.check(code, _api_file(tmp_path))
+    assert [f.split(": this build")[0] for f in found] == [f"{two}: mn.nope"]
+    assert unchecked == [gone, f"{one}: /x/a.lua", f"{two}: /x/b.lua"]
+
+
+def test_what_a_loaded_file_defines_counts_for_the_sent_code(tmp_path):
+    lib = _write(tmp_path / "lib.lua", "T = {}; function U:Go() end")
+    code = f'dofile("{lib}"); u:Go(); x = T.Elsewhere'
+    assert lua_check.check(code, _api_file(tmp_path))[0] == []
+    assert len(lua_check.check("u:Go(); x = T.Elsewhere", _api_file(tmp_path))[0]) == 2
+
+
+def test_known_limits_of_the_library_check():
+    # a short name an earlier call replaced works in the engine and is refused; an alias and a
+    # key from a variable are fatal and pass
+    assert len(_p("ba.x = 1")) == 1
+    assert _p("local b = ba; b.nope = 1; x = ba[k]; y = ba[ [[nope]] ]; _G.ba.nope = 1") == []
+    # so are a full name an earlier call replaced, when this one only reads it (refused), and a
+    # library read in a list that ends in a string (passes)
+    assert len(_p("return Mission.phase")) == 1
+    assert _p('local b, s = ba, "x"\ny = 1\nba.nope()') == []
 
 
 # ---- refusals ---------------------------------------------------------------------------------
@@ -85,7 +173,7 @@ def test_library_members_tolerates_missing_keys():
 ])
 def test_unknown_library_member_is_refused(code, word):
     found = _p(code)
-    assert len(found) == 1 and word in found[0] and '["' in found[0]   # hint offers lib["x"]
+    assert len(found) == 1 and word in found[0] and "take no new names" in found[0]
 
 
 @pytest.mark.parametrize("call", ["accessButtonInfo", "useButtonControl", "getButtonControlName",
@@ -125,8 +213,18 @@ def test_same_mistake_twice_is_reported_once():
     "ba = {}; ba.anything = 1",                      # rebound globally
     "local function f(ba) return ba.anything end",   # parameter
     "for k, ba in pairs(t) do x = ba.anything end",  # loop variable
-    "function mn.helper() end mn.helper()",          # CR-2: declared on the library table
-    "mn.cache = {}; x = mn.cache",                   # CR-2: assigned, then read
+    "x = ba['print']; ba.GameEvents = 1; ba[\"GameEvents\"] = 1",       # members, by any form
+    "x = ba[k]; z = t.ba['nope']; w = t['nope']; v = t.ba[1]",          # not settled, not ba
+    "ba, n = {}, 0; ba.anything = 1", "_G.ba = {}; ba.anything = 1", "ba:print()",
+    # a full name may be a table an earlier call made
+    "Mission.phase = 2; if Mission.phase == 2 then end", "function Mission.go() end Mission.go()",
+    "Mission['phase'] = 2; x = Mission['phase']", "Mission[1] = 2; x = Mission[1]",
+    # two lists on neighbouring lines are two statements
+    "local a, b = nil, nil\nba, n = {}, 0\nba.anything = 1",
+    "local a, b\nba, n = {}, 0\nba.anything = 1",
+    "for i, s in ipairs(q) do ba, n = s, i end x = ba.anything",
+    "-- ba['nope'] in a comment\nx = \"ba['nope']\"",
+    "local ba = {}; ba['anything'] = 1",
     "x = f().ba.nope; y = t[1].ba.nope; z = q.ba.nope",   # TA-7: fields of other things
     "x = hv.Player; y = opt.whatever; z = ts.x",     # not checked libraries
     "A1.fly = fly; A1.log = {}",                     # agent tables are never checked
@@ -188,10 +286,11 @@ def test_dofile_is_followed(tmp_path):
     assert len(found) == 1 and str(bad) in found[0]                       # TA-5
 
 
-def test_declaration_in_a_loaded_file_counts(tmp_path):
+def test_a_new_name_given_to_a_library_in_a_loaded_file_is_refused_there(tmp_path):
     lib = _write(tmp_path / "lib.lua", "function mn.helper() end")
-    found, _ = lua_check.check(f'dofile("{lib}") mn.helper()', _api_file(tmp_path))
-    assert found == []                                                    # CR-2 across files
+    found, _ = lua_check.check(f'dofile("{lib}"); mn.helper()', _api_file(tmp_path))
+    assert [f.split(":")[0] for f in found if not f.startswith(lib)] == ["mn.helper"]
+    assert [f.startswith(f"{lib}: mn.helper") for f in found].count(True) == 1
 
 
 def test_commented_out_load_is_not_followed(tmp_path):
@@ -519,8 +618,8 @@ def test_cached_reference_rejects_a_damaged_cache_and_never_generates(tmp_path, 
 
 def test_messages_for_the_code_itself_have_no_file_prefix(tmp_path):
     found, _ = lua_check.check("ba.nope()", _api_file(tmp_path))
-    assert found == ['ba.nope: this build\'s \'ba\' library has no \'nope\' '
-                     '(if you add it yourself, write ba["nope"])']          # MU check_7
+    assert found == ["ba.nope: this build's 'ba' library has no 'nope'"
+                     ", and libraries take no new names (keep your own in a table of yours)"]
 
 
 def test_report_at_exactly_the_cap_has_no_count_line(tmp_path):

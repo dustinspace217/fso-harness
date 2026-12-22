@@ -228,6 +228,9 @@ def test_the_standalone_logs_the_goals_it_decides(engine_env, live_match):
         seen = observe.events(cli["id"], 0, 500, ["goal"])["events"]
         # already on disk while the mission runs: a standalone killed now keeps them (CR-6)
         early = observe.events_from_files(srv["id"], 0, 1000, ["goal"])["events"]
+        # what each log cannot hold is said beside it (issue #105)
+        hurt = observe.events(cli["id"], 0, 500, ["damage", "death"])
+        assert hurt["not_recorded"].keys() == {"damage"}, hurt
     finally:
         try:
             for s in (cli, srv):
@@ -236,6 +239,9 @@ def test_the_standalone_logs_the_goals_it_decides(engine_env, live_match):
         finally:
             scratch.remove(mod["name"])
     log = observe.events(srv["id"], 0, 1000, ["mission", "goal"])["events"]
+    r = observe.events(srv["id"], 0, 1000, ["event", "goal", "damage"])
+    hooked = log[0]["hooks"]["On Ship Damage"] == "installed"      # FSO of 2026-11-07 and later
+    assert r["not_recorded"].keys() == ({"event"} if hooked else {"event", "damage"}), r
     assert log[0]["hooks"]["On Mission Goal Status Changed"] == "installed", log
     for got in (log[1:], early, seen):
         assert sorted((e["name"], e["status"]) for e in got) == sorted(want), got

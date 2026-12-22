@@ -467,8 +467,15 @@ local function handle_popup()
 	-- dismissing it abandons the join (probe-results 21.1), so dismiss_popups leaves it alone.
 	-- An explicit answer_popup still works, which is how an agent cancels a stuck join.
 	-- Prefix match (QA XFK-4): a build that changes the text's casing or punctuation must not
-	-- turn the guard into a join-cancel loop.
-	local joining = H.popup ~= nil and string.sub(H.popup, 1, 7) == "Joining"
+	-- turn the guard into a join-cancel loop. A translated game shows its own text for the box
+	-- (XSTR 1500, multiui.cpp), so that one is looked for too (issue #105). ba.XSTR is older
+	-- (2017) than the popup hook this runs from.
+	local joining = false
+	if choice == nil and H.switches.dismiss_popups and H.popup ~= nil then
+		local own = ba.XSTR("Joining netgame", 1500, false)
+		joining = string.sub(H.popup, 1, 7) == "Joining"
+			or (own ~= "" and string.sub(H.popup, 1, #own) == own)
+	end
 	if choice == nil and H.switches.dismiss_popups and not joining then
 		choice = 0
 	end
@@ -3418,8 +3425,18 @@ function H.read_events(since, limit, kinds)
 	         open_damage = open }
 end
 
+-- What this session's log rests on: the hooks' status and this machine's part in the run's game
+-- (nil before a run). fsoctl turns it into the reply's `not_recorded` (checks.unwritten, which
+-- has the one table of kinds and hooks) and does not pass it on.
+local function cover()
+	return { hooks = H.hooks_status, mp = H.run_mark.mp,
+	         poll_events = H.switches.poll_events == true }
+end
+
 H.handlers.events = function(args)
-	return H.read_events(args.since, args.limit, args.kinds)
+	local out = H.read_events(args.since, args.limit, args.kinds)
+	out.cover = cover()
+	return out
 end
 
 H.handlers.damage = function(args)
@@ -3559,6 +3576,7 @@ H.handlers.sitrep = function(args)
 		{ "death", "message", "player_lethal_hit", "goal", "collision", "arrive", "depart" })
 	local n = #recent.events
 	for i = math.max(1, n - 9), n do out.recent[#out.recent + 1] = recent.events[i] end
+	out.cover = cover()
 	return out
 end
 
@@ -3572,10 +3590,22 @@ H.handlers.summary = function()
 	end
 	local term = H.termination
 	if not term then term = mn.isInMission() and "running" or "not_in_mission" end
+	-- What the two hooks behind this would have said; before a first run nothing is missed.
+	local lacks = {}
+	for _, h in ipairs(H.run_mark.mission == nil and {} or {
+		{ "On Ship Death Started", "the player's death would not show here" },
+		{ "On Mission About To End", "the mission's end would not show here" } }) do
+		local status = H.hooks_status[h[1]]
+		if status ~= "installed" then
+			lacks[#lacks + 1] = h[2] .. ": the " .. h[1] .. " hook is not installed ("
+				.. tostring(status) .. ")"
+		end
+	end
+	local note = #lacks > 0 and table.concat(lacks, "; ") or json.null
 	return { schema = 1, mission = H.run_name(), seed = H.switches.seed or json.null,
 	         fixed_dt = json.null, max_sim_time = json.null,
 	         simulated_seconds = now_t() or json.null, time_limit_reached = false,
-	         termination = term, goals = goals, gameplay_frames = H.gameplay_frames,
+	         termination = term, termination_note = note, goals = goals, gameplay_frames = H.gameplay_frames,
 	         events_logged = H.evlog.next - 1, events_on_disk = H.evfile.written,
 	         events_on_disk_full = H.evfile.full, trace_checkpoints = H.trace.n }
 end
@@ -3841,7 +3871,7 @@ local function advance_finish(A)
 		damage_carried_in = A.carried, open_damage = A.open_damage,
 		-- the record after the last one SHOWN: `events` from here goes on with what a cut
 		-- digest left out. (It was the log's end, which skipped them.)
-		cursor = digest.next })
+		cursor = digest.next, cover = cover() })
 end
 
 -- Why a running advance stops on this frame, or nil to keep running (sets A.hit for interrupts).

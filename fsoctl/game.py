@@ -460,7 +460,7 @@ def _log_start(sess: session.Session) -> dict:
     source = "fso" if logs.exists(sess, "fso") else "engine"
     cur = {"sess": sess, "source": source, "offset": 0}
     try:
-        with safefs.open_read(logs.base(sess, source), logs.REL[source]) as f:
+        with safefs.open_read(logs.base(sess, source), logs.rel(sess, source)) as f:
             size = os.fstat(f.fileno()).st_size
             back = min(size, _LOG_TAIL)
             f.seek(size - back)
@@ -484,7 +484,7 @@ def _new_log_lines(cur: dict) -> list[str]:
         cur.update(source="fso", offset=0)
     try:
         with safefs.open_read(logs.base(cur["sess"], cur["source"]),
-                              logs.REL[cur["source"]]) as f:
+                              logs.rel(cur["sess"], cur["source"])) as f:
             size = os.fstat(f.fileno()).st_size
             if size < cur["offset"]:          # truncated or replaced: read it from the start
                 cur["offset"] = 0
