@@ -121,6 +121,14 @@ def main() -> int:
     argv = [str(args.engine.resolve()), *ENGINE_ARGS]
     # APPIMAGE_EXTRACT_AND_RUN: the Linux release is an AppImage; this runs it without FUSE.
     env = dict(os.environ, FSO_PREFERENCES_PATH=str(prefs), APPIMAGE_EXTRACT_AND_RUN="1")
+    if sys.platform == "linux":
+        # Started by hand, the engine must not find the desktop's own addresses: no session D-Bus,
+        # logout handshake or runtime folder. DISPLAY stays: it is the caller's xvfb-run.
+        run = out / "run"
+        run.mkdir(mode=0o700, exist_ok=True)
+        env.pop("SESSION_MANAGER", None)
+        env.pop("WAYLAND_DISPLAY", None)
+        env.update(XDG_RUNTIME_DIR=str(run), DBUS_SESSION_BUS_ADDRESS=f"unix:path={run}/no-bus")
     r = {"os": os_name(), "argv": [Path(argv[0]).name, *ENGINE_ARGS], "exit_code": None,
          "seconds": None, "reached_gl_init": False, "udp_ports": [], "log_tail": [],
          "notes": []}

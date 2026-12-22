@@ -164,8 +164,7 @@ def test_a_live_test_does_reach_systemd():
 
 def _pytest(tmp_path, body: str, *args, **env) -> subprocess.CompletedProcess:
     """Run a real pytest on a file of `body` beside a conftest that is ours, and return it."""
-    (tmp_path / "conftest.py").write_text("from tests.conftest import *  # noqa: F403\n"
-                                          "from tests.conftest import pytest_runtest_protocol\n")
+    (tmp_path / "conftest.py").write_text("from tests.conftest import *  # noqa: F403\n")
     (tmp_path / "test_x.py").write_text(textwrap.dedent(body))
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                            "-p", "no:xvfb", "--rootdir", str(tmp_path), "-c", os.devnull,

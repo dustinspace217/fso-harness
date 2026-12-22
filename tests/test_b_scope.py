@@ -349,6 +349,12 @@ def test_a_scopes_whole_life_and_its_cleanup_never_make_systemd_reload(tmp_path)
     try:
         assert list(limit.iterdir())              # so this is the folder systemd uses
         assert scope.is_active(unit)
+        # the verbs of SAFE_VERBS that a scope's life does not use
+        for command in (["systemctl", "--user", "list-units"],
+                        ["systemctl", "--user", "is-system-running"],
+                        ["systemctl", "--user", "kill", "--signal=SIGCONT", f"{unit}.scope"]):
+            r = subprocess.run(command, capture_output=True, text=True, timeout=10, check=False)
+            assert r.stdout or r.returncode == 0, r.stderr      # it reached systemd
     finally:
         scope.stop(unit)
         proc.wait(timeout=10)
