@@ -262,6 +262,7 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
            extra_args: list[str] | None = None, match: str | None = None,
            role: str | None = None, port: int | None = None, connect: str | None = None,
            game_name: str | None = None, closed: bool = False,
+           wait_for_players: int | None = None,
            network: str | None = None, sound: bool = False, visible: bool = False,
            display: str | None = None, seed: int | None = None,
            campaign: str | None = None) -> str:
@@ -271,7 +272,9 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
 
     Multiplayer: match_create first, then launch role="standalone" | "host" | "client" with
     match=<id>; each session gets the next free port, clients auto-join `connect` (default the
-    match's server); mission on a host/client starts that mission with no human. Sessions use
+    match's server); mission on a host/client starts that mission with no human;
+    wait_for_players=N beside it starts only once N players are in (without it the mission starts
+    at once and clients that come later do not get in). Sessions use
     the machine's real network by default, as the stock game does (each gets its own UDP game
     port); network="private" puts the engine in its own loopback-only network instead;
     network="sandbox" adds a bwrap sandbox around the engine for untrusted builds (no home, game
@@ -314,6 +317,7 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
             f"--runtime={runtime}", f"--ready-timeout={ready_timeout}",
             *_opt("match", match), *_opt("role", role), *_opt("port", port),
             *_opt("connect", connect), *_opt("game-name", game_name), *_opt("closed", closed),
+            *_opt("wait-for-players", wait_for_players),
             *_opt("network", network), *_opt("sound", sound), *_opt("visible", visible),
             *_opt("display", display), *_opt("seed", seed), *_opt("campaign", campaign)]
     if extra_args:
@@ -714,6 +718,22 @@ def vp(action: str, archive: str, pattern: str = "*", dest: str | None = None,
     to overwrite existing files unless overwrite=true; the result lists what it overwrote."""
     return _ctl("vp", *_opt("overwrite", overwrite),
                 *_pos(action, archive, pattern, *([dest] if dest else [])), timeout=600)
+
+
+@mcp.tool()
+def mission_inspect(mission: str, mods: str = "", section: str | None = None,
+                    name: str | None = None) -> str:
+    """Read a mission file without launching: counts, then wings, goals, events and ships (class,
+    team, wing or arrival cue). Goals and events come without conditions, unless you give section
+    (ships|wings|goals|events; long conditions cut) or name (a glob like "Alpha*"; uncut if they
+    fit). A cue is the file's text; read what stands beside it: chained (the event waits for that
+    one first), arrival_delay, arrival_from (nothing arrives unless that ship is there),
+    docked_with (they arrive together, on their leader's cue; (false) is normal for the others),
+    reinforcement (its cue only makes it ready to be called), destroyed_before_start (a wreck),
+    starts_invalid (a goal switched off until the mission validates it).
+    left_out counts rows there was no room for. Reads the text only: `validate` checks it."""
+    return _ctl("mission_inspect", *_opt("mods", mods or None), *_opt("section", section),
+                *_opt("name", name), *_pos(mission))
 
 
 # ---- qtFRED ----------------------------------------------------------------------------------

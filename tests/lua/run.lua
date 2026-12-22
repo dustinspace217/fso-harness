@@ -1425,6 +1425,15 @@ local function on_host_setup(W, H, n)
 	frames(H, n or 1)
 end
 
+test("a_standalones_mission_record_says_it_compares_no_event_states", function(W)
+	-- its hooks log, but the comparing pass runs on gameplay frames, which a standalone never has
+	local H = boot(W, { multi_role = "standalone", poll_events = true,
+	                    hooks = { "On Mission About To End" } })
+	W.mp_status = "MULTIPLAYER_MASTER"
+	W.hv = {}; W.hooks_added["On Mission About To End"]()   -- a hook: a standalone has no frames
+	eq(H.read_events(0, 100, { "mission" }).events[1].poll_events, false, "none compared")
+end)
+
 test("the_carrier_picks_waits_for_the_server_and_commits_once_the_list_has_settled", function(W)
 	local H = hosting(W)
 	eq(H.switch_status.multi_mission, "pending", "pending from the start")
@@ -1542,6 +1551,336 @@ test("a_commit_the_engine_refuses_is_not_done_and_is_never_repeated_inside_its_p
 		.. "setup is still up after 0.2 s and 1 commits (popups since: Please wait until all clients "
 		.. "have finished joining", "says so, with the popup it answered")
 	eq(W.close_calls, 1, "and never committed twice")
+end)
+
+-- Issues #90 and #108: hold host setup until the players are in, then lock the ships.
+test("the_commit_waits_for_the_players_the_launch_asked_for", function(W)
+	local H = hosting(W, { wait_for_players = 3 })
+	W.server_confirms = 0
+	W.net_players = { "Host Setup" }
+	on_host_setup(W, H, 4000)                       -- 80 s: past the wait for list and server
+	eq(H.switch_status.multi_mission, "picking", "still waiting"); eq(W.close_calls, nil, "held")
+	W.net_players = { "Host Setup", "Joined" }
+	frames(H, 200)
+	eq(W.close_calls, nil, "two are not three")
+	W.net_players = { "Host Setup", "Joined", "Joining" }
+	frames(H, 200)
+	eq(W.close_calls, nil, "the third is in but still joining")
+	W.net_players[3] = "Joined"
+	frames(H, 2)
+	eq(W.close_calls, 1, "committed once all three are in")
+	frames(H, 110)
+	eq(H.switch_status.multi_mission, "done", "done")
+	has(table.concat(H.events, "\n"), "multi mission: 2 of 3 players are in", "each arrival is said")
+end)
+
+test("a_commit_sent_late_in_the_wait_still_gets_its_answer", function(W)
+	for _, taken in ipairs({ true, false }) do
+		W.close_calls = nil
+		local H = hosting(W, { wait_for_players = 2 })
+		H.HOST_PLAYERS_WAIT_SEC, H.HOST_COMMIT_WAIT_SEC = 3, 6
+		W.server_confirms, W.commit_refused = 0, true
+		W.net_players = { "Host Setup", "Joined" }
+		on_host_setup(W, H, 110)
+		eq(W.close_calls, 1, "committed")
+		W.net_players[2] = nil
+		frames(H, 200)                              -- past the wait, within the commit's own time
+		eq(H.switch_status.multi_mission, "picking", "not failed yet")
+		if taken then W.state = "GS_STATE_MULTI_MISSION_SYNC" end
+		frames(H, 300)
+		eq(H.switch_status.multi_mission, taken and "done" or "failed: only 1 of 2 players are in "
+			.. "after 3 s; an earlier commit was not taken", "as it went")
+	end
+end)
+
+test("players_who_never_come_end_the_wait_by_name", function(W)
+	local H = hosting(W, { wait_for_players = 2 })
+	H.HOST_PLAYERS_WAIT_SEC = 0.5
+	W.server_confirms = 0
+	W.net_players = { "Host Setup" }
+	on_host_setup(W, H, 40)
+	eq(H.switch_status.multi_mission, "failed: only 1 of 2 players are in after 0.5 s; nothing was "
+		.. "committed", "said"); eq(W.close_calls, nil, "no commit")
+end)
+
+test("a_build_without_the_player_list_refuses_to_wait_and_picks_when_not_asked_to", function(W)
+	for _, n in ipairs({ 2, false }) do
+		W.mission_set = nil
+		local H = hosting(W, { wait_for_players = n or nil })
+		ui.MultiGeneral.NetPlayers = nil
+		on_host_setup(W, H, 5)
+		if n then
+			has(H.switch_status.multi_mission, "has no ui.MultiGeneral.NetPlayers", "said at once")
+			eq(W.mission_set, nil, "nothing picked")
+		else
+			eq(H.switch_status.multi_mission, "picking", "no wait asked for: it goes on")
+		end
+	end
+end)
+
+test("a_player_who_comes_after_another_left_gets_the_whole_joining_wait", function(W)
+	local H = hosting(W, { wait_for_players = 2 })
+	W.server_confirms = 0
+	W.net_players = { "Host Setup", "Joining" }
+	on_host_setup(W, H, 20)
+	W.net_players = { "Host Setup" }                -- dropped while joining
+	frames(H, 4000)                                 -- 80 s, past HOST_SETUP_WAIT_SEC
+	W.net_players = { "Host Setup", "Joining" }
+	frames(H, 20)
+	eq(H.switch_status.multi_mission, "picking", "the replacement is waited for")
+	W.net_players[2] = "Joined"
+	frames(H, 2)
+	eq(W.close_calls, 1, "and the mission starts")
+end)
+
+test("a_commit_is_not_repeated_with_fewer_players_than_asked_for", function(W)
+	local H = hosting(W, { wait_for_players = 3 })
+	W.server_confirms, W.commit_refused = 0, true
+	W.net_players = { "Host Setup", "Joined", "Joined" }
+	on_host_setup(W, H, 110)
+	eq(W.close_calls, 1, "refused once")
+	W.net_players[3] = nil
+	frames(H, 400)
+	eq(W.close_calls, 1, "not repeated with two of three")
+	eq(H.switch_status.multi_mission, "picking", "waiting again")
+	W.commit_refused, W.net_players[3] = nil, "Joined"
+	frames(H, 200)
+	eq(W.close_calls, 2, "made with all three"); eq(H.switch_status.multi_mission, "done", "done")
+end)
+
+test("a_player_who_leaves_as_the_commit_is_taken_does_not_make_it_a_failure", function(W)
+	-- a standalone answers the commit later: host setup is still up when the player drops, before
+	-- and after the recount that precedes a repeated commit
+	for _, wait in ipairs({ 1, 150 }) do
+		W.close_calls = nil
+		local H = hosting(W, { wait_for_players = 2 })
+		W.server_confirms, W.commit_refused = 0, true
+		W.net_players = { "Host Setup", "Joined" }
+		on_host_setup(W, H, 110)
+		eq(W.close_calls, 1, "committed")
+		W.net_players[2] = nil; frames(H, wait)
+		W.state = "GS_STATE_MULTI_MISSION_SYNC"; frames(H, 110)
+		eq(H.switch_status.multi_mission, "done", "the mission is starting, and it says so: " .. wait)
+		has(H.last_error, "multi mission: the game started with 1 of the 2 players", "short: " .. wait)
+		eq(W.close_calls, 1, "once")
+	end
+end)
+
+test("more_players_than_asked_for_are_enough", function(W)
+	local H = hosting(W, { wait_for_players = 2 })
+	W.server_confirms = 0
+	W.net_players = { "Host Setup", "Joined", "Joined" }
+	on_host_setup(W, H, 220)
+	eq(H.switch_status.multi_mission, "done", "started")
+end)
+
+test("a_mission_with_fewer_seats_than_the_players_asked_for_fails_at_once", function(W)
+	local H = hosting(W, { wait_for_players = 5 })
+	W.mission_seats = { ["M-01.fs2"] = 4 }
+	on_host_setup(W, H, 3)
+	eq(H.switch_status.multi_mission, "failed: M-01.fs2 takes at most 4 players, fewer than the 5 "
+		.. "to wait for", "named"); eq(W.mission_set, nil, "nothing picked")
+end)
+
+test("a_player_stuck_joining_a_waiting_game_ends_it_by_name", function(W)
+	local H = hosting(W, { wait_for_players = 2 })
+	H.HOST_SETUP_WAIT_SEC = 3
+	W.server_confirms = 0
+	W.net_players = { "Host Setup", "Joining" }
+	on_host_setup(W, H, 200)
+	eq(H.switch_status.multi_mission, "failed: a player was still joining 3 s after enough players "
+		.. "were in; nothing was committed", "named")
+end)
+
+test("a_client_that_runs_its_own_game_does_not_pick", function(W)
+	local H = hosting(W)                            -- issue #89's fault: a client as the master
+	W.mp_status = "MULTIPLAYER_MASTER"
+	on_host_setup(W, H, 5)
+	has(H.switch_status.multi_mission, "is not the game's host (MULTIPLAYER_MASTER)", "said")
+	eq(W.mission_set, nil, "nothing picked")
+end)
+
+test("a_pick_lost_after_a_long_wait_for_players_is_made_again", function(W)
+	local H = hosting(W, { wait_for_players = 2 })
+	W.server_confirms = 0
+	W.net_players = { "Host Setup" }
+	on_host_setup(W, H, 4000)                       -- 80 s of waiting
+	W.netgame_mission = "Coop-1.fs2"
+	frames(H, 2)
+	eq(W.netgame_mission, "M-01.fs2", "picked again, not failed as late")
+	eq(H.switch_status.multi_mission, "picking", "still waiting for the player")
+end)
+
+test("a_player_host_picks_the_mission_too_when_it_waits_and_must_be_the_master", function(W)
+	local H = hosting(W, { multi_role = "host", wait_for_players = 2 })
+	W.mp_status = "MULTIPLAYER_MASTER"
+	W.server_confirms = 0
+	W.net_players = { "Host Setup", "Joined" }
+	on_host_setup(W, H, 220)
+	eq(W.committed_mission, "M-01.fs2", "committed"); eq(H.switch_status.multi_mission, "done", "done")
+end)
+
+test("a_player_host_that_is_not_the_master_does_not_pick", function(W)
+	local H = hosting(W, { multi_role = "host" })   -- the stub's part is MULTIPLAYER_HOST
+	on_host_setup(W, H, 5)
+	has(H.switch_status.multi_mission, "is not the game's host (MULTIPLAYER_HOST)", "said")
+	eq(W.mission_set, nil, "nothing picked")
+end)
+
+local function briefing(W, players, status)
+	W.state = "GS_STATE_MAIN_MENU"
+	W.mp_status = status or "MULTIPLAYER_HOST"
+	W.net_players = players
+	local H = boot(W, { multi_role = "client", skip_briefing = true })
+	W.state = "GS_STATE_BRIEFING"
+	return H
+end
+
+test("with_two_players_the_ships_are_locked_before_the_commit", function(W)
+	local H = briefing(W, { "Briefing", "Briefing" })
+	frames(H, 10)
+	eq(W.lock_presses, 1, "locked once"); eq(W.commit_calls, 1, "one commit")
+	eq(H.switch_status.skip_briefing, "done", "and it was taken")
+end)
+
+test("a_player_who_may_not_lock_waits_for_the_host_and_then_commits", function(W)
+	local H = briefing(W, { "Briefing", "Briefing" }, "MULTIPLAYER_CLIENT")
+	frames(H, 200)
+	has(table.concat(H.events, "\n"), "waiting for the ships to be locked (2 players)", "said")
+	eq(W.commit_calls, nil, "no commit before the lock")
+	truthy(W.lock_presses <= 5, "pressed at most once a second")
+	W.locked = true                                 -- the host's packet
+	frames(H, 1)
+	eq(W.commit_calls, 1, "commits"); eq(H.switch_status.skip_briefing, "done", "done")
+end)
+
+test("a_lock_that_is_late_is_said_once_and_still_used", function(W)
+	-- never a commit without it: the engine's refusal opens a popup before it answers
+	for _, c in ipairs({ { "MULTIPLAYER_CLIENT", "Briefing", "has not pressed Lock" },
+	                     { "MULTIPLAYER_HOST", "Slot Ack", "a player is Slot Ack" } }) do
+		W.locked, W.commit_calls = nil, nil
+		local H = briefing(W, { "Briefing", c[2] }, c[1])
+		H.BRIEFING_LOCK_SEC = 0.5
+		frames(H, 200)
+		eq(W.commit_calls, nil, "no commit: " .. c[2]); eq(H.errors, 1, "said once")
+		has(H.last_error, "skip briefing: the ships are not locked after 0.5 s (" .. (c[3]:sub(1, 5)
+			== "a pla" and c[3] or "the game's host, or this team's captain, " .. c[3]), "and why")
+		if c[1] == "MULTIPLAYER_CLIENT" then W.locked = true else W.net_players[2] = "Briefing" end
+		frames(H, 60)
+		eq(W.commit_calls, 1, "committed when it comes")
+		eq(H.switch_status.skip_briefing, "done", "done")
+	end
+end)
+
+test("the_host_does_not_lock_while_a_player_is_not_on_a_briefing_screen", function(W)
+	-- the lock packet crashes a machine that has not entered its briefing (reproduced 2026-12-21)
+	local H = briefing(W, { "Briefing", "Slot Ack", "Briefing" })
+	frames(H, 200)
+	eq(W.lock_presses, nil, "not pressed"); eq(W.commit_calls, nil, "nor committed")
+	for _, st in ipairs({ "Command Briefing", "Fiction Viewer", "Red Alert", "Ship Select",
+	                      "Weapon Select", "Waiting" }) do
+		W.locked, W.lock_presses = nil, nil
+		H = briefing(W, { "Briefing", st })
+		frames(H, 10)
+		eq(W.lock_presses, 1, "pressed once the other is on: " .. st)
+		eq(H.switch_status.skip_briefing, "done", "and committed: " .. st)
+	end
+	eq(W.crashed_player, nil, "nobody crashed")
+end)
+
+test("a_team_captain_who_is_not_the_host_locks_its_own_team", function(W)
+	local H = briefing(W, { "Briefing", "Briefing" }, "MULTIPLAYER_CLIENT")
+	W.captain = true
+	frames(H, 10)
+	eq(W.locked, true, "locked"); eq(H.switch_status.skip_briefing, "done", "committed")
+end)
+
+test("a_player_who_leaves_at_the_briefing_ends_the_wait_for_the_lock", function(W)
+	local H = briefing(W, { "Briefing", "Slot Ack" })
+	frames(H, 50)
+	eq(W.commit_calls, nil, "waiting")
+	W.net_players = { "Briefing" }
+	frames(H, 1)
+	eq(H.switch_status.skip_briefing, "done", "one player needs no lock")
+end)
+
+test("an_observer_is_not_a_player_who_needs_the_lock_or_fills_the_wait", function(W)
+	W.observers = { [2] = true }
+	local H = briefing(W, { "Briefing", "Briefing" })
+	frames(H, 10)
+	eq(W.lock_presses, nil, "one player and an observer"); eq(H.switch_status.skip_briefing, "done", "ok")
+	H = hosting(W, { wait_for_players = 2 })
+	W.server_confirms = 0
+	W.net_players = { "Host Setup", "Joined" }
+	on_host_setup(W, H, 300)
+	eq(W.close_calls, nil, "the observer does not fill the place")
+	W.net_players[3] = "Joined"
+	frames(H, 2)
+	eq(W.close_calls, 1, "a player does")
+end)
+
+test("an_observer_whose_state_is_never_updated_only_delays_the_lock", function(W)
+	-- an observer's machine sends no state (multi.cpp): the host sees its last, "Slot Ack"
+	W.observers = { [3] = true }
+	local H = briefing(W, { "Briefing", "Slot Ack", "Slot Ack" })
+	H.OBSERVER_GRACE_SEC = 1
+	frames(H, 100)
+	eq(W.lock_presses, nil, "a player is not there yet")
+	W.net_players[2] = "Briefing"
+	frames(H, 40)                                   -- 0.8 s
+	eq(W.lock_presses, nil, "the observer gets its grace")
+	frames(H, 20)
+	eq(W.lock_presses, 1, "then the ships are locked"); eq(H.switch_status.skip_briefing, "done", "ok")
+	has(table.concat(H.events, "\n"), "locked the ships (an observer is in the game", "and says so")
+end)
+
+test("the_observers_time_is_not_reported_as_a_missing_lock", function(W)
+	W.observers = { [3] = true }
+	local H = briefing(W, { "Briefing", "Slot Ack", "Slot Ack" })
+	H.OBSERVER_GRACE_SEC, H.BRIEFING_LOCK_SEC = 2, 1
+	frames(H, 30)                                   -- 0.6 s
+	W.net_players[2] = "Briefing"
+	frames(H, 60)                                   -- past the report's time, within the grace
+	eq(H.last_error, nil, "nothing is wrong"); eq(W.lock_presses, nil, "still its time")
+	frames(H, 60)
+	eq(H.switch_status.skip_briefing, "done", "then locked and committed")
+end)
+
+test("a_briefing_left_while_waiting_for_the_lock_says_so", function(W)
+	local H = briefing(W, { "Briefing", "Slot Ack" })
+	frames(H, 20)
+	W.state = "GS_STATE_MULTI_MISSION_SYNC"; frames(H, 1)
+	has(H.switch_status.skip_briefing, "left before the ships were locked", "not 'not shown'")
+end)
+
+test("an_engine_from_before_the_multiplayer_commit_never_has_its_lock_read", function(W)
+	COMMIT_SUCCESS = nil                             -- Locked came in the same change
+	local H = briefing(W, { "Briefing", "Briefing" })
+	frames(H, 10)
+	eq(W.lock_presses, nil, "not touched")
+	has(H.switch_status.skip_briefing, "predates the multiplayer commit", "said")
+end)
+
+test("a_second_missions_briefing_waits_for_its_own_lock", function(W)
+	local H = briefing(W, { "Briefing", "Briefing" })
+	frames(H, 10)
+	W.state = "GS_STATE_GAME_PLAY"; frames(H, 5)
+	W.locked, W.net_players = nil, { "Briefing", "Slot Ack" }    -- cleared by the level's load
+	W.state = "GS_STATE_BRIEFING"; frames(H, 20)
+	eq(W.commit_calls, 1, "the second waits")
+	eq(H.switch_status.skip_briefing, "pending", "and does not show the first one's done")
+	W.net_players[2] = "Briefing"; frames(H, 60)
+	eq(W.commit_calls, 2, "then commits"); eq(W.lock_presses, 2, "with a lock of its own")
+end)
+
+test("one_player_and_single_player_never_touch_the_lock", function(W)
+	local H = briefing(W, { "Briefing" })
+	frames(H, 10)
+	eq(W.lock_presses, nil, "alone"); eq(H.switch_status.skip_briefing, "done", "committed")
+	W.mp_status = "SINGLEPLAYER"; W.net_players = { "Briefing", "Briefing" }
+	W.state = "GS_STATE_MAIN_MENU"; frames(H, 1); W.state = "GS_STATE_BRIEFING"; frames(H, 10)
+	eq(W.lock_presses, nil, "nor in single player"); eq(W.commit_calls, 2, "committed again")
+	eq(H.switch_status.skip_briefing, "done", "and taken")
 end)
 
 test("a_player_stuck_joining_ends_the_wait_by_name", function(W)
@@ -1740,10 +2079,27 @@ test("a_host_that_is_not_the_master_does_not_press_after_the_wait_and_says_so", 
 	frames(H, 10)
 	eq(W.countdowns, nil, "not pressed")
 	has(H.last_error, "multi launch: not pressed: a player was still not ready after 0.1 s "
-		.. "(a player is Waiting)", "said loudly, with how to press it")
+		.. "(a player is Waiting)", "said loudly")
+	local n = H.errors
+	frames(H, 50)
+	eq(H.errors, n, "once")
+	W.net_players = { "Ready To Enter Mission" }
+	frames(H, 1)
+	eq(W.countdowns, 1, "a player who is late is still launched")
 end)
 
-test("the_games_master_presses_after_the_wait_and_says_so", function(W)
+test("the_games_master_does_not_launch_over_a_player_who_is_not_ready", function(W)
+	-- its countdown would pull the other from the briefing with no loadouts exchanged
+	local H = synced(W, "MULTIPLAYER_MASTER", { "Waiting", "Briefing" })
+	H.LAUNCH_READY_SEC = 0.1
+	frames(H, 50)
+	eq(W.countdowns, nil, "not pressed"); has(H.last_error, "multi launch: not pressed", "said")
+	W.net_players = { "Ready To Enter Mission", "Ready To Enter Mission" }
+	frames(H, 1)
+	eq(W.countdowns, 1, "pressed once both are")
+end)
+
+test("the_games_master_alone_presses_after_the_wait_and_says_so", function(W)
 	local H = synced(W, "MULTIPLAYER_MASTER", { "Waiting" })
 	H.LAUNCH_READY_SEC = 0.1
 	frames(H, 10)
@@ -1914,7 +2270,58 @@ end
 
 local ALL_HOOKS = { "On Ship Damage", "On Ship Death Started", "On Ship Arrive", "On Ship Depart",
                     "On Subsystem Destroyed", "On Message Received", "On HUD Message Received",
-                    "On Mission About To End", "On Load Complete", "On State End" }
+                    "On Mission About To End", "On Load Complete", "On State End",
+                    "On Mission Goal Status Changed" }
+
+test("a_standalone_logs_a_goal_when_the_engine_decides_it", function(W)
+	-- issue #89: no frame runs there, so the once-a-second look at goals never does; the hook
+	-- does, with no frame before it, and its record follows the run's own mission record
+	local H = boot(W, { multi_role = "standalone", hooks = ALL_HOOKS })
+	W.mp_status = "MULTIPLAYER_MASTER"
+	eq(H.hooks_status["On Mission Goal Status Changed"], "installed", "subscribed")
+	W.hv = { Name = "Destroy cargo", Type = 1, State = true }
+	W.hooks_added["On Mission Goal Status Changed"]()
+	W.hv = { Name = "Protect Iota", Type = 2, State = false }
+	W.hooks_added["On Mission Goal Status Changed"]()
+	local e = H.read_events(0, 100).events
+	eq(#e, 3, "the run and two goals"); eq(e[1].k, "mission", "the run first")
+	eq(e[2].k, "goal", "goal"); eq(e[2].name, "Destroy cargo", "name")
+	eq(e[2].status, "complete", "completed"); eq(e[2].was, "incomplete", "from incomplete")
+	eq(e[3].name, "Protect Iota", "second"); eq(e[3].status, "failed", "failed")
+	has(cache(W)["events-0000.txt"], "Protect Iota", "on disk at once: no frame will write it")
+	eq(H.last_error, nil, "no error")
+end)
+
+test("a_player_session_does_not_subscribe_to_the_goal_hook_it_polls_goals", function(W)
+	-- a second record of every goal otherwise; and its status table does not list the hook, so
+	-- nothing reads as missing there
+	-- as a launch hands it over (the hook off the list), handed over all the same, and no list
+	local GOAL, given = "On Mission Goal Status Changed", {}
+	for _, h in ipairs(ALL_HOOKS) do if h ~= GOAL then given[#given + 1] = h end end
+	for _, role in ipairs({ false, "client", "host" }) do
+		for i, list in ipairs({ given, ALL_HOOKS, false }) do
+			W.hooks_added = {}
+			local H = boot(W, { multi_role = role or nil, hooks = list or nil })
+			local what = tostring(role) .. " list " .. i
+			eq(W.hooks_added[GOAL], nil, "not subscribed: " .. what)
+			eq(H.hooks_status[GOAL], nil, "not listed: " .. what)
+			if list then eq(H.hooks_status["On State End"], "installed", "the others: " .. what) end
+		end
+	end
+end)
+
+test("a_standalone_on_a_build_without_the_goal_hook_says_so_in_its_mission_record", function(W)
+	local most = {}
+	for _, h in ipairs(ALL_HOOKS) do
+		if h ~= "On Mission Goal Status Changed" then most[#most + 1] = h end
+	end
+	local H = boot(W, { multi_role = "standalone", hooks = most, hooks_from = "reference" })
+	W.mp_status = "MULTIPLAYER_MASTER"
+	W.hv = {}; W.hooks_added["On Mission About To End"]()   -- a hook: a standalone has no frames
+	local m = H.read_events(0, 100, { "mission" }).events[1]
+	eq(m.hooks["On Mission Goal Status Changed"], "not in this build", "goals cannot be logged")
+	eq(W.hooks_added["On Mission Goal Status Changed"], nil, "never asked for")
+end)
 
 test("reply_says_when_the_bridge_took_the_command", function(W)
 	local H = boot(W)

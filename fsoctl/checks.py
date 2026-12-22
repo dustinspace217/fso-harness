@@ -160,7 +160,8 @@ _OUTSIDE_RUN = {
 #     is the same rule (a test compares the two). A player who hosts a game on a standalone
 #     server is MULTIPLAYER_HOST: a client by this rule. The standalone itself is
 #     MULTIPLAYER_MASTER and its log holds the damage (measured, section 32), but it runs no
-#     bridge frames and logs no goals or events, so run() refuses its session.
+#     bridge frames, so it compares no event states and takes no last look at goals (its goals
+#     come from a hook, issue #89): run() refuses its session.
 #   message: a builtin message is queued on a machine only when it is for everyone or for its
 #     own player, and the master forwards four builtin kinds only (missionmessage.cpp;
 #     multi_message_should_broadcast, multiutil.cpp). What the mission sends goes to every
@@ -611,10 +612,11 @@ def run(sid: str, path: str) -> dict:
     checks = load(path)
     sess = session.load(sid)
     if sess.role == "standalone":
-        raise HarnessError(EXIT_REFUSED, "a standalone server runs no bridge frames and logs no "
-                           "goals or events", "run checks on a player's session; for damage in "
-                           "a game the standalone runs, no session can be checked: read the "
-                           "standalone's own log with `events` once it has stopped")
+        raise HarnessError(EXIT_REFUSED, "a standalone server runs no bridge frames, so its log "
+                           "cannot say that an event or a goal did NOT happen",
+                           "run checks on a player's session; for damage in a game the "
+                           "standalone runs, no session can be checked: read the standalone's "
+                           "own log with `events` once it has stopped")
     stopped = not launcher.alive(sess)
     live = None if stopped else _live_clock(sess)
     records, losses, from_files = _read_all(sid, _kinds(checks))

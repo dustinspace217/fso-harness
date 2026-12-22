@@ -65,7 +65,7 @@ from it), #7895 (afterburner cooldowns on the mission clock), #7896 (no focus pa
   and its old and new status). The harness tests events with up to two sexp evaluations per event per
   second (all on a run's first look, then 100 a look, going round, so a change can be seen late); a hook would be exact and cost nothing between changes. Goals
   already have one (`On Mission Goal Status Changed`, `scripting/global_hooks.cpp`, with the
-  goal's name, type and new state); the harness can subscribe to it on builds that have it.
+  goal's name, type and new state); the harness uses it on a standalone server.
 - [ ] **Feature-detect hooks without a fatal error.** `engine.addHook` with a name the build
   lacks raises `LuaError` (`scripting/api/libs/engine.cpp:48-50`), which ends a
   `-noninteractive` session. So the harness finds hook names by scanning the engine binary for
