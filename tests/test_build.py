@@ -153,6 +153,8 @@ def configured(tmp_path, tmp_runtime, monkeypatch):
     (wt / "build").mkdir(parents=True)
     (wt / "build" / "CMakeCache.txt").write_text("")
     monkeypatch.setattr(build.scope, "caps", lambda **kw: ["MemoryMax=1K"])
+    monkeypatch.setattr(build.scope, "command", lambda unit, props: ["in-a-scope", unit, *props],
+                        raising=False)          # win_scope has none
     monkeypatch.setattr(build.scope, "is_active", lambda unit: False)
     monkeypatch.setattr(build.scope, "stop", lambda unit, *a, **k: None)
     monkeypatch.setattr(build.programs, "find", lambda name: f"/usr/bin/{name}")
@@ -278,16 +280,17 @@ def test_on_linux_the_build_is_one_systemd_run_scope_with_each_limit(configured,
         seen.update(cmd=cmd, kw=kw)
         return subprocess.CompletedProcess(cmd, 3)
     monkeypatch.setattr(build.scope, "caps", caps)
+    monkeypatch.setattr(build.scope, "command", lambda unit, props: ["in-a-scope", unit, *props],
+                        raising=False)          # win_scope has none
     monkeypatch.setattr(build.subprocess, "run", run)
     # only the name "cmake" is on PATH: asking for any other name finds nothing
     monkeypatch.setattr(build.programs, "find",
                         lambda name: "/usr/bin/cmake" if name == "cmake" else None)
     r = build.build(str(wt), jobs=6, timeout=120)
-    unit = seen["cmd"][seen["cmd"].index("--unit") + 1]
+    unit = seen["cmd"][1]
     assert unit.startswith("fso-harness-build-")
-    assert seen["cmd"] == ["systemd-run", "--user", "--scope", "--quiet", "--collect",
-                           "--unit", unit, "-p", "MemoryMax=1K", "-p", "TasksMax=9",
-                           "cmake", "--build", str(wt / "build"), "-j", "6"]
+    assert seen["cmd"] == ["in-a-scope", unit, "MemoryMax=1K", "TasksMax=9",
+                           *build._FIRST_VICTIM, "cmake", "--build", str(wt / "build"), "-j", "6"]
     # the scope outlives the command's own timeout by a minute, and gets one core per job
     assert seen["caps"] == {"runtime_sec": 180, "cpu_cores": 6}
     kw = seen["kw"]

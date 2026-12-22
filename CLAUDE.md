@@ -65,6 +65,15 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   under 32 bytes: the engine's sexp token length) is what makes that safe, so never loosen it.
 - **No vendor defaults:** `VK_ICD_FILENAMES` only if the caller sets it.
 - Everything runs in a named scope with caps; every wait is bounded.
+- **One memory limit over all scopes** (Linux; `scope.command`, issue #98): each scope's ceiling is a
+  share of what was free at its own start, so three started together were promised more than the
+  machine. All sit in `app-fsoharness.slice`, whose MemoryMax every start sets to what they hold
+  now plus MemAvailable less 8 GB; with no room it refuses. The dash keeps it inside app.slice (a
+  slice beside it would get as much CPU as all of the desktop's programs). It is there for the
+  desktop, never to share memory out: over it the kernel may end a run that did not grow. Measured:
+  setting it under what is held kills, file cache not yet written included; and a run without
+  oom_score_adj 1000 (builds, before) has the others killed for its growth. Start no scope except
+  through `scope.command`, and let no unit test set the real slice (conftest `own_slice`).
 - **Display: headless Weston (default shell) + a FULL-SCREEN Xwayland** when weston, Xwayland and
   a GPU render node exist; Xvfb otherwise, for the sandbox, and on `--display xvfb`
   (fsoctl/display.py; plan docs/superpowers/plans/2026-11-18-weston-display.md). Probed

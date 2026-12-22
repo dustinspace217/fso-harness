@@ -25,6 +25,8 @@ WINDOWS_ONLY = {
 # The mirror: functions only the Linux module has, each with its reason. Kept as a table of
 # names, not as "whatever Windows happens to reach": the rule stays mechanical.
 LINUX_ONLY = {
+    "fsoctl.scope.command": "the systemd-run command line, for start() and for build.py, which "
+                            "waits for it itself; Windows starts jobs with win_scope.run",
     "fsoctl.safefs.usage": "the sandbox's size watchdog is its only caller (sandbox.py), and "
                            "a sandbox session is refused on Windows",
     "fsoctl.safefs.clear_tree": "the sandbox's cleanup of a prefs folder is its only caller "

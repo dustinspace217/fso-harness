@@ -43,7 +43,14 @@ agent (MCP client)  or  you (shell)
   this machine: neither the engine nor qtFRED shows up on the desktop's session bus
   (`tests/test_b_envleak.py`).
 - Every engine, qtFRED and build process runs in a scope with memory, CPU, task and runtime caps.
-  At most 3 sessions run at once (`FSO_HARNESS_MAX_SESSIONS`), counting sessions still starting.
+  On Linux they also share one memory limit, set at each start to leave your own programs 8 GB of
+  what is free then; with less than about 10 GB free nothing starts, builds included. If the runs
+  pass it together, the system ends harness processes and not yours: usually the largest single
+  one, which can belong to a run that did not grow. The limit does not follow later changes. If
+  your programs take much more memory after the last start, the machine can still run short
+  (harness processes then go first); if they give memory back, the runs keep the lower limit until
+  the next start. It needs cgroup v2 with memory control for user services, as current
+  distributions have, and does not count runs of an older version of the harness.
 - `lua`, `post_event` and sexps that use the engine's built-in Lua-running operators need a
   session launched with `--allow-eval`; each is written to `~/.local/state/fso-harness/audit.log`.
   A Lua operator defined by a mod is not recognised by the gate. The gate covers what the harness sends. It
@@ -416,6 +423,7 @@ itself opens no port and adds no firewall rule.
   `api_docs` and `frame_stats` were run this way; `replay` was not.
 - **Crash backtraces need `cdb`.** Without it `crash_report` still names the engine's own
   crash dump, the exit code and the log. Function names need the engine's `.pdb` beside it.
+- **No memory limit across sessions and builds.** Each has its own; on Linux they share one too.
 - **A session at its memory limit is not ended.** A Windows job's limit makes the engine's
   memory requests fail; what the engine does then is up to the engine. Linux ends the run.
 - **`launch` refuses when less than about 10 GB of memory is free** (8 GB kept for your
@@ -755,7 +763,7 @@ What the engine actually does under the harness, with sources, is recorded in
 ```
 pytest                                            # unit tier, no engine
 bounded-run pytest -m engine -p no:xdist          # real engine (needs FS2PATH, FSO_BIN)
-bounded-run pytest -m "engine and memcap" -p no:xdist   # the memory-cap kill; run it when scope.py changes
+bounded-run pytest -m memcap -p no:xdist   # the memory-cap kills; run it when scope.py changes
 bounded-run pytest -m qtfred -p no:xdist          # real qtFRED (QTFRED_BIN)
 bounded-run pytest -m vulkan -p no:xdist          # needs VK_ICD_FILENAMES and a GPU
 ```

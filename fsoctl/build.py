@@ -130,6 +130,13 @@ def compiler_errors(text: str, limit: int = 50, warning_limit: int = 20) -> list
     return errors[:limit] + warnings[:warning_limit]
 
 
+# Runs the command after it as a first victim when memory runs out, as sessions are
+# (runner.make_first_oom_victim). WHY: before a desktop program goes a compiler should; and inside
+# the harness's shared limit a session, at 1000, was killed for a build's growth, however small the
+# session (measured 2026-12-21). At equal scores the largest process goes.
+_FIRST_VICTIM = ["sh", "-c", 'echo 1000 > /proc/self/oom_score_adj; exec "$@"', "sh"]
+
+
 def _unit_for(worktree: Path) -> str:
     """Return a stable scope name for builds of one worktree (one build at a time per tree)."""
     return "fso-harness-build-" + hashlib.sha256(str(worktree).encode()).hexdigest()[:8]
@@ -203,11 +210,18 @@ def _result(returncode: int, log: Path) -> dict:
     out["code"] = EXIT_FAILED
     out["log_tail"] = text.splitlines()[-_TAIL_LINES:]
     # -9: cmake itself got SIGKILL; 137 = 128 + 9: a shell-run child did; the GCC line: cc1plus did.
+    # -15 and 143: cmake got SIGTERM. systemd stops a whole scope that way when the kernel has
+    # killed one process of it for memory (measured 2026-12-21, Ninja and Makefiles).
     out["oom_suspected"] = platform.NAME != "windows" and (
-        returncode in (-9, 137) or any(e["source"] == "oom" for e in errors))
+        returncode in (-9, 137, -15, 143) or any(e["source"] == "oom" for e in errors))
     if out["oom_suspected"]:
-        out["note"] = ("a build process was killed (SIGKILL), most likely out of memory: the "
-                       "build scope caps memory; retry with fewer --jobs")
+        out["note"] = ("a build process was killed, most likely out of memory: the build hit its "
+                       "own memory limit, or all harness runs together hit theirs; retry with "
+                       "fewer --jobs, or when fewer sessions run")
+        if returncode in (-15, 143):
+            out["note"] = (f"the build's scope was stopped: by someone (`systemctl --user stop`), "
+                           f"or because {out['note']}. `journalctl --user -u {log.stem}.scope` "
+                           "says which")
     return out
 
 
@@ -245,17 +259,16 @@ def build(worktree: str, build_dir: str = "build", targets: list[str] | None = N
         log.parent.mkdir(exist_ok=True)
         argv = _argv(bdir, jobs, config, targets)
         props = scope.caps(runtime_sec=int(timeout) + 60, cpu_cores=jobs)
+        # before the try: a scope that was refused has nothing to stop
+        cmd = [] if platform.NAME == "windows" else (
+            scope.command(unit, props) + _FIRST_VICTIM + argv)
         with open(log, "wb") as out:
             try:
                 if platform.NAME == "windows":
                     returncode = scope.run(unit, argv, out, props, timeout)
                 else:
-                    cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
-                           "--unit", unit]
-                    for prop in props:
-                        cmd += ["-p", prop]
                     returncode = subprocess.run(
-                        cmd + argv, cwd=wt, stdin=subprocess.DEVNULL, stdout=out,
+                        cmd, cwd=wt, stdin=subprocess.DEVNULL, stdout=out,
                         stderr=subprocess.STDOUT, timeout=timeout, check=False).returncode
             except subprocess.TimeoutExpired as e:
                 scope.stop(unit)

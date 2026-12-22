@@ -54,11 +54,13 @@ def test_cmake_error_keeps_its_explanation():
 
 @pytest.fixture
 def tree(tmp_path, tmp_runtime, monkeypatch):
-    """A configured-looking worktree; scope.caps / is_active / stop stubbed (no systemd)."""
+    """A configured-looking worktree; scope.caps / command / is_active / stop stubbed (no
+    systemd)."""
     wt = tmp_path / "wt"
     (wt / "build").mkdir(parents=True)
     (wt / "build" / "CMakeCache.txt").write_text("")
     monkeypatch.setattr(scope, "caps", lambda **kw: [])
+    monkeypatch.setattr(scope, "command", lambda unit, props: ["in-a-scope", unit, *props])
     monkeypatch.setattr(scope, "is_active", lambda unit: False)
     # build() asks where cmake is; the answer must not depend on the test machine
     monkeypatch.setattr(build.programs, "find", lambda name: f"/usr/bin/{name}")
@@ -95,13 +97,34 @@ def test_successful_build_has_no_log_tail(tree, monkeypatch):
 @pytest.mark.parametrize("text,rc", [
     ("[1/2] Building\n", -9),
     ("[1/2] Building\n", 137),
+    ("ninja: build stopped: interrupted by user.\n", -15),     # its scope was stopped
+    ("gmake[1]: *** Terminated\n", 143),
     ("c++: fatal error: Killed signal terminated program cc1plus\ncompilation terminated.\n", 1),
 ])
 def test_oom_kill_is_named(tree, monkeypatch, text, rc):
     wt, _ = tree
     _fake_run(monkeypatch, text, rc)
     r = build.build(str(wt))
-    assert r["ok"] is False and r["oom_suspected"] is True and "memory" in r["note"]
+    assert r["ok"] is False and r["oom_suspected"] is True
+    assert "its own memory limit" in r["note"]
+    assert "all harness runs together" in r["note"]
+    # stopped with its scope: that can also have been a person's doing (build.py's own hint)
+    assert ("was stopped: by someone" in r["note"]) == (rc in (-15, 143))
+
+
+def test_a_build_refused_for_memory_leaves_the_last_log_and_stops_nothing(tree, monkeypatch):
+    wt, stopped = tree
+    _fake_run(monkeypatch, "the last build\n", 0)
+    log = Path(build.build(str(wt))["log"])
+
+    def full(unit, props):
+        raise HarnessError(EXIT_REFUSED, "no memory room for another run", "")
+    monkeypatch.setattr(scope, "command", full)
+    with pytest.raises(HarnessError) as e:
+        build.build(str(wt))
+    assert e.value.code == EXIT_REFUSED
+    assert log.read_text() == "the last build\n"
+    assert stopped == []
 
 
 def test_build_timeout_stops_the_scope(tree, monkeypatch):

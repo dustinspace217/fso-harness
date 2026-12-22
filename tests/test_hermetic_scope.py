@@ -13,7 +13,7 @@ from fsoctl import launcher
 from tests import conftest
 
 # Pinned here, not read from conftest, so dropping a name there fails a test here.
-_SCOPE = {"start", "run", "is_active", "active_units", "state", "stop", "_kill"}
+_SCOPE = {"command", "start", "run", "is_active", "active_units", "state", "stop", "_kill"}
 _PROCS = {"in_group", "ask_stop"}
 _TIERS = {"engine", "qtfred", "vulkan", "sound", "winlive", "real_scope"}
 
@@ -29,7 +29,7 @@ def _owners() -> list:
     rename must fail here, not skip)."""
     from fsoctl import scope  # noqa: PLC0415
     from fsoctl.platform import linux_procs, win_procs, win_scope  # noqa: PLC0415
-    windows_only, linux_only = {"run"}, {"_kill"}
+    windows_only, linux_only = {"run"}, {"_kill", "command"}
     out = [(m, n) for m in (scope, win_scope) for n in sorted(_SCOPE)
            if not (m is scope and n in windows_only) and not (m is win_scope and n in linux_only)]
     return out + [(m, n) for m in (linux_procs, win_procs) for n in sorted(_PROCS)]
