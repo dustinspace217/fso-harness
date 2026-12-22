@@ -5,9 +5,10 @@ Short recipes for common FSO tasks. Tool names are the same in the MCP server an
 Always `stop` sessions you started. On a machine you have not used yet, or when a tool says that a
 program or a variable is missing, call `doctor`: it lists the programs, variables and builds that
 each workflow lacks, all at once, with the fix (not those of sound, matches, crash reports or the
-private and sandbox networks). Through the MCP server it sees the game folder and the builds stored
-when the server was registered (run `mcp/register.sh` or `register.ps1` again to change them) and
-Claude Code's own PATH; `fsoctl doctor` in a shell sees the shell's.
+private and sandbox networks). Through the MCP server it sees Claude Code's own PATH, and the
+harness's variables as they were stored when the server was registered: the game folder, the builds,
+the run folder. Run `mcp/register.sh` or `register.ps1` again to change those. `fsoctl doctor` in a
+shell sees the shell's.
 
 ## Test an engine code change
 

@@ -362,7 +362,7 @@ def version() -> str:
 @mcp.tool()
 def doctor(workflow: str | None = None) -> str:
     """What a workflow needs on this machine and what is missing, before you run it: programs, the
-    game folder, the builds. The folder and the builds are those stored when this server was
+    game folder, the builds. The harness's variables are those stored when this server was
     registered (mcp/register.sh or .ps1 again changes them); PATH is Claude Code's own. ready: can
     it run, as far as this can tell (see confirm); missing: why, the fix, and the workflows it stops
     or only limits. workflow: launch, compare, validate, fred, replay or build; none: all."""

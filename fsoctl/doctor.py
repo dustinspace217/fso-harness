@@ -53,15 +53,19 @@ def _build(*names: str) -> Callable[[], str | None]:
     return check
 
 
-def _said(ask: Callable[[], object]) -> Callable[[], str | None]:
-    """Return a verb's own check as one of these: `ask` raises HarnessError for a missing piece."""
-    def check() -> str | None:
-        try:
-            ask()
-        except HarnessError as e:
-            return e.message
-        return None
+def _passes(ask: Callable[[], object]) -> Callable[[], None]:
+    """Return a verb's own check as one of these: `ask` raises (see doctor) for a missing piece."""
+    def check() -> None:
+        ask()
     return check
+
+
+def _run_folder() -> str | None:
+    """Sessions live under the runtime root, which a launch creates when it is not there."""
+    launcher._check_run_folder()                    # Windows: the path must be ASCII
+    root = paths.runtime_root_path().absolute()
+    there = next(p for p in (root, *root.parents) if p.exists())
+    return None if os.access(there, os.W_OK | os.X_OK) else f"{root}: {there} cannot be written"
 
 
 def _user_session() -> str | None:
@@ -90,7 +94,7 @@ def _needs() -> tuple[Need, ...]:
     return (
         Need("Linux", lambda: None if platform.NAME == "linux" else "no editor sessions here yet",
              "use a Linux machine", stops=("fred",), windows=True),
-        Need("FS2PATH", _said(paths.fs2path), "set it to the folder with root_fs2.vp",
+        Need("FS2PATH", _passes(paths.fs2path), "set it to the folder with root_fs2.vp",
              stops=_SESSIONS, windows=True),
         Need("FSO_BIN", _build("FSO_BIN"), "set it to an engine build, or pass --binary",
              stops=("launch",), limits=("compare",), lost="renderer_compare without --binary",
@@ -102,30 +106,36 @@ def _needs() -> tuple[Need, ...]:
              windows=True),
         Need("QTFRED_BIN", _build("QTFRED_BIN"), "set it to a qtFRED build, or pass --binary",
              stops=("fred",)),
-        Need("a run folder", _said(launcher._check_run_folder),
-             "set FSO_HARNESS_RUNTIME to a folder whose path has plain English letters only",
+        Need("a run folder", _run_folder,
+             "set FSO_HARNESS_RUNTIME to a folder of yours whose path has no accented or other "
+             "non-English letter; for the MCP server, then register it again",
              stops=_SESSIONS, windows=True),
         Need("free memory", platform.scope.room_for_engine, "close programs or other sessions",
              stops=_SESSIONS, windows=True),
         Need("systemd user session", _user_session, "run it in a login session with systemd; "
-             "from a service, set XDG_RUNTIME_DIR=/run/user/<your user id>", stops=WORKFLOWS),
+             "without one, `loginctl enable-linger` and XDG_RUNTIME_DIR=/run/user/<your user id>",
+             stops=WORKFLOWS),
         Need("a virtual display", _some_display, _XVFB,
              stops=("launch", "validate", "fred", "replay")),
         Need("Xvfb", _program("Xvfb"), _XVFB, stops=("compare",),
              limits=("launch", "validate", "fred"), lost="sessions while video memory is short"),
         Need("Weston on a GPU", lambda: display._why_not_weston("real"), "see why; Xvfb, when "
-             "installed, serves instead", limits=("launch", "validate", "fred", "replay"),
+             "installed, serves instead", limits=("launch", "validate", "fred"),
              lost="speed: sessions draw in software"),
+        Need("Weston, for replay", lambda: display._why_not_weston("real"), "see why",
+             limits=("replay",), lost="replays of what was recorded on Weston"),
+        Need("Xvfb, for replay", _program("Xvfb"), _XVFB,
+             limits=("replay",), lost="replays of what was recorded on Xvfb"),
         Need("xdotool", _program("xdotool"), "install xdotool", stops=("compare", "fred"),
              limits=("launch", "replay"), lost="screenshots, keys and the mouse"),
         Need("import and identify", lambda: _program("import")() or _program("identify")(), _MAGICK,
              stops=("compare",), limits=("launch", "fred", "replay"),
              lost="screenshots; in the editor also fred_selection, fred_select and fred_check"),
-        Need("magick", _said(compare._magick), _MAGICK, stops=("compare",), windows=True),
+        Need("magick", _passes(compare._magick), _MAGICK, stops=("compare",), windows=True),
         Need("tesseract", _program("tesseract"), "install tesseract", limits=("fred",),
              lost="fred_selection, fred_select and fred_check, which read the editor's text"),
         Need("ss", _program("ss"), "install iproute (iproute2)",
-             limits=("launch", "validate", "replay"),
+             limits=("launch", "compare", "validate", "replay"),
              lost="the check of the network port: each launch warns that networking is off"),
         Need("cmake", _program("cmake"), "install cmake; a tree that was configured with "
              "another cmake uses that one", limits=("build",),
@@ -135,8 +145,9 @@ def _needs() -> tuple[Need, ...]:
 
 _CONFIRM = (
     (_SESSIONS, "only a launch shows whether a build starts and whether video memory is enough; "
-     "FS2PATH's contents, and whether it can be written, are not looked at"),
-    (("replay",), "a replay needs the kind of display its recording ran on"),
+     "FS2PATH's contents, and whether it can be written, are not looked at; running sessions are "
+     "not counted (`list`), and a launch is refused at FSO_HARNESS_MAX_SESSIONS (3)"),
+    (("replay",), "a replay runs on the kind of display its recording ran on, and on no other"),
     (("build",), "a build also needs a configured tree and that tree's own compiler"))
 
 
@@ -153,8 +164,8 @@ def doctor(workflow: str | None = None) -> dict:
             continue
         try:
             why = need.check()
-        except OSError as e:      # a path of another user's: Python 3.12 raises where 3.13 does not
-            why = str(e)
+        except (HarnessError, OSError) as e:     # OSError: another user's folder, on Python 3.12
+            why = getattr(e, "message", str(e))
         if why is None:
             found.append(need.what)
             continue

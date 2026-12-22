@@ -56,13 +56,13 @@ def test_a_machine_with_everything_is_ready_for_everything(machine):
     (("import",), {"compare"}, {"launch", "fred", "replay"}),
     (("identify",), {"compare"}, {"launch", "fred", "replay"}),
     (("magick",), {"compare"}, set()),
-    (("Xvfb",), {"compare"}, {"launch", "validate", "fred"}),       # Weston serves these
+    (("Xvfb",), {"compare"}, {"launch", "validate", "fred", "replay"}),     # Weston serves these
     (("weston",), set(), {"launch", "validate", "fred", "replay"}),
     (("Xvfb", "Xwayland"), {"launch", "compare", "validate", "fred", "replay"},
      {"launch", "validate", "fred", "replay"}),
     (("tesseract",), set(), {"fred"}),
     (("cmake",), set(), {"build"}),
-    (("ss",), set(), {"launch", "validate", "replay"}),
+    (("ss",), set(), {"launch", "compare", "validate", "replay"}),
     (("systemd-run",), set(doctor.WORKFLOWS), set())])
 def test_a_missing_program_stops_or_limits_the_right_workflows(machine, gone, stopped, limited):
     machine(*gone)
@@ -91,6 +91,37 @@ def test_a_variable_that_is_not_set_or_names_nothing(machine, monkeypatch, tmp_p
     r = doctor.doctor()
     assert _stopped(r) == stopped
     assert name in r["missing"][0]["why"]
+
+
+def test_every_row_says_what_to_do_and_what_is_lost(machine):
+    for need in doctor._needs():
+        assert need.what and need.fix and (need.stops or need.limits)
+        assert bool(need.limits) == bool(need.lost), need.what
+
+
+def test_replay_hears_which_recordings_it_cannot_run(machine):
+    # it takes the recording's own display and falls back to no other (QA WP-1)
+    machine("weston")
+    r = doctor.doctor("replay")
+    assert r["ready"] == {"replay": True}
+    assert [row["lost"] for row in r["missing"]] == ["replays of what was recorded on Weston"]
+
+
+def test_renderer_compare_wants_the_engine_variable(machine, monkeypatch):
+    monkeypatch.delenv("FSO_BIN")
+    r = doctor.doctor("compare")
+    assert r["ready"] == {"compare": True} and "renderer_compare" in r["missing"][0]["lost"]
+
+
+def test_a_run_folder_that_cannot_be_made(machine, monkeypatch, tmp_path):
+    monkeypatch.setenv("FSO_HARNESS_RUNTIME", str(tmp_path / "locked" / "a" / "b"))
+    (tmp_path / "locked").mkdir()
+    real = doctor.os.access
+    monkeypatch.setattr(doctor.os, "access", lambda p, mode: str(p) != str(tmp_path / "locked")
+                        and real(p, mode))
+    row, = doctor.doctor("launch")["missing"]
+    assert row["what"] == "a run folder" and f"{tmp_path / 'locked'} cannot be" in row["why"]
+    assert not (tmp_path / "locked" / "a").exists()
 
 
 def test_a_runtime_folder_without_a_user_systemd(machine, tmp_path):
@@ -164,12 +195,15 @@ def test_what_a_launch_refuses_before_it_starts_is_in_the_answer(machine, monkey
     assert not (tmp_path / "Jos\u00e9").exists()
 
 
+@pytest.mark.parametrize("error", [PermissionError(13, "Permission denied", "/run/user/1"),
+                                   cli.HarnessError(6, "Permission denied")])
 @pytest.mark.parametrize("module, name", [(launcher, "_check_run_folder"),
+                                          (platform.scope, "room_for_engine"),
                                           (doctor.compare, "_magick")])
-def test_a_check_that_may_not_look_is_a_row_not_the_end(machine, monkeypatch, module, name):
+def test_a_check_that_may_not_look_is_a_row_not_the_end(machine, monkeypatch, module, name, error):
     # QA CR-3: on Python 3.12 a path in another user's folder raises PermissionError
     def refused():
-        raise PermissionError(13, "Permission denied", "/run/user/1")
+        raise error
     monkeypatch.setattr(module, name, refused)
     row, = doctor.doctor()["missing"]
     assert "Permission denied" in row["why"] and row["stops"]
