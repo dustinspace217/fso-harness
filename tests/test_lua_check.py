@@ -648,6 +648,23 @@ def _m(code):
                                      lua_check.table_roots([bare]))
 
 
+def test_names_of_a_library_inside_a_library_are_known():
+    # ui.MultiGeneral.NetPlayers, as scripting.json has it: a sub-library's shortName is empty. Read
+    # two levels deep, 40 capitalised names of a 26.3 build were refused though they work.
+    players = {"type": "library", "name": "NetPlayers", "shortName": "",
+               "children": [{"type": "function", "name": "Deepest"}]}
+    general = {"type": "library", "name": "MultiGeneral", "shortName": "",
+               "children": [players, {"type": "variable", "name": "StatusText"}]}
+    api = {"elements": [{"type": "library", "name": "UserInterface", "shortName": "ui",
+                         "children": [general]}]}
+    names = lua_check.api_names(api)
+    assert names == {"UserInterface", "ui", "MultiGeneral", "NetPlayers", "StatusText", "Deepest"}
+    code = "local p = ui.MultiGeneral.NetPlayers[1] local t = ui.MultiGeneral.StatusText"
+    assert lua_check.member_problems(code, names, set()) == []
+    bogus = code + " local b = ui.MultiGeneral.Bogus"
+    assert len(lua_check.member_problems(bogus, names, set())) == 1
+
+
 @pytest.mark.parametrize("code, word", [
     ("local h = me.Stats.MissionPrimaryFriendlyHits", ".MissionPrimaryFriendlyHits"),  # crash 1
     ("if me:isWarpingOut() then end", ":isWarpingOut()"),       # the 2026-10-15 Lua error

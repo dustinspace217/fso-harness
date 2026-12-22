@@ -206,13 +206,17 @@ def library_members(api: dict) -> dict[str, set[str]]:
 
 
 def api_names(api: dict) -> set[str]:
-    """Return every member name of every class and library in the API (and the names themselves)."""
-    names = set()
-    for el in api.get("elements", []):
-        for key in ("name", "shortName"):
-            if el.get(key):
-                names.add(el[key])
-        names.update(c["name"] for c in el.get("children", []) if "name" in c)
+    """Return every member name of every class and library in the API (and the names themselves).
+
+    At any depth: a library can hold libraries (ui.MultiGeneral.NetPlayers is three down). Until
+    2026-12-21 this read two levels, and code that used a capitalised name below them was refused
+    though it works. The walk is over a list, so no depth of nesting can exhaust the stack.
+    """
+    names, todo = set(), list(api.get("elements", []))
+    while todo:                              # ends: each entry of the finite tree is taken once
+        el = todo.pop()
+        names.update(el[key] for key in ("name", "shortName") if el.get(key))
+        todo += el.get("children") or []
     return names
 
 
