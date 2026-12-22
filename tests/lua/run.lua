@@ -4742,6 +4742,54 @@ test("sitrep_lists_threats_incoming_and_the_player", function(W)
 	eq(#call(W, H, 2, "sitrep", { radius = 400 }).result.threats, 1, "radius")
 end)
 
+-- Issue #96: the threats to a ship that is not the player's.
+test("sitrep_protect_lists_the_threats_to_another_ship", function(W)
+	-- a ship whose # and [i] give its subsystems, each with the target guns[i] (false: none)
+	local function armed(name, sig, extra, guns)
+		local s = flyer(name, sig, extra)
+		for i, t in ipairs(guns) do s[i] = stubs.handle({ Target = t or stubs.ship("-").Target }) end
+		return s
+	end
+	local me = armed("Alpha 1", 1, {}, {})
+	local iota = armed("Iota 1", 2, { HitpointsLeft = 30, HitpointsMax = 120, Position = vec(0, 0, 1000),
+		Shields = { CombinedMax = 200, CombinedLeft = 50 } }, { false })
+	local turncoat = armed("Beta 1", 3, { Team = stubs.team("Neutral"), Target = iota,
+		Position = vec(0, 0, 7000) }, {})
+	local cruiser = armed("Mara", 4, { Team = stubs.team("Hostile"), Target = me,
+		Position = vec(0, 0, 3000) }, { iota, false, me, iota })
+	local idle = armed("Mara 2", 5, { Team = stubs.team("Hostile"), Position = vec(0, 0, 900) }, { me })
+	rawset(me, "Target", iota)               -- the player's own target does not make it a threat
+	W.ships, W.player = { me, iota, turncoat, cruiser, idle }, me
+	W.registry = { me, iota, turncoat, cruiser, idle, stubs.ship("Late 1") }
+	local function bomb(target, z) return shot(cruiser, "Weapon", "Cyclops", { HomingObject = target,
+		Position = vec(0, 0, z), Physics = stubs.handle({ Velocity = vec(0, 0, -50) }) }) end
+	W.weapons = { bomb(iota, 1400), bomb(me, 1100), bomb(iota, 1200) }
+	local H = boot(W, { hooks = ALL_HOOKS })
+	local r = call(W, H, 1, "sitrep", { protect = "iota 1" }).result
+	local p = r.protect
+	eq(p.name, "Iota 1", "found whatever the case"); eq(p.hull_pct, 25, "hull"); eq(p.shield_pct, 25, "shields")
+	eq(p.your_range, 1000, "how far from the player"); eq(p.direction.forward, 1, "and where")
+	eq(#p.incoming, 2, "only what homes on it"); eq(p.incoming[1].range, 200, "nearest to it first")
+	eq(p.incoming[1].eta, 4, "to it"); eq(p.incoming[1].your_range, 1200, "from the player")
+	eq(p.incoming[1].fired_by, "Mara", "whom to go after")
+	eq(#p.attackers, 2, "a target of any team or range, and a ship whose guns alone aim at it")
+	eq(p.attackers[1].name, "Mara", "nearest to it first"); eq(p.attackers[1].turrets, 2, "its guns on it")
+	eq(p.attackers[1].range, 2000, "from it"); eq(p.attackers[1].your_range, 3000, "from the player")
+	eq(p.attackers[2].team, "Neutral", "a turncoat"); eq(p.attackers[2].turrets, 0, "no guns")
+	eq(r.incoming[1].fired_by, nil, "the player's own list is as it was"); eq(r.incoming[1].range, 1100, "too")
+	p = call(W, H, 2, "sitrep", { protect = "Iota 1", limit = 1 }).result.protect
+	eq(#p.attackers, 1, "cut"); eq(p.attackers_total, 2, "and says so")
+	eq(#p.incoming, 1, "cut"); eq(p.incoming_total, 2, "and says so")
+	eq(call(W, H, 3, "sitrep").result.protect, nil, "only when asked")
+	has(call(W, H, 4, "sitrep", { protect = "Nobody" }).error, "no ship named Nobody")
+	has(call(W, H, 6, "sitrep", { protect = "Late 1" }).error, "Late 1 is not in the mission now")
+	W.ships, W.player = { iota, turncoat, cruiser, idle }, stubs.ghost()
+	-- the player is dead: no directions, the rest stands
+	p = call(W, H, 5, "sitrep", { protect = "Iota 1" }).result.protect
+	eq(#p.attackers, 2, "still there"); eq(p.attackers[1].your_range, nil, "from nobody")
+	eq(p.incoming[1].direction, nil, "no direction")
+end)
+
 test("summary_has_the_sim_result_shape", function(W)
 	local H = boot(W, { seed = 99 })
 	frames(H, 2)

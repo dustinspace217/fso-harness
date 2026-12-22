@@ -118,6 +118,12 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
 - **Where you stand:** `sitrep`: hull, shields, energy, afterburner, ammo, target; hostiles in
   range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
   events. Cheaper than `state` for a fighter's-eye view.
+- **Who threatens the ship you escort:** `sitrep --protect "Iota 1"` adds `protect`: its hull and
+  shields, the weapons homing on it with `eta` and `fired_by`, and every ship that targets it at
+  any range, whatever its `team` (a turncoat wing is Neutral), nearest to it first. `turrets`
+  counts the attacker's guns that have it as their target: a big ship's guns choose for themselves.
+  `your_range` and `direction` say where each is from you. Unguided shots are not in it: `damage`
+  with the ship as target says who has hit it.
 - **Who hurt whom:** `damage` (optionally `target`), totals for this run of the mission.
   `available: false` means nothing feeds the ledger for this run, and `why` says which: the
   build has no On Ship Damage hook (FSO before 2026-11-07), or the session is a multiplayer
@@ -405,7 +411,8 @@ A check file is a JSON list of checks:
          the weapon classes that end near it. Heat-seeking missiles (MX-50) cannot be shot down
          or body-blocked in practice; only killing the launchers earlier helps.
        - Count enemies by intent, not team: a ship of any other team whose `Target` is your
-         charge is an attacker (turncoat wings switch to Neutral, not Hostile).
+         charge is an attacker (turncoat wings switch to Neutral, not Hostile). `sitrep --protect`
+         lists them.
        - Read the mission's arrival cues: a wave cued on another wave's destruction can be held
          back by keeping one ship of the earlier wave alive. Comm order "Disable My Target"
          (`DISABLE_MESSAGE`, then "All Fighters") does it: the disable goal marks the target

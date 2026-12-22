@@ -103,7 +103,7 @@ CASES = {
     "replay": dict(source_id=S, speed=2, align="frame", require_seed=True, no_sound=True),
     "advance": dict(id=S, seconds=5, until_kind="destroyed", until_value="-Alpha 1",
                     interrupts=["death:-Leo", "player_hit"], pause_after=False, timeout=90),
-    "sitrep": dict(id=S, radius=3000, limit=3),
+    "sitrep": dict(id=S, radius=3000, limit=3, protect="-Iota 1"),
     "events": dict(id=S, since=12, limit=5, kinds=["death", "goal"]),
     "checks": dict(id=S, file="-c.json"),
     "damage": dict(id=S, target="-Alpha 1", limit=4), "summary": dict(id=S),
