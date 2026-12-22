@@ -1,13 +1,10 @@
 """doctor: what a workflow needs on this machine, and what is missing, before it is run (issue #95).
 
-Without it an agent met missing pieces one failed run at a time. Run through the MCP server it
-sees that server's environment, which was captured when the server was registered and can differ
-from the shell's.
-
-Static checks only: it starts no engine and writes no file; what that cannot tell stands in the
-reply's `confirm`. Missing pieces are a finding, not a failure (exit 0). Which program stops a
-launch was measured by hiding one at a time (2026-12-21): without xdotool, import or identify it
-runs, and only a screenshot fails; with Weston no Xvfb is needed.
+Without it an agent met missing pieces one failed run at a time. It starts no engine and writes no
+file; what that cannot tell stands in the reply's `confirm`. Missing pieces are a finding, not a
+failure (exit 0). Which program stops a launch was measured by hiding one at a time (2026-12-21):
+without xdotool, import or identify it runs, and only a screenshot fails; with Weston no Xvfb is
+needed; without ss it warns, wrongly, that the game has no network.
 """
 import argparse
 import os
@@ -15,14 +12,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import compare, display, paths, platform
+from . import compare, display, launcher, paths, platform
 from .cli import register
 from .errors import HarnessError
 from .platform import programs
 
 WORKFLOWS = ("launch", "compare", "validate", "fred", "replay", "build")
 _SESSIONS = ("launch", "compare", "validate", "fred", "replay")      # those that start an engine
-_BOTH = ("linux", "windows")
 
 
 @dataclass(frozen=True)
@@ -36,7 +32,7 @@ class Need:
     stops: tuple[str, ...] = ()
     limits: tuple[str, ...] = ()
     lost: str = ""
-    systems: tuple[str, ...] = ("linux",)
+    windows: bool = False               # needed there too; the rest is for Linux alone
 
 
 def _program(name: str) -> Callable[[], str | None]:
@@ -53,7 +49,7 @@ def _build(*names: str) -> Callable[[], str | None]:
         value = os.environ[name]
         if not Path(value).is_file():
             return f"{name}={value} is not a file"
-        return None if os.access(value, os.X_OK) else f"{name}={value} is not executable"
+        return None if os.access(value, os.X_OK) else f"{name}={value} may not be run (chmod +x)"
     return check
 
 
@@ -75,8 +71,8 @@ def _user_session() -> str | None:
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if not runtime:
         return "XDG_RUNTIME_DIR is not set"
-    return None if Path(runtime, "systemd", "private").exists() else (
-        f"no systemd user session answers in {runtime}")
+    socket = Path(runtime, "systemd", "private")
+    return None if socket.exists() else f"no systemd user session: {socket} is not there"
 
 
 def _some_display() -> str | None:
@@ -86,39 +82,62 @@ def _some_display() -> str | None:
 
 
 _XVFB = "install Xvfb"
-_MAGICK = "install ImageMagick"
-NEEDS = (
-    Need("Linux", lambda: None if platform.NAME == "linux" else "no editor sessions on Windows yet",
-         "use a Linux machine", stops=("fred",), systems=_BOTH),
-    Need("FS2PATH", _said(paths.fs2path), "set it to the folder with root_fs2.vp",
-         stops=_SESSIONS, systems=_BOTH),
-    Need("FSO_BIN", _build("FSO_BIN"), "set it to an engine build, or pass --binary",
-         stops=("launch",), systems=_BOTH),
-    Need("FSO_BIN_DEBUG or FSO_BIN", _build("FSO_BIN_DEBUG", "FSO_BIN"),
-         "set one to an engine build, or pass --binary", stops=("validate",),
-         systems=_BOTH),
-    Need("FSO_BIN_DEBUG", _build("FSO_BIN_DEBUG"), "set it to a debug build of the engine",
-         limits=("validate",), lost="most warnings: only a debug build prints them", systems=_BOTH),
-    Need("QTFRED_BIN", _build("QTFRED_BIN"), "set it to a qtFRED build, or pass --binary",
-         stops=("fred",)),
-    Need("systemd user session", _user_session, "log in with a systemd user session (`loginctl "
-         "enable-linger` keeps one without a login)", stops=WORKFLOWS),
-    Need("a virtual display", _some_display, _XVFB, stops=("launch", "validate", "fred", "replay")),
-    Need("Xvfb", _program("Xvfb"), _XVFB + ', or put "display": "weston" in compare\'s launch',
-         stops=("compare",)),
-    Need("Weston on a GPU", lambda: display._why_not_weston("real"), "see why; Xvfb serves instead",
-         limits=("launch", "validate", "fred", "replay"), lost="speed: sessions draw in software"),
-    Need("xdotool", _program("xdotool"), "install xdotool", stops=("compare", "fred"),
-         limits=("launch", "replay"), lost="screenshots, keys and the mouse"),
-    Need("import and identify", lambda: _program("import")() or _program("identify")(), _MAGICK,
-         stops=("compare",), limits=("launch", "fred", "replay"), lost="screenshots"),
-    Need("magick", _said(compare._magick), _MAGICK, stops=("compare",), systems=_BOTH),
-    Need("tesseract", _program("tesseract"), "install tesseract", limits=("fred",),
-         lost="fred_check, which reads the editor's message"),
-    Need("cmake", _program("cmake"), "install cmake; a tree that was configured with another "
-         "cmake uses that one", limits=("build",), lost="builds of a tree that records no cmake",
-         systems=_BOTH),
-)
+_MAGICK = "install ImageMagick 7, the version with a `magick` program"
+
+
+def _needs() -> tuple[Need, ...]:
+    """Return the table."""
+    return (
+        Need("Linux", lambda: None if platform.NAME == "linux" else "no editor sessions here yet",
+             "use a Linux machine", stops=("fred",), windows=True),
+        Need("FS2PATH", _said(paths.fs2path), "set it to the folder with root_fs2.vp",
+             stops=_SESSIONS, windows=True),
+        Need("FSO_BIN", _build("FSO_BIN"), "set it to an engine build, or pass --binary",
+             stops=("launch",), limits=("compare",), lost="renderer_compare without --binary",
+             windows=True),
+        Need("FSO_BIN_DEBUG or FSO_BIN", _build("FSO_BIN_DEBUG", "FSO_BIN"),
+             "set one to an engine build, or pass --binary", stops=("validate",), windows=True),
+        Need("FSO_BIN_DEBUG", _build("FSO_BIN_DEBUG"), "set it to a debug build of the engine",
+             limits=("validate",), lost="most warnings, unless FSO_BIN is a debug build",
+             windows=True),
+        Need("QTFRED_BIN", _build("QTFRED_BIN"), "set it to a qtFRED build, or pass --binary",
+             stops=("fred",)),
+        Need("a run folder", _said(launcher._check_run_folder),
+             "set FSO_HARNESS_RUNTIME to a folder whose path has plain English letters only",
+             stops=_SESSIONS, windows=True),
+        Need("free memory", platform.scope.room_for_engine, "close programs or other sessions",
+             stops=_SESSIONS, windows=True),
+        Need("systemd user session", _user_session, "run it in a login session with systemd; "
+             "from a service, set XDG_RUNTIME_DIR=/run/user/<your user id>", stops=WORKFLOWS),
+        Need("a virtual display", _some_display, _XVFB,
+             stops=("launch", "validate", "fred", "replay")),
+        Need("Xvfb", _program("Xvfb"), _XVFB, stops=("compare",),
+             limits=("launch", "validate", "fred"), lost="sessions while video memory is short"),
+        Need("Weston on a GPU", lambda: display._why_not_weston("real"), "see why; Xvfb, when "
+             "installed, serves instead", limits=("launch", "validate", "fred", "replay"),
+             lost="speed: sessions draw in software"),
+        Need("xdotool", _program("xdotool"), "install xdotool", stops=("compare", "fred"),
+             limits=("launch", "replay"), lost="screenshots, keys and the mouse"),
+        Need("import and identify", lambda: _program("import")() or _program("identify")(), _MAGICK,
+             stops=("compare",), limits=("launch", "fred", "replay"),
+             lost="screenshots; in the editor also fred_selection, fred_select and fred_check"),
+        Need("magick", _said(compare._magick), _MAGICK, stops=("compare",), windows=True),
+        Need("tesseract", _program("tesseract"), "install tesseract", limits=("fred",),
+             lost="fred_selection, fred_select and fred_check, which read the editor's text"),
+        Need("ss", _program("ss"), "install iproute (iproute2)",
+             limits=("launch", "validate", "replay"),
+             lost="the check of the network port: each launch warns that networking is off"),
+        Need("cmake", _program("cmake"), "install cmake; a tree that was configured with "
+             "another cmake uses that one", limits=("build",),
+             lost="builds of a tree that records no cmake", windows=True),
+    )
+
+
+_CONFIRM = (
+    (_SESSIONS, "only a launch shows whether a build starts and whether video memory is enough; "
+     "FS2PATH's contents, and whether it can be written, are not looked at"),
+    (("replay",), "a replay needs the kind of display its recording ran on"),
+    (("build",), "a build also needs a configured tree and that tree's own compiler"))
 
 
 def doctor(workflow: str | None = None) -> dict:
@@ -128,11 +147,14 @@ def doctor(workflow: str | None = None) -> dict:
     chosen = WORKFLOWS if workflow is None else (workflow,)
     ready = dict.fromkeys(chosen, True)
     missing, found = [], []
-    for need in NEEDS:
+    for need in _needs():
         stops, limits = ([w for w in chosen if w in part] for part in (need.stops, need.limits))
-        if platform.NAME not in need.systems or not (stops or limits):
+        if not (stops or limits) or (platform.NAME == "windows" and not need.windows):
             continue
-        why = need.check()
+        try:
+            why = need.check()
+        except OSError as e:      # a path of another user's: Python 3.12 raises where 3.13 does not
+            why = str(e)
         if why is None:
             found.append(need.what)
             continue
@@ -140,7 +162,7 @@ def doctor(workflow: str | None = None) -> dict:
         missing.append({**row, "limits": limits, "lost": need.lost} if limits else row)
         ready.update(dict.fromkeys(stops, False))
     return {"platform": platform.NAME, "ready": ready, "missing": missing, "found": found,
-            "confirm": "only a launch shows whether a build starts, and reads free video memory"}
+            "confirm": [text for workflows, text in _CONFIRM if set(chosen) & set(workflows)]}
 
 
 def _cfg_doctor(p: argparse.ArgumentParser) -> None:

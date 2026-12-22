@@ -362,8 +362,9 @@ def version() -> str:
 @mcp.tool()
 def doctor(workflow: str | None = None) -> str:
     """What a workflow needs on this machine and what is missing, before you run it: programs, the
-    game folder, the builds. Looks at the environment this server was registered with, which can
-    differ from your shell's. ready: can it run; missing: why, the fix, and the workflows it stops
+    game folder, the builds. The folder and the builds are those stored when this server was
+    registered (mcp/register.sh or .ps1 again changes them); PATH is Claude Code's own. ready: can
+    it run, as far as this can tell (see confirm); missing: why, the fix, and the workflows it stops
     or only limits. workflow: launch, compare, validate, fred, replay or build; none: all."""
     return _ctl("doctor", *_opt("for", workflow), timeout=30)
 
