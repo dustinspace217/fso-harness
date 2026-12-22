@@ -1219,6 +1219,45 @@ test("telemetry_read_window_and_downsampling", function(W)
 	eq(r.summary.fps, 8, "16 intervals over 2 s (QA CR-3)")
 end)
 
+-- Issue #97: every frame near an event, though a plain read samples at 10 Hz at most.
+test("telemetry_around_an_event_returns_every_frame_near_it", function(W)
+	local H = boot(W)
+	W.player = flyer("Alpha 1", 1)
+	call(W, H, 1, "telemetry", { action = "on" })
+	timed_frames(H, W, 65, 10, 0.03125)                     -- 32 a second: t = 10 .. 12
+	H.telem.on = false
+	W.mission_time = 11
+	H.log_event("death", { ship = "Beta 1" })
+	local first = H.evlog.next - 1
+	W.mission_time = 11.5
+	H.log_event("death", { ship = "Beta 2" })
+	W.mission_time = 12
+	local r = call(W, H, 2, "telemetry", { action = "read", around = "death", seconds = 0.25 }).result
+	eq(r.event.ship, "Beta 2", "the newest of the kind")
+	eq(#r.samples, 17, "8 before, the frame itself, 8 after"); eq(r.rows_left_out, 0, "all")
+	eq(r.samples[1][1], 11.25, "from"); eq(r.samples[17][1], 11.75, "to")
+	eq(r.samples[2][1], 11.2813, "times are not rounded to 0.01 s"); eq(r.summary.frames, 17, "summary")
+	-- by number (text, as the command line sends it)
+	r = call(W, H, 3, "telemetry", { action = "read", around = tostring(first) }).result
+	eq(r.event.ship, "Beta 1", "that record"); eq(#r.samples, 33, "0.5 s each side by default")
+	-- more frames than a reply holds: the nearest ones
+	H.TELEM_AROUND_ROWS = 10
+	r = call(W, H, 4, "telemetry", { action = "read", around = tostring(first) }).result
+	eq(#r.samples, 10, "capped"); eq(r.rows_left_out, 23, "and says so")
+	eq(r.samples[6][1], 11, "the event's own frame is among them")
+	-- an event no row is near
+	W.mission_time = 20
+	H.log_event("goal", { name = "G" })
+	r = call(W, H, 5, "telemetry", { action = "read", around = "goal" }).result
+	eq(#r.samples, 0, "no rows"); eq(r.event.name, "G", "still names the event")
+	has(call(W, H, 6, "telemetry", { action = "read", around = "arrive" }).error,
+	    "no event arrive in this mission run", "none of the kind")
+	-- an earlier run's events are not this run's
+	H.log_event("mission", { name = "m" })
+	has(call(W, H, 7, "telemetry", { action = "read", around = "death" }).error,
+	    "no event death", "stops at the run's start")
+end)
+
 test("telemetry_summary_values", function(W)
 	local H = boot(W)
 	local tgt = stubs.handle({ Position = vec(0, 0, 100) })

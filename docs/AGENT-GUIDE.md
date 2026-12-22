@@ -497,6 +497,12 @@ A check file is a JSON list of checks:
    `error` (an error switches telemetry off), `cleared` (a new mission run emptied it) and
    `last_row_t` beside `now` (a gap means rows stopped, e.g. no player ship). 60 s at 1 Hz is
    about 4.6 KB.
+   **A moment between two samples** (a ram, a killing hit): with telemetry on, `telemetry read
+   --around collision` returns every recorded frame within 0.5 s of the newest collision
+   (`--seconds` up to 5 each side; any kind from `events`, or a record's number `i`), with the
+   record as `event`. At most 400 frames, the nearest; `rows_left_out` counts the rest. Read soon
+   after the event has the frames before it only: `advance` a second first. No `samples` means
+   nothing was recorded then.
 
 ## Play a campaign
 

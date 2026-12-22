@@ -94,7 +94,7 @@ CASES = {
     "lua": dict(id=S, code="--[[x]] return 1", require_checked=True),
     "post_event": dict(id=S, name="GS_EVENT_QUIT_GAME"), "answer_popup": dict(id=S, choice=1),
     "pilot": dict(id=S, pitch=-0.5, primary=True, seconds=2, stop_on_collision=False),
-    "telemetry": dict(id=S, action="read", seconds=30, hz=4),
+    "telemetry": dict(id=S, action="read", seconds=30, hz=4, around="death"),
     "autopilot": dict(id=S, on=True), "time": dict(id=S, compression=400),
     "keys": dict(id=S, keys=["-", "minus"], hold_ms=0),
     "click": dict(id=S, x=-1, y=5, double=True), "drag": dict(id=S, x1=1, y1=2, x2=-3, y2=4),

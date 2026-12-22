@@ -362,23 +362,48 @@ def set_time(sid: str, compression: float | None = None, pause: bool = False,
 _TELEMETRY_ACTIONS = ("on", "off", "read", "clear")
 
 
-def telemetry(sid: str, action: str, seconds: float = 10.0, hz: float = 2.0) -> dict:
+def telemetry(sid: str, action: str, seconds: float | None = None, hz: float | None = None,
+              around: str | None = None) -> dict:
     """Switch per-frame flight telemetry on or off, read it, or clear it.
 
     WHY switchable: recording costs work every frame, and most runs do not need it (Dustin
     2026-10-12). While on, the bridge keeps the last 15000 frames (nose vector, turn rates as a
     fraction of max, speed, aim error to the current target, hull). `read` returns a summary
     (aim error, % of frames within 3 degrees, wiggle = turn-rate sign flips per second) plus
-    samples at `hz` over the last `seconds`: at most 120 s x 10 Hz, so a read stays small.
-    `on` starts a fresh recording (earlier rows are dropped).
+    samples at `hz` (2) over the last `seconds` (10): at most 120 s x 10 Hz, so a read stays
+    small. `on` starts a fresh recording (earlier rows are dropped).
+
+    `around` (read only; issue #97): every recorded frame within `seconds` (0.5, at most 5) of one
+    event of this mission run, for what is over between two samples (a ram). It is a record's
+    number `i` from `events`, or a kind for the newest record of it.
     """
     if action not in _TELEMETRY_ACTIONS:
         raise HarnessError(EXIT_USAGE, f"bad telemetry action {_clip(action)!r}",
                            f"use one of {', '.join(_TELEMETRY_ACTIONS)}")
+    if around is not None:
+        return _telemetry_around(sid, action, seconds, hz, around)
+    seconds, hz = 10.0 if seconds is None else seconds, 2.0 if hz is None else hz
     if not (0.1 <= seconds <= 120 and 0.1 <= hz <= 10):
         raise HarnessError(EXIT_USAGE, f"telemetry seconds {seconds} / hz {hz} out of range",
                            "seconds 0.1-120, hz 0.1-10")
     return call(sid, "telemetry", {"action": action, "seconds": seconds, "hz": hz})
+
+
+def _telemetry_around(sid: str, action: str, seconds: float | None, hz: float | None,
+                      around: str) -> dict:
+    """telemetry()'s `around` form: check the arguments, return the bridge's reply."""
+    if action != "read" or hz is not None:
+        raise HarnessError(EXIT_USAGE, "telemetry around goes with read, and takes no hz",
+                           "it returns every recorded frame near the event")
+    seconds = 0.5 if seconds is None else seconds
+    if not 0.01 <= seconds <= 5:
+        raise HarnessError(EXIT_USAGE, f"telemetry seconds {seconds} out of range",
+                           "0.01-5 with around: the time before and after the event")
+    r = call(sid, "telemetry", {"action": action, "seconds": seconds, "around": around})
+    if "event" not in r:        # a bridge from before this option ignores it
+        raise HarnessError(EXIT_REFUSED, "this session's bridge does not know `around`",
+                           "launch a new session")
+    return r
 
 
 _WAIT_KINDS = ("state", "mission_time", "event_true", "event_false", "destroyed", "departed",
@@ -815,14 +840,17 @@ def _cfg_telemetry(p: argparse.ArgumentParser) -> None:
     """Add the `telemetry` verb's arguments."""
     p.add_argument("id")
     p.add_argument("action", choices=_TELEMETRY_ACTIONS)
-    p.add_argument("--seconds", type=float, default=10.0, help="read window, 0.1-120")
-    p.add_argument("--hz", type=float, default=2.0, help="read sample rate, 0.1-10")
+    p.add_argument("--seconds", type=float, help="read window, 0.1-120 (default 10); with "
+                   "--around the time on each side of the event, 0.01-5 (default 0.5)")
+    p.add_argument("--hz", type=float, help="read sample rate, 0.1-10 (default 2)")
+    p.add_argument("--around", metavar="EVENT", help="read every recorded frame near this event: "
+                   "a kind (collision, death: the newest one) or a record's number from `events`")
 
 
 @register("telemetry", "per-frame flight telemetry: on, off, read, clear", _cfg_telemetry)
 def _cli_telemetry(args: argparse.Namespace) -> dict:
     """CLI wrapper for telemetry()."""
-    return telemetry(args.id, args.action, args.seconds, args.hz)
+    return telemetry(args.id, args.action, args.seconds, args.hz, args.around)
 
 
 def _cfg_wait(p: argparse.ArgumentParser) -> None:

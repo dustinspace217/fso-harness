@@ -1662,6 +1662,56 @@ local function telem_read(seconds, hz)
 	return out
 end
 
+-- The event-log record `around` names: a record's number (`i`), or a kind, for the newest one.
+-- Only this run's: the ring holds one run, and mission times start again with the next (the walk
+-- goes back to the run's "mission" record, at most EVENT_CAP records).
+local function telem_event(around)
+	local L, n = H.evlog, tonumber(around)
+	for i = L.next - 1, L.first, -1 do
+		local r = L.buf[i]
+		if i == n or r.k == around then
+			if type(r.t) ~= "number" then
+				H.raise("record " .. i .. " has no mission time", "pick another")
+			end
+			return r
+		end
+		if r.k == "mission" then break end
+	end
+	H.raise("no event " .. tostring(around) .. " in this mission run",
+	        "`events` lists this run's records: give a kind or a record's number i")
+end
+
+-- Status plus EVERY row within `seconds` of an event (issue #97: a ram lasts less than the 0.1 s
+-- between the fastest samples of a plain read). At most TELEM_AROUND_ROWS, the ones nearest the
+-- event in ring order; `rows_left_out` counts the rest. Times keep 4 decimals: rounded to 0.01 s
+-- as in a plain read, neighbouring frames would share one.
+H.TELEM_AROUND_ROWS = 400
+local function telem_around(around, seconds)
+	local ev, T, out = telem_event(around), H.telem, telem_status()
+	out.event, out.columns, out.samples = ev, H.TELEM_COLUMNS, {}
+	local a, b, at = nil, nil, nil          -- first and last row of the window, first at the event
+	for i = T.n, 1, -1 do
+		local t = telem_row(i)[1]
+		if t < ev.t - seconds then break end
+		if t <= ev.t + seconds then a, b = i, b or i end
+		if t >= ev.t then at = i end
+	end
+	if not a then return out end
+	at = math.min(at or b, b)
+	local half = H.TELEM_AROUND_ROWS / 2
+	local lo = math.max(a, math.min(at - half, b - 2 * half + 1))
+	local hi = math.min(b, lo + 2 * half - 1)
+	for i = lo, hi do
+		local r, s = telem_row(i), {}
+		for k = 1, #H.TELEM_COLUMNS do s[k] = r2(r[k]) end
+		s[1] = math.floor(r[1] * 10000 + 0.5) / 10000
+		out.samples[#out.samples + 1] = s
+	end
+	out.rows_left_out = (b - a) - (hi - lo)
+	out.summary = telem_summary(lo, hi)
+	return out
+end
+
 -- `telemetry` command: on (empties the ring, clears an old error), off, clear, read.
 H.handlers.telemetry = function(args)
 	if mn.isInMission() then H.track_run() end   -- notice a restart even with recording off
@@ -1677,6 +1727,8 @@ H.handlers.telemetry = function(args)
 	elseif action == "clear" then
 		telem_clear()
 		return telem_status()
+	elseif action == "read" and args.around ~= nil then
+		return telem_around(args.around, clamp(args.seconds or 0.5, 0.01, 5))
 	elseif action == "read" then
 		return telem_read(clamp(args.seconds or 10, 0.1, 120), clamp(args.hz or 2, 0.1, 10))
 	end
