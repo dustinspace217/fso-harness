@@ -108,10 +108,12 @@ def _engine_script(tmp_path: Path) -> Path:
     return script
 
 
-def _run_and_terminate(tmp_runtime, sess, marker: bool,
-                       expect_xvfb: bool = True) -> tuple[session.Session, bool]:
+def _run_and_terminate(tmp_runtime, sess, marker: bool, expect_xvfb: bool = True,
+                       written: Path | None = None) -> tuple[session.Session, bool]:
     """Start the real runner for `sess`, wait until its engine runs, SIGTERM the runner, and
     return (session record, Xvfb was gone before any test cleanup) once the runner has exited.
+    `written`: a file the stand-in makes, also waited for: "running" is recorded as soon as the
+    stand-in is started, before it has done anything.
 
     The runner gets its own process group (start_new_session), and the finally block kills that
     whole group, so a failed assertion cannot orphan Xvfb or the stand-in (QA TA2-3).
@@ -128,6 +130,8 @@ def _run_and_terminate(tmp_runtime, sess, marker: bool,
             time.sleep(0.1)
         rec = session.load(sess.id)
         assert rec.status == "running", "runner never started the stand-in engine"
+        while written and time.monotonic() < deadline and not written.exists():
+            time.sleep(0.05)
         os.kill(proc.pid, signal.SIGTERM)
         assert conftest.exit_code(proc, 30) == 143
         xvfb_pid = session.load(sess.id).xvfb_pid
@@ -390,10 +394,12 @@ def test_a_standalone_session_runs_without_xvfb_or_display(tmp_runtime, tmp_path
     # Plan Task 6: a standalone multiplayer server has no window, so the runner starts no Xvfb
     # and the engine gets no DISPLAY at all (a stray one would reach the user's desktop).
     script = tmp_path / "fake_engine.sh"
-    script.write_text("#!/bin/sh\nenv > \"$FSO_PREFERENCES_PATH/env.txt\"\nexec sleep 120\n")
+    script.write_text('#!/bin/sh\ncd "$FSO_PREFERENCES_PATH"\nenv > env.part\n'
+                      "mv env.part env.txt\nexec sleep 120\n")
     script.chmod(0o755)
     s = _mk(binary=str(script), role="standalone", port=7808)   # no match record: own network
-    got, _ = _run_and_terminate(tmp_runtime, s, marker=True, expect_xvfb=False)
+    got, _ = _run_and_terminate(tmp_runtime, s, marker=True, expect_xvfb=False,
+                                written=session.prefs_dir(s) / "env.txt")
     assert got.display is None and got.xvfb_pid is None
     env_text = (session.prefs_dir(got) / "env.txt").read_text()
     assert "\nDISPLAY=" not in env_text and not env_text.startswith("DISPLAY=")

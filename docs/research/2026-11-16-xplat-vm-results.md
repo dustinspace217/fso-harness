@@ -550,3 +550,20 @@ Windows 11 in the virtual machine, FSO 26.2 (release build), Python 3.12.
   `read`, `post_event` (paused the game), `journal`; `answer_popup` on the game's first-run tip,
   after which the main menu came up; `replay` of that session. `compare` and `renderer_compare`
   stop with "ImageMagick is not installed", which is true there.
+
+## 2026-12-22: compare, with ImageMagick installed (issue #94)
+
+The same machine and engine; ImageMagick 7.1.2-38 from
+`winget install --id ImageMagick.ImageMagick --exact --source winget`, which put `magick` on PATH.
+
+- **`compare` of one build with itself** at the main menu (10 s): the pictures differ by 0.001, and
+  the difference picture marks only the animated screen on the hangar wall. In SM1-01, five seconds in
+  (19 and 26 s): 0.0012 and 0.0015, the states equal but for the two event names that mission has
+  twice, six and seven trace checkpoints in common. With `--image-tol 0` the picture is named too.
+- **`diff_images`** with a space and an accented letter in the path works.
+- **Two pictures of different sizes gave 0.** ImageMagick 7 compares only the part both have, on Linux
+  too: 0 and exit 0 for a 64x48 picture and its left half, whatever the right half holds.
+  `compare` reads the sizes itself since then and says that such a pair was not compared.
+- **`renderer_compare`** ran its OpenGL half. The Vulkan session gave no heartbeat in 240 s (exit 5) and
+  an empty log: the machine has Vulkan's loader and no graphics card. Not run on Windows, therefore:
+  any Vulkan session.
