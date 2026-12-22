@@ -2412,10 +2412,10 @@ test("a_failing_look_and_frame_leave_fault_records", function(W)
 	frames(H, 2)
 	W.mission_time = W.mission_time + 1
 	frames(H, 2)
-	eq(faults(H), "look,mission,look", "the menus' fault does not silence the run's; once")
+	eq(faults(H), "look,mission,look,trace", "the menus' fault does not silence the run's; once each")
 	H.observe_frame = function() local none return none.x end
 	frames(H, 2)
-	eq(faults(H), "look,mission,look,frame", "the frame's own work")
+	eq(faults(H), "look,mission,look,trace,frame", "the frame's own work")
 end)
 
 test("a_failing_frame_body_timer_and_collision_leave_fault_records", function(W)
@@ -2484,6 +2484,31 @@ test("a_fault_is_in_the_replies_that_an_absence_would_mislead", function(W)
 	has(call(W, H, 5, "sitrep").result.cover.faults[at], "attempt to index", "sitrep")
 	has(call(W, H, 6, "damage").result.bridge_faults[at], "attempt to index", "damage")
 	has(call(W, H, 7, "summary").result.termination_note, "a death or an end may not show here", "summary")
+end)
+
+-- QA WP-1: a briefing's campaign record, and the fault that lost it, stand before the run's start.
+test("a_filtered_read_says_the_faults_it_passed", function(W)
+	W.state, W.in_mission = "GS_STATE_MAIN_MENU", false
+	local H = boot(W, { hooks = { "On Ship Death Started", "On Mission About To End" } })
+	frames(H, 1)
+	H.record_fault("timer", "in the briefing")
+	W.player = nil
+	eq(call(W, H, 1, "summary").result.termination_note, nil, "no run yet to say it of")
+	W.state, W.in_mission = "GS_STATE_GAME_PLAY", true
+	frames(H, 1)
+	local r = call(W, H, 2, "events", { kinds = { "campaign" } }).result
+	eq(#r.events, 0, "no record"); eq(r.cover.faults.timer, "in the briefing", "and why")
+	eq(r.faults, nil, "in one place")
+	eq(call(W, H, 3, "events", { since = r.next }).result.cover.faults, nil, "not of what came after")
+end)
+
+test("a_failing_trace_leaves_a_fault_record", function(W)
+	local H = boot(W)
+	frames(H, 1)
+	H.checkpoint = function() local none return none.x end
+	W.mission_time = W.mission_time + 1
+	frames(H, 1)
+	eq(H.faults.trace ~= nil, true, "it logs trace_full and trace_write_failed")
 end)
 
 test("a_fault_whose_error_is_long_or_cannot_be_shown", function(W)

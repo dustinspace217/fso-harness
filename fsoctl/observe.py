@@ -86,7 +86,8 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
     lost before the first one kept; the live log's oldest kept record is never a loss.
     "not_recorded" {kind: why}, when there is any, names the kinds asked for that this session
     could not write, or not all of (the reason says which): one of those missing here does not
-    mean it did not happen (issue #105)."""
+    mean it did not happen (issue #105). "bridge_faults" {place: error}: the bridge itself failed,
+    so a record of any kind may be missing."""
     if since < 0 or not 1 <= limit <= _EVENTS_MAX:
         raise HarnessError(EXIT_USAGE, f"since must be >= 0 and limit 1..{_EVENTS_MAX}",
                            "pass the previous reply's next as since")
@@ -104,15 +105,17 @@ def _say_not_recorded(reply: dict, kinds: list[str] | None = None,
                       standalone: bool = False) -> dict:
     """Replace the reply's "cover" (what the session's log rests on, from the bridge or the run's
     "mission" record) with "not_recorded" when it names a kind the session could not write, and
-    with "bridge_faults" ({place: error}) when the bridge failed in the run: any record may be
-    missing then, whichever kinds were asked for (issue #105)."""
+    with "bridge_faults" ({place: error}) when the bridge failed in the run, or among the records
+    read: any record may be missing then, whichever kinds were asked for (issue #105). They come
+    in the live reply's cover, or as "faults" from the disk copy."""
     from . import checks  # noqa: PLC0415 - checks imports this module
     cover = reply.pop("cover", None)
     missing = checks.unwritten(cover, kinds, standalone)
     if missing:
         reply["not_recorded"] = missing
-    if isinstance(cover, dict) and cover.get("faults"):
-        reply["bridge_faults"] = cover["faults"]
+    faults = reply.pop("faults", None) or (isinstance(cover, dict) and cover.get("faults"))
+    if faults:
+        reply["bridge_faults"] = faults
     return reply
 
 
@@ -131,15 +134,15 @@ def _events_file_lines(sid: str, base: Path, n: int) -> list[str] | None:
     return data.decode("utf-8", errors="replace").splitlines()
 
 
-def _covered(rec: dict, cover: dict | None) -> dict | None:
-    """Return what the log rests on after record `rec`: a "mission" record starts a run, a
-    "bridge_fault" adds to the run's `faults` ({place: error}), as the live bridge's reply has
-    them."""
+def _note_fault(rec: dict, since: int, run: dict, passed: dict) -> None:
+    """Keep the bridge's faults, {place: error}, as the live reply has them: `run`, those of the
+    newest run read (a "mission" record starts a run), and `passed`, those among the records from
+    `since` on, whichever run they are of."""
     if rec["k"] == "mission":
-        return {**rec, "faults": {}}
-    if rec["k"] == "bridge_fault" and cover is not None:
-        cover["faults"][str(rec.get("where"))] = rec.get("error")
-    return cover
+        run.clear()
+    elif rec["k"] == "bridge_fault":
+        for kept in (run, passed) if rec["i"] >= since else (run,):
+            kept[str(rec.get("where"))] = rec.get("error")
 
 
 def events_from_files(sid: str, since: int = 0, limit: int = 200,
@@ -172,6 +175,8 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
                          # are a gap like any other (they were not flagged when this was None)
     prev_lines = 0       # lines in the last file read
     cover = None         # the newest run's "mission" record read: what the log rests on
+    run_faults: dict = {}
+    passed_faults: dict = {}
     for n in range(EVENT_FILES):
         if full:                        # limit reached: the later files are not read (TA-18)
             break
@@ -208,7 +213,8 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
                 gap = True
                 gap_last = max(gap_last or 0, i - 1)
             prev = i
-            cover = _covered(rec, cover)
+            cover = rec if rec["k"] == "mission" else cover
+            _note_fault(rec, since, run_faults, passed_faults)
             if i < since:
                 continue
             last_i = i
@@ -216,7 +222,8 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
                 out.append(rec)
     return _say_not_recorded(
         {"events": out, "next": last_i + 1, "first": first if first is not None else 1,
-         "dropped": gap, "from_files": True, "gap_last": gap_last, "cover": cover}, kinds,
+         "dropped": gap, "from_files": True, "gap_last": gap_last, "cover": cover,
+         "faults": {**passed_faults, **run_faults}}, kinds,
         sess.role == "standalone")
 
 
@@ -423,7 +430,7 @@ def check_advance(req: Advance) -> dict | None:
 def advance(sid: str, req: Advance) -> dict:
     """Run the mission as `req` says, then pause it. Returns why it stopped, the time it ran,
     the player's hull and shields, counts of what happened by kind, the first 30 events, the
-    cursor for `events` and, as there, "not_recorded".
+    cursor for `events` and, as there, "not_recorded" and "bridge_faults".
 
     Refused in multiplayer: pausing there is not one player's choice. The bridge refuses an
     interrupt or a damage condition whose engine hook is not installed in the session. On a

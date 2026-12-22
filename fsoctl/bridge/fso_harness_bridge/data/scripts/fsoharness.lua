@@ -1423,8 +1423,8 @@ function H.track_run(on_frame)
 		                         seed = H.switches.seed or json.null, hooks = hooks, mp = mp,
 		                         poll_events = polled })
 		if cut then
-			H.record_fault("run", "noticing this run failed at first: records of its first moments "
-				.. "may stand before its start in the log")
+			H.record_fault("run", "looking for a new run failed just before this one was noticed: "
+				.. "records of its first moments may stand before its start in the log")
 		end
 	end
 	R.t = t
@@ -1531,9 +1531,8 @@ function H.ship_collision()
 	if not ok then H.record_fault("run", err) end
 	ok, err = pcall(on_ship_collision)
 	if not ok then
-		H.collision_errors = H.collision_errors + 1
-		H.collision_last_error = tostring(err)
 		H.record_fault("collision", err)
+		H.collision_errors, H.collision_last_error = H.collision_errors + 1, H.last_error
 	end
 end
 
@@ -3450,7 +3449,7 @@ function H.observe_frame()
 	end
 	-- the disk copies are written by H.frame's paced write, not here (issue #14)
 	local ok, err = pcall(trace_frame)
-	if not ok then H.note_error(err) end
+	if not ok then H.record_fault("trace", err) end      -- it logs trace_full and trace_write_failed
 end
 
 -- A look before `fsoctl stop` ends the engine (issue #32 item 11). stop's SIGTERM becomes SDL's
@@ -3521,7 +3520,9 @@ H.EVENTS_READ_MAX = 1000
 
 -- Records from index `since` on (0 or nil: the oldest kept), at most `limit`, optionally only
 -- the kinds listed. `next` is the cursor for the following call; `dropped` is true when records
--- after `since` were already pushed out of the log.
+-- after `since` were already pushed out of the log; `faults` (place -> error) are the bridge_fault
+-- records passed on the way, whatever the kinds: a read can span runs, and a briefing's records
+-- come before its run's start.
 function H.read_events(since, limit, kinds)
 	local L = H.evlog
 	local asked = tonumber(since) or 0
@@ -3532,9 +3533,10 @@ function H.read_events(since, limit, kinds)
 		want = {}
 		for _, k in ipairs(kinds) do want[k] = true end
 	end
-	local out, i = {}, since
+	local out, i, faults = {}, since, {}
 	while i < L.next and #out < limit do
 		local r = L.buf[i]
+		if r and r.k == "bridge_fault" then faults[r.where] = r.error end
 		if r and (not want or want[r.k]) then out[#out + 1] = r end
 		i = i + 1
 	end
@@ -3546,21 +3548,24 @@ function H.read_events(since, limit, kinds)
 		if #rows > 0 then open = rows end
 	end
 	return { events = out, next = i, first = L.first, dropped = asked > 0 and asked < L.first,
-	         open_damage = open }
+	         open_damage = open, faults = faults }
 end
 
 -- What this session's log rests on: the hooks' status and this machine's part in the run's game
 -- (nil before a run). fsoctl turns it into the reply's `not_recorded` (checks.unwritten, which
--- has the one table of kinds and hooks) and does not pass it on; faults, this run's by place (nil
--- without one), becomes the reply's `bridge_faults`.
-local function cover()
+-- has the one table of kinds and hooks) and does not pass it on; faults, this run's by place and
+-- those of `passed` (H.read_events), nil without one, becomes the reply's `bridge_faults`.
+local function cover(passed)
+	local faults = {}
+	for where, err in pairs(passed or {}) do faults[where] = err end
+	for where, err in pairs(H.faults) do faults[where] = err end
 	return { hooks = H.hooks_status, mp = H.run_mark.mp,
-	         poll_events = H.switches.poll_events == true, faults = next(H.faults) and H.faults }
+	         poll_events = H.switches.poll_events == true, faults = next(faults) and faults }
 end
 
 H.handlers.events = function(args)
 	local out = H.read_events(args.since, args.limit, args.kinds)
-	out.cover = cover()
+	out.cover, out.faults = cover(out.faults), nil
 	return out
 end
 
@@ -3798,7 +3803,7 @@ H.handlers.summary = function()
 				.. tostring(status) .. ")"
 		end
 	end
-	for where, err in pairs(H.faults) do
+	for where, err in pairs(H.run_mark.mission == nil and {} or H.faults) do
 		lacks[#lacks + 1] = "a death or an end may not show here: the bridge met an error in this "
 			.. "run (" .. where .. ": " .. err .. ")"
 	end

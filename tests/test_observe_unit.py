@@ -695,14 +695,26 @@ def test_the_faults_of_the_newest_run_are_in_the_reply(tmp_runtime, monkeypatch,
     _channel_file(s, "events-0000.txt", "".join(
         json.dumps({"i": n, "t": n, **r}) + "\n" for n, r in enumerate(log, 1)))
     monkeypatch.setattr(launcher, "alive", lambda sess: False)
-    r = observe.events(s.id, 0, 50, kinds=["death"])
-    assert r["events"] == [] and "bridge_faults" not in r, "the run before had it"
+    r = observe.events(s.id, 4, 50, kinds=["death"])
+    assert r["events"] == [] and "bridge_faults" not in r, "from this run's start on: none"
+    assert observe.events(s.id, 3, 50, kinds=["death"])["bridge_faults"] == {"look": "x"}
+    # a briefing's campaign record, and its fault, come before the run's start (QA WP-1)
+    assert observe.events(s.id, 0, 50, kinds=["campaign"])["bridge_faults"] == {
+        "timer": "menu", "look": "x"}
     log.append({"k": "bridge_fault", "where": "On Ship Death Started", "error": "boom"})
     _channel_file(s, "events-0000.txt", "".join(
         json.dumps({"i": n, "t": n, **r}) + "\n" for n, r in enumerate(log, 1)))
-    r = observe.events(s.id, 0, 50, kinds=["death"])
-    assert r["bridge_faults"] == {"On Ship Death Started": "boom"} and "cover" not in r
-    assert "faults" not in observe.events(s.id, 0, 50, kinds=["mission"])["events"][-1]
+    r = observe.events(s.id, 6, 50, kinds=["death"])
+    assert r["bridge_faults"] == {"On Ship Death Started": "boom"}, "the run's, always"
+    assert "cover" not in r and "faults" not in r
+
+
+def test_a_log_that_ends_before_its_first_run_says_its_faults(tmp_runtime, monkeypatch):
+    s = _s()
+    _channel_file(s, "events-0000.txt", json.dumps(
+        {"i": 1, "t": None, "k": "bridge_fault", "where": "timer", "error": "x"}) + "\n")
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    assert observe.events(s.id, 5, 50)["bridge_faults"] == {"timer": "x"}
 
 
 def test_a_live_reply_says_the_bridges_faults(obs):
