@@ -765,12 +765,18 @@ What the engine actually does under the harness, with sources, is recorded in
 ```
 pytest                                            # unit tier, no engine
 bounded-run pytest -m engine -p no:xdist          # real engine (needs FS2PATH, FSO_BIN)
+bounded-run pytest -m "live_systemd and not memcap" -p no:xdist   # real systemd scopes; when scope.py changes
 bounded-run pytest -m memcap -p no:xdist   # the memory-cap kills; run it when scope.py changes
+bounded-run pytest -m sound -p no:xdist           # your sound server; plays nothing aloud
 bounded-run pytest -m qtfred -p no:xdist          # real qtFRED (QTFRED_BIN)
 bounded-run pytest -m vulkan -p no:xdist          # needs VK_ICD_FILENAMES and a GPU
 ```
 
 (`bounded-run` is a local resource-cap wrapper; any equivalent works.)
+
+No test reaches your desktop session (systemd, D-Bus, windows, sound) unless it belongs to one of
+the tiers below the first line. Mutation tests run only through `bounded-run tests/mutate.sh <mutmut
+run arguments>`, which puts them in a bubblewrap jail: a mutant is deliberately broken code.
 
 On Windows:
 

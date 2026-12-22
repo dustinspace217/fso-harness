@@ -3,7 +3,6 @@
 Runner-level and bwrap-level tests need bwrap (and Xvfb for the runner); they skip without.
 """
 import shutil
-import contextlib
 import errno
 import os
 import signal
@@ -17,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from fsoctl import launcher, runner, safefs, sandbox, session
+from tests import conftest
 
 _REPO = Path(__file__).resolve().parent.parent
 _HAVE_BWRAP = Path("/usr/bin/bwrap").exists()
@@ -86,11 +86,9 @@ def test_an_unlinked_open_file_of_cap_plus_margin_trips_on_the_drop(tmp_runtime,
         proc = subprocess.Popen([sys.executable, "-m", "fsoctl.runner", s.id], env=env,
                                 stdout=runner_log, stderr=runner_log, start_new_session=True)
     try:
-        proc.wait(timeout=90)
+        conftest.exit_code(proc, 90)
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait(timeout=10)
+        conftest.end_group(proc)
     final = session.load(s.id)
     log = (session.run_dir(s) / "runner.log").read_text()
     assert final.ended_by == "disk_limit", (final.ended_by, log[-600:])

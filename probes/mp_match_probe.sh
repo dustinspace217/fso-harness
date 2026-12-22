@@ -23,6 +23,10 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 mkdir -p "$OUT/game" "$OUT/srv/data"
+# None of the desktop's own addresses: no session D-Bus, logout handshake or runtime folder.
+unset SESSION_MANAGER XAUTHORITY
+mkdir -p "$OUT/run" && chmod 700 "$OUT/run"
+export XDG_RUNTIME_DIR="$OUT/run" DBUS_SESSION_BUS_ADDRESS="unix:path=$OUT/run/no-bus"
 for e in "$FS2PATH"/*; do
 	n=$(basename "$e")
 	if [ -d "$e" ] || [[ "$n" == *.vp ]]; then ln -s "$e" "$OUT/game/$n"; fi

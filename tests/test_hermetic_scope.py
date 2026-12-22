@@ -15,7 +15,8 @@ from tests import conftest
 # Pinned here, not read from conftest, so dropping a name there fails a test here.
 _SCOPE = {"command", "start", "run", "is_active", "active_units", "state", "stop", "_kill"}
 _PROCS = {"in_group", "ask_stop"}
-_TIERS = {"engine", "qtfred", "vulkan", "sound", "winlive", "real_scope"}
+_TIERS = {"engine", "qtfred", "vulkan", "sound", "live_systemd", "winlive",
+          "real_scope"}
 
 
 def test_the_lists_are_the_pinned_ones():
