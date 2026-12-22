@@ -473,32 +473,20 @@ def test_a_kind_whose_hook_is_not_installed_decides_nothing_by_its_absence(kind,
     assert forbid["why"].endswith(f"the {hook} hook is not installed (not known to its bridge)")
 
 
-@pytest.mark.parametrize("where, hidden", [
-    ("run", {"death", "damage", "player_lethal_hit", "message", "goal", "event", "collision",
-             "state", "mission_end"}),
-    ("On Ship Death Started", {"death"}),
-    ("On Ship Damage", {"damage", "player_lethal_hit"}),
-    ("On Mission About To End", {"mission_end", "damage"}),
-    ("look", {"goal", "event"}),
-    ("collision", {"collision"}),
-    ("frame", {"goal", "event", "damage", "collision", "state"}),
-    ("On Load Complete", set())])
-def test_a_fault_of_the_bridge_leaves_what_it_writes_undecided(where, hidden):
-    # issue #105 item 8: a caught error loses the record that was about to be written
-    kinds = {"death", "damage", "player_lethal_hit", "message", "goal", "event", "collision",
-             "state", "mission_end"}
-    fault = _rec("bridge_fault", 31, where=where, error="boom at line 7")
+@pytest.mark.parametrize("kind, fields", [
+    *((k, {}) for k in ("death", "damage", "player_lethal_hit", "message", "collision", "state",
+                        "campaign", "mission_end")),
+    ("goal", {"name": "Other"}), ("event", {"name": "E"})])
+@pytest.mark.parametrize("where", ["On Ship Arrive", "timer"])
+def test_after_a_fault_of_the_bridge_no_absence_decides(where, kind, fields):
+    # issue #105 item 8: a caught error loses what was about to be written, and which kinds that
+    # touches is not guessed (QA CR-8: a table of places and kinds was wrong in five cells)
     clean = _quiet()
-    names = {"goal": {"name": "Other"}, "event": {"name": "E"}}
-    for kind in kinds:
-        fields = names.get(kind, {})
-        assert _verdicts(kind, clean, **fields) == DECIDED, kind
-        records = [clean[0], fault, *clean[1:]]
-        want = UNKNOWN if kind in hidden else DECIDED
-        assert _verdicts(kind, records, **fields) == want, (where, kind)
-        if kind in hidden:
-            why = _both(kind, records, **fields)[0]["why"]
-            assert where in why and "boom at line 7" in why
+    assert _verdicts(kind, clean, **fields) == DECIDED
+    records = [clean[0], _rec("bridge_fault", 31, where=where, error="boom at line 7"), *clean[1:]]
+    assert _verdicts(kind, records, **fields) == UNKNOWN
+    why = _both(kind, records, **fields)[0]["why"]
+    assert where in why and "boom at line 7" in why
 
 
 def test_a_fault_changes_nothing_that_was_seen_or_in_another_run():
@@ -508,8 +496,10 @@ def test_a_fault_changes_nothing_that_was_seen_or_in_another_run():
     missing = {"name": "m", "forbid": {"kind": "death", "ship": "Alpha 1"}}
     ended = [_rec("mission_end", 40), _rec("final_look", 40)]
     assert _one(missing, records=[*RUN, fault, *ended])["verdict"] == "inconclusive"
-    assert _one(missing, records=[fault, *RUN, *ended])["verdict"] == "passed", "before this run"
-    # an `after` that was seen may not have been the first
+    # one before this run's start is another run's: the bridge says a fault of a run's own start
+    # again after its "mission" record (H.track_run)
+    assert _one(missing, records=[fault, *RUN, *ended])["verdict"] == "passed"
+    # an early window is in doubt too, though the fault came later: cautious, and simple
     late = {"name": "l", "after": {"kind": "arrive", "ship": "Alpha 1"}, "within": 10,
             "forbid": {"kind": "death", "ship": "Alpha 1"}}
     assert _one(late, records=[*RUN, *ended])["verdict"] == "passed"
@@ -520,11 +510,12 @@ def test_checks_always_reads_the_faults():
     assert "bridge_fault" in checks._kinds([{"name": "n", "expect": {"kind": "death"}}])
 
 
-def test_the_places_checks_knows_are_the_ones_the_bridge_names():
+def test_no_guard_of_the_log_counts_an_error_and_says_nothing():
+    # every guard left on note_error, by what it guards: none writes an event record that is not
+    # missed some other way (a gap in the numbers, a missing look record)
     src = BRIDGE.read_text(encoding="utf-8")
-    named = set(re.findall(r'H\.record_fault\("([^"]+)"', src))
-    assert named == {"run", "frame", "look", "collision"}
-    assert len(re.findall(r"H\.record_fault\(name, ", src)) == 1       # a hook's guard: its name
+    left = re.findall(r"^\t.*H\.note_error\((\w+)\)", src, re.M)
+    assert len(left) == 12, "a new guard: does it cover code that writes the event log?"
 
 
 def test_every_record_kind_is_classified():

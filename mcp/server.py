@@ -655,9 +655,10 @@ def events(id: str, since: int = 0, limit: int = 200, kinds: list[str] | None = 
     mission_end, final_look (the last look at goals and events was taken), closing_look (a stop
     or quit the engine closes no mission for, e.g. from the pause screen, looked once more),
     events_unwatched (once a run each: events whose names cannot be read, and events that
-    share a name), bridge_fault (the harness's own code failed; `where`); each with frame f and
-    mission time t. not_recorded {kind: why}: kinds this session could not write, or not all of;
-    one missing does not mean it did not happen. Single events that cannot be watched are in
+    share a name), bridge_fault (the harness's own code failed); each with frame f and mission
+    time t. not_recorded {kind: why}: kinds this session could not write, or not all of; one
+    missing does not mean it did not happen. bridge_faults {where: error}: in this run the
+    harness failed, so any record may be missing. Single events that cannot be watched are in
     events_unwatched, written once as a run starts (ask with since=0)."""
     k = [f"--kinds={','.join(kinds)}"] if kinds else []
     return _ctl("events", f"--since={since}", f"--limit={limit}", *k, *_pos(id), timeout=60)

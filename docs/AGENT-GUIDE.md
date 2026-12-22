@@ -317,8 +317,9 @@ A check file is a JSON list of checks:
     everything after the player's death) is logged only by that look (it needs On State End);
   - an event whose name cannot go into a sexp or that more than one event has, or, with no
     name given, any event when the run has an `events_unwatched` record;
-  - a kind whose records are written by a part of the harness's bridge that met an error in this
-    run: a `bridge_fault` record says `where` and the `error`. That is a fault of the harness.
+  - any kind, in a run in which the harness's bridge itself met an error: a `bridge_fault` record
+    says `where` and the `error`, and `events`, `sitrep`, `advance` and `damage` have them as
+    `bridge_faults`. It is a fault of the harness, or of the script API of the build you test.
 
   The same holds for a check whose `unless_seen` names such a kind, whatever was seen (the
   waiver may have happened unseen), and for one whose `after` does, unless an `after` and a

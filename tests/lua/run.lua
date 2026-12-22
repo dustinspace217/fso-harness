@@ -2416,8 +2416,91 @@ test("a_failing_look_and_frame_leave_fault_records", function(W)
 	H.observe_frame = function() local none return none.x end
 	frames(H, 2)
 	eq(faults(H), "look,mission,look,frame", "the frame's own work")
-	H.record_fault("run", "\1refused\1hint")
-	eq(H.evlog.buf[H.evlog.next - 1].error, "refused", "a refusal reads as its message")
+end)
+
+test("a_failing_frame_body_timer_and_collision_leave_fault_records", function(W)
+	local H = boot(W)
+	frames(H, 1)
+	H.timers[1] = { tick = function() local none return none.x end,
+	                on_error = function() H.raise("a refusal", "is no fault") end }
+	frames(H, 1)
+	eq(faults(H), "mission,timer", "a timer writes the briefing's campaign record")
+	W.player = flyer("Alpha 1", 1)
+	rawset(W.player.Physics, "Velocity", "not a vector")
+	collide(H, { Ship = W.player, ShipB = flyer("Iota", 2), Hitpos = vec(0, 0, 5) })
+	eq(faults(H), "mission,timer,collision", "the collision hook")
+	cf.listFiles = function() local t = nil return t.x end
+	frames(H, 1)
+	eq(faults(H), "mission,timer,collision,frame", "the frame body")
+	H.record_fault("other", "\1refused\1hint")
+	eq(faults(H), "mission,timer,collision,frame", "a refusal is no fault")
+end)
+
+-- QA SL-2, CR-1, XA-1, XK-1, XN-2: the fault and the record stood before the new run's start.
+test("a_run_that_was_not_noticed_at_first_says_so_after_its_start", function(W)
+	for _, first in ipairs({ "hook", "collision", "frame" }) do
+		local H = boot(W, { hooks = { "On Ship Death Started" } })
+		frames(H, 1)
+		W.mission_time = 1                                   -- the mission restarted
+		local real = ba.getCurrentMPStatus
+		ba.getCurrentMPStatus = function() ba.getCurrentMPStatus = real local none return none.x end
+		if first == "hook" then fire(W, "On Ship Death Started", { Ship = stubs.ship("Beta 1") })
+		elseif first == "collision" then collide(H, { Ship = stubs.ship("A"), ShipB = stubs.ship("B") })
+		else frames(H, 1) end
+		frames(H, 1)
+		eq(faults(H), "mission,run,mission,run", first)
+		W.mission_time = 0.5
+		frames(H, 1)
+		eq(faults(H), "mission,run,mission,run,mission", "and the next run is clean: " .. first)
+		W.mission_time = 10
+	end
+end)
+
+-- QA SL-1, TA-1, XA-2: one event's failed read was passed over, and the look called itself whole.
+test("an_event_whose_read_fails_leaves_a_fault_record", function(W)
+	local H = boot(W, { poll_events = true })
+	W.events = { stubs.handle({ Name = "Good" }), stubs.handle({ Name = "odd (name)" }) }
+	frames(H, 1)
+	eq(faults(H), "mission", "a name that cannot be read is no fault"); eq(H.errors, 0, "nor an error")
+	mn.evaluateSEXP = function() local none return none.x end
+	W.mission_time = W.mission_time + 1
+	frames(H, 1)
+	eq(faults(H), "mission,look", "a later pass")
+	W.mission_time = 1
+	frames(H, 1)
+	eq(faults(H), "mission,look,mission,look", "a run's first pass")
+end)
+
+test("a_fault_is_in_the_replies_that_an_absence_would_mislead", function(W)
+	local H = boot(W, { hooks = { "On Ship Death Started", "On Mission About To End" } })
+	frames(H, 1)
+	eq(call(W, H, 1, "events").result.cover.faults, nil, "none yet")
+	eq(call(W, H, 2, "damage").result.bridge_faults, nil, "none yet")
+	eq(call(W, H, 3, "summary").result.termination_note, nil, "none yet")
+	W.player = flyer("Alpha 1", 1)
+	fire(W, "On Ship Death Started", broken())
+	local at = "On Ship Death Started"
+	has(call(W, H, 4, "events").result.cover.faults[at], "attempt to index", "events")
+	has(call(W, H, 5, "sitrep").result.cover.faults[at], "attempt to index", "sitrep")
+	has(call(W, H, 6, "damage").result.bridge_faults[at], "attempt to index", "damage")
+	has(call(W, H, 7, "summary").result.termination_note, "a death or an end may not show here", "summary")
+end)
+
+test("a_fault_whose_error_is_long_or_cannot_be_shown", function(W)
+	local H = boot(W)
+	H.record_fault("a", string.rep("x", 199) .. "\195\169" .. "tail")
+	eq(H.faults.a, string.rep("x", 199), "cut before the character it would have split")
+	H.record_fault("b", string.rep("x", 198) .. "\195\169" .. "tail")
+	eq(H.faults.b, string.rep("x", 198) .. "\195\169", "a whole one stays")
+	H.record_fault("c", setmetatable({}, { __tostring = function() local none return none.x end }))
+	eq(H.faults.c, "an error that cannot be shown", "its own text fails"); eq(H.errors, 3, "counted")
+end)
+
+test("a_standalones_fault_is_on_disk_at_once", function(W)
+	-- it has no paced write, and its end hook may be what failed (QA SL-9, XN-7)
+	local H = boot(W, { hooks = { "On Ship Death Started", "On Mission About To End" }, multi_role = "standalone" })
+	fire(W, "On Ship Death Started", broken())
+	has(cache(W)["events-0000.txt"], "bridge_fault", "written")
 end)
 
 -- A weapon (or beam) object fired by `parent`, typed by breed as the engine hands it over.
@@ -3329,6 +3412,7 @@ test("a_final_look_that_raises_is_counted_written_and_not_taken_again", function
 	eq(H.errors, errors + 1, "counted, not raised into the engine")
 	eq(H.evfile.dirty, false, "what it logged before raising is on disk")
 	eq(#H.read_events(0, 100, { "final_look" }).events, 0, "a look that broke off leaves no record of one")
+	eq(H.read_events(0, 100, { "bridge_fault" }).events[1].where, "look", "but one of the fault")
 	W.goals = { open }
 	open.isGoalSatisfied = 0
 	fire(W, "On State End", {})
@@ -5445,6 +5529,19 @@ test("a_failing_record_counts_one_error", function(W)
 	mn.getMissionFilename = function() error_raise_for_test() end
 	frames(H, 3)
 	eq(H.errors, 1, "one error")
+	eq(H.faults.timer ~= nil, true, "and a fault record (issue #105)")
+end)
+
+-- QA XA-3: a debriefing whose record failed, and was left before the third try.
+test("a_debriefing_record_that_fails_leaves_a_fault_record", function(W)
+	local H = campaign_boot(W)
+	frames(H, 1)
+	W.state = "GS_STATE_DEBRIEF"
+	mn.getMissionFilename = function() error_raise_for_test() end
+	frames(H, 1)
+	W.state = "GS_STATE_MAIN_MENU"
+	frames(H, 1)
+	eq(#campaign_records(H), 0, "no campaign record"); eq(H.faults.state ~= nil, true, "a fault record")
 end)
 -- ---- issue #63: multiplayer startup leftovers --------------------------------------------------
 

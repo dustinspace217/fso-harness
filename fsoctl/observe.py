@@ -103,11 +103,16 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
 def _say_not_recorded(reply: dict, kinds: list[str] | None = None,
                       standalone: bool = False) -> dict:
     """Replace the reply's "cover" (what the session's log rests on, from the bridge or the run's
-    "mission" record) with "not_recorded" when it names a kind the session could not write."""
+    "mission" record) with "not_recorded" when it names a kind the session could not write, and
+    with "bridge_faults" ({place: error}) when the bridge failed in the run: any record may be
+    missing then, whichever kinds were asked for (issue #105)."""
     from . import checks  # noqa: PLC0415 - checks imports this module
-    missing = checks.unwritten(reply.pop("cover", None), kinds, standalone)
+    cover = reply.pop("cover", None)
+    missing = checks.unwritten(cover, kinds, standalone)
     if missing:
         reply["not_recorded"] = missing
+    if isinstance(cover, dict) and cover.get("faults"):
+        reply["bridge_faults"] = cover["faults"]
     return reply
 
 
@@ -124,6 +129,17 @@ def _events_file_lines(sid: str, base: Path, n: int) -> list[str] | None:
                            "a link or non-file where the bridge writes its events; treat the "
                            "build as suspect") from None
     return data.decode("utf-8", errors="replace").splitlines()
+
+
+def _covered(rec: dict, cover: dict | None) -> dict | None:
+    """Return what the log rests on after record `rec`: a "mission" record starts a run, a
+    "bridge_fault" adds to the run's `faults` ({place: error}), as the live bridge's reply has
+    them."""
+    if rec["k"] == "mission":
+        return {**rec, "faults": {}}
+    if rec["k"] == "bridge_fault" and cover is not None:
+        cover["faults"][str(rec.get("where"))] = rec.get("error")
+    return cover
 
 
 def events_from_files(sid: str, since: int = 0, limit: int = 200,
@@ -192,7 +208,7 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
                 gap = True
                 gap_last = max(gap_last or 0, i - 1)
             prev = i
-            cover = rec if rec.get("k") == "mission" else cover
+            cover = _covered(rec, cover)
             if i < since:
                 continue
             last_i = i

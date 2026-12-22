@@ -56,7 +56,8 @@ seen, and inconclusive with the reason:
     the bridge's last once-a-second pass is logged only by that look);
   an event whose name the bridge cannot read or that shares its name with an earlier event, and
     any event (no name given) when the run has an events_unwatched notice;
-  a kind written by a part of the bridge that failed in this run (its "bridge_fault" record).
+  any kind, when the bridge itself met an error in this run (its "bridge_fault" record; a bridge
+    from before issue #105 leaves none).
 The same for a check whose `unless_seen` names such a kind, whatever was seen (the waiver may
 have happened unseen), and for one whose `after` does when nothing of it was seen, when no hit
 was seen, when the window has a length (`within`), or when the only waivers recorded lie at or
@@ -270,24 +271,18 @@ def _shared_name(name: str, notes: list) -> str | None:
     return None
 
 
-def _faulted(kind: str, run: list) -> str | None:
-    """Return why records of `kind` may be missing because the bridge itself failed in this run, or
-    None. The bridge catches an error in its own code and goes on; the record it was writing is
-    lost. Its "bridge_fault" record says `where` (H.record_fault)."""
-    for r in run:
-        where = r.get("where") if r.get("k") == "bridge_fault" else None
-        if where is None:
-            continue
-        if (where in ("run", _HOOK_OF.get(kind))           # a hook writes its own kinds
-                or (where == "collision" == kind)
-                or (where == "look" and kind in ("goal", "event"))
-                # what no hook writes comes from the frame; so does the last of the damage, which is
-                # summed over a second, and at a mission's end the end hook writes that
-                or (where == "frame" and (kind not in _HOOK_OF or kind == "damage"))
-                or (where == _HOOK_OF["mission_end"] and kind == "damage")):
-            return (f"the harness's bridge met an error where it writes {kind} records ({where}: "
-                    f"{r.get('error')}), so one may be missing: report it")
-    return None
+def _faulted(run: list) -> str | None:
+    """Return why any record may be missing from this run because the bridge itself failed in it
+    (its "bridge_fault" records, H.record_fault), or None.
+
+    WHY any kind and not those the failed place writes: a table of places and kinds was the first
+    version, and review found five of its cells wrong, each a false "did not happen" or a needless
+    doubt. A fault is rare and is there to be fixed; until then no absence in its run decides."""
+    fault = next((r for r in run if r.get("k") == "bridge_fault"), None)
+    return fault and (
+        f"the harness's bridge met an error in this run ({fault.get('where')}: "
+        f"{fault.get('error')}), so a record may be missing: a fault of the harness, or of this "
+        "build's script API")
 
 
 def _cannot_record(m: dict | None, run: list, tail: bool = True) -> str | None:
@@ -310,11 +305,11 @@ def _cannot_record(m: dict | None, run: list, tail: bool = True) -> str | None:
         if hooks.get(hook) != "installed":
             return (f"the session could not have recorded a {kind} record: the {hook} hook is "
                     f"not installed ({hooks.get(hook, 'not known to its bridge')})")
-        return _untold(m, mp) or _faulted(kind, run)
+        return _untold(m, mp) or _faulted(run)
     if kind in ("goal", "event"):
         return (_unlooked(run) if tail else None) or (
-            _unwatched(m, run) if kind == "event" else None) or _faulted(kind, run)
-    return _faulted(kind, run)
+            _unwatched(m, run) if kind == "event" else None) or _faulted(run)
+    return _faulted(run)
 
 
 # Kinds a standalone server never writes: from the bridge's frames (state, event), or about this
@@ -327,7 +322,8 @@ def unwritten(cover, kinds=None, standalone: bool = False) -> dict[str, str]:
     the readers of a log (observe.events, sitrep and advance; issue #105), where a kind missing
     from the reply would read as "it did not happen". The reasons are _cannot_record's, so the
     two never disagree; left to `checks` are the doubts about single records (events that share
-    a name: the run's events_unwatched record) and about a run's last seconds. `cover` holds
+    a name: the run's events_unwatched record), about a run's last seconds, and about every kind
+    after a fault of the bridge (the reply's `bridge_faults` says that). `cover` holds
     "hooks", "mp" and "poll_events" as a run's "mission" record does ("mp" is missing before a
     live session's first run: only hooks count then); {} without a cover; one that does not say
     (an older bridge wrote it) leaves every kind `checks` would not decide in doubt. `kinds`:

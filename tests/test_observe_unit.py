@@ -685,6 +685,34 @@ def test_a_record_whose_kind_is_no_text_is_skipped_and_counts_as_missing(tmp_run
     assert [e["i"] for e in r["events"]] == [3] and r["dropped"] is True
 
 
+def test_the_faults_of_the_newest_run_are_in_the_reply(tmp_runtime, monkeypatch, obs):
+    # issue #105: asked for deaths only, a reader saw none and nothing of the fault
+    s = _s()
+    old, new = ({"k": "mission", "mission": m, "hooks": {}, "mp": "SINGLEPLAYER",
+                 "poll_events": True} for m in ("a", "b"))
+    log = [{"k": "bridge_fault", "where": "timer", "error": "menu"}, old,
+           {"k": "bridge_fault", "where": "look", "error": "x"}, new]
+    _channel_file(s, "events-0000.txt", "".join(
+        json.dumps({"i": n, "t": n, **r}) + "\n" for n, r in enumerate(log, 1)))
+    monkeypatch.setattr(launcher, "alive", lambda sess: False)
+    r = observe.events(s.id, 0, 50, kinds=["death"])
+    assert r["events"] == [] and "bridge_faults" not in r, "the run before had it"
+    log.append({"k": "bridge_fault", "where": "On Ship Death Started", "error": "boom"})
+    _channel_file(s, "events-0000.txt", "".join(
+        json.dumps({"i": n, "t": n, **r}) + "\n" for n, r in enumerate(log, 1)))
+    r = observe.events(s.id, 0, 50, kinds=["death"])
+    assert r["bridge_faults"] == {"On Ship Death Started": "boom"} and "cover" not in r
+    assert "faults" not in observe.events(s.id, 0, 50, kinds=["mission"])["events"][-1]
+
+
+def test_a_live_reply_says_the_bridges_faults(obs):
+    s, _, answers, _ = obs
+    answers.append({"events": [], "cover": {"hooks": {}, "faults": {"look": "x"}}})
+    assert observe.events(s.id)["bridge_faults"] == {"look": "x"}
+    answers.append({"events": [], "cover": {"hooks": {}}})
+    assert "bridge_faults" not in observe.events(s.id)
+
+
 def test_a_refused_bridge_wait_is_raised_not_turned_into_polling(obs):
     # QA MU-40: only "unknown command wait" (an older bridge) falls back to polling
     s, sent, answers, _ = obs
