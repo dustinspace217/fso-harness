@@ -20,6 +20,7 @@ import argparse
 import json
 import math
 import secrets
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -481,7 +482,8 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,  # no
     recorded mission time or frame (the bridge holds it; the wall-clock wait is skipped for it);
     entries without one, and every entry under "wall", wait for their wall-clock offset.
     Returns {"id", "replayed", "held", "align", "skipped", "uncertain", "note"} (see _runnable),
-    with "repeatability", "released_late" and the new launch's own "warnings".
+    with "repeatability", "released_late" (null when the log could not be read, and
+    "released_late_unread" when it may be short) and the new launch's own "warnings".
     On any failure after the launch the new session is stopped and the error carries its id, and
     the launch's warnings as "launch_warnings", in details. sound=False replays a --sound
     recording silent (the escape when its sound cannot start; None keeps the recording's).
@@ -549,7 +551,7 @@ def replay(source_sid: str, speed: float = 1.0, binary: str | None = None,  # no
             "skipped": skipped, "uncertain": uncertain,
             "repeatability": launched.get("repeatability"),
             "warnings": launched.get("warnings") or [],
-            "released_late": _released_late(new) if held_n else [], "note": REPLAY_NOTE}
+            **(_released_late(new) if held_n else {"released_late": []}), "note": REPLAY_NOTE}
 
 
 def require_seed(source_sid: str, binary: str | None = None) -> None:
@@ -584,19 +586,30 @@ def _hook_names(sess: session.Session) -> set | None:
     return {h for h in hooks if isinstance(h, str)} if isinstance(hooks, list) else None
 
 
-def _released_late(sid: str) -> list:
-    """Return the bridge's records of holds it released or dropped off their moment: run in a later
-    run of the mission than recorded (hold_released_late), released by their time with no popup up
-    (hold_released_by_time), or expired (hold_expired). Empty when
-    the bridge has no event log; replay's own outcome does not depend on this read (QA FR1-4)."""
+_LATE_MAX = 200
+
+
+def _released_late(sid: str) -> dict:
+    """Return {"released_late": records}: the holds the bridge released or dropped off their
+    moment: run in a later run of the mission than recorded (hold_released_late), released by
+    their time with no popup up (hold_released_by_time), or expired (hold_expired). When the log
+    could not be read the value is None, and when records of it are lost or left out the list may
+    be short: "released_late_unread" says why (issue #105). Replay's own outcome does not depend
+    on this read (QA FR1-4), so a log that cannot be read raises nothing here."""
     from . import observe  # noqa: PLC0415 - observe -> channel -> this module
     try:
-        r = observe.events(sid, 0, 200, ["hold_released_late", "hold_expired",
-                                         "hold_released_by_time"])
-    except HarnessError:
-        return []
-    return [{k: e.get(k) for k in ("k", "seq", "epoch", "run_epoch", "hold_t", "t")}
-            for e in r["events"]]
+        r = observe.events(sid, 0, _LATE_MAX, ["hold_released_late", "hold_expired",
+                                               "hold_released_by_time"])
+    except (HarnessError, OSError, subprocess.SubprocessError) as e:
+        return {"released_late": None, "released_late_unread": getattr(e, "message", str(e))}
+    out: dict = {"released_late": [
+        {k: e.get(k) for k in ("k", "seq", "epoch", "run_epoch", "hold_t", "t")}
+        for e in r["events"]]}
+    if r["dropped"] or r["first"] > 1:
+        out["released_late_unread"] = "the event log has lost records, so one may be missing"
+    elif len(r["events"]) >= _LATE_MAX:
+        out["released_late_unread"] = f"only the first {_LATE_MAX} are listed"
+    return out
 
 
 def _cfg_journal(p: argparse.ArgumentParser) -> None:

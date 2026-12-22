@@ -100,6 +100,46 @@ def test_read_counts_problems_over_the_whole_log(tmp_runtime, monkeypatch):
     assert out["lines"] == ["Error: e299", "noise"] and "truncated_to_last_bytes" not in out
 
 
+@pytest.mark.parametrize("role, kind, name", [
+    (None, "game", "fs2_open.log"), ("client", "game", "fs2_open.log"),
+    ("standalone", "game", "fs2_standalone.log"), (None, "qtfred", "fred2_open.log")])
+def test_the_debug_log_has_the_name_the_engine_gives_it(tmp_runtime, role, kind, name):
+    # osapi/outwnd.cpp; without it a release build may have left warnings out (issue #105)
+    s = _log_session(tmp_runtime, "Error: from the engine\n")
+    s.role, s.kind = role, kind
+    session.save(s)
+    r = logs.read(s.id)
+    assert r["source"] == "engine" and r["problems_total"] == 1
+    assert r["problems_note"] == ("no debug log: a release build leaves out most warnings and "
+                                  "every assert")
+    fso = session.prefs_dir(s) / "data" / name
+    fso.parent.mkdir(parents=True, exist_ok=True)
+    fso.write_text("all quiet\n", encoding="utf-8")
+    assert logs.sources(s)["fso"] == fso
+    r = logs.read(s.id)
+    assert r["source"] == "fso" and r["lines"] == ["all quiet"] and "problems_note" not in r
+    assert "problems_note" not in logs.read(s.id, source="engine")
+
+
+@pytest.mark.parametrize("flag", ["-stdout_log", "-STDOUT_LOG"])   # the engine ignores case
+def test_a_log_sent_to_the_output_is_not_called_missing(tmp_runtime, flag):
+    # a release build ignores the flag, so what it leaves out is still said
+    s = _log_session(tmp_runtime, "all quiet\n")
+    assert logs.redirected(s) is False
+    s.extra_args = [flag]
+    session.save(s)
+    assert logs.redirected(s) is True
+    assert logs.read(s.id)["problems_note"].startswith("-stdout_log: a debug build's log is in")
+    with pytest.raises(HarnessError) as e:
+        logs.read(s.id, source="fso")
+    assert "is in the engine log" in e.value.hint
+    s.extra_args, s.role = [], "standalone"
+    session.save(s)
+    with pytest.raises(HarnessError) as e:
+        logs.read(s.id, source="fso")
+    assert e.value.hint.endswith("debug builds add data/fs2_standalone.log")
+
+
 def test_read_past_the_hard_limit_says_it_counted_only_the_end(tmp_runtime, monkeypatch):
     monkeypatch.setattr(logs, "_READ_MAX", 100)
     s = _log_session(tmp_runtime, "".join(f"Error: e{i:03d}\n" for i in range(300)))

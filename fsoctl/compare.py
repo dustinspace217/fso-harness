@@ -47,7 +47,7 @@ def _by_name(items: list[dict]) -> dict[str, dict]:
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 # Entry kinds that say a part of the state could not be compared, not that the runs differ:
 # the verdict names them on a line of their own (F84-4).
-_NOT_COMPARED = ("event_name_shared", "status_unknown")
+_NOT_COMPARED = ("event_name_shared", "status_unknown", "unread")
 _UNREAD_NAMED = 10       # names listed in the verdict's "not compared" line; the rest counted
 
 
@@ -89,10 +89,13 @@ def _entry(kind_fields: dict, name: str, n: int, shared: bool) -> dict:
 def _ship_diffs(name: str, a: dict, b: dict, pos_tol: float, hull_tol: float) -> list[dict]:
     """Return position/hull differences for one ship present in both snapshots.
 
-    A field the bridge could not read is null (QA SF-15): null against a number is a difference,
-    null against null is not (nothing can be said either way).
+    A field the bridge could not read is null (QA SF-15): null against a number is a difference;
+    null against null is an "unread" entry ({"kind": "unread", "of": "position"|"hull", "name"}):
+    nothing can be said either way, so the runs are not "identical" (issue #105).
     """
-    out = []
+    out = [{"kind": "unread", "of": of, "name": name}
+           for of, key in (("position", "pos"), ("hull", "hull_pct"))
+           if a.get(key) is None and b.get(key) is None]
     pa, pb = a.get("pos"), b.get("pos")
     if (pa is None) != (pb is None):
         out.append({"kind": "position", "name": name, "a": pa, "b": pb})
@@ -167,12 +170,13 @@ def diff_states(a: dict, b: dict, pos_tol: float = 1.0, hull_tol: float = 1.0) -
     entry present in one run only (a goal that exists in one build only is exactly the kind of
     change a comparison is for). Where a name is shared, goal and event entries also carry
     "occurrence": 0-based, in list order (issue #84). {"kind": "renamed", "of": "event", "a",
-    "b"} is an event whose name changed only in case: a difference. Two entries say instead that
+    "b"} is an event whose name changed only in case: a difference. Three entries say instead that
     part of the state could NOT be compared (_NOT_COMPARED), so such a comparison is never
     "identical" either: {"kind": "event_name_shared", "name", "count": {"a", "b"}} once per
     event name that more than one event carries (ASCII case ignored), because the bridge reads
     an event's status by name and the engine answers for the first, so the later ones' statuses
-    are copies; and {"kind": "status_unknown", "of", "name"} where neither run could read it.
+    are copies; {"kind": "status_unknown", "of", "name"} where neither run could read it; and
+    {"kind": "unread", "of": "position" | "hull", "name"} for a ship neither run could read.
     """
     diffs: list[dict] = []
     if a.get("state") != b.get("state"):
@@ -365,7 +369,7 @@ def _verdict(a: dict, b: dict, snaps: dict, tol: dict) -> dict:
             more = f" and {len(unread) - _UNREAD_NAMED} more" if len(unread) > _UNREAD_NAMED else ""
             why.append(f"{label}: not compared, {', '.join(unread[:_UNREAD_NAMED])}{more}: the "
                        f"later events of a shared name (the engine reads the first one's "
-                       f"status only), or a status neither run could read")
+                       f"status only), or a value neither run could read")
         for name, one in _LISTS:
             if s[f"{name}_truncated"] is True:
                 # compare's own sessions have ended by now, so the advice is to launch again

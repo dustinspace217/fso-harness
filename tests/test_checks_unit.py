@@ -860,7 +860,8 @@ def test_the_reasons_are_given_whole():
     assert _both("message", _quiet(mp="MULTIPLAYER_CLIENT"))[0]["why"] == (
         "the session could not have recorded every message record: its part in the game is "
         "MULTIPLAYER_CLIENT, and in a multiplayer game a machine is sent only some builtin "
-        'messages; match "builtin": false for a message the mission sends')
+        'messages; those the mission sends ("builtin": false) go to every machine of a cooperative '
+        "game, though one whose player is dead or has lost communications drops them")
     note = _rec("events_unwatched", 0, count=30, name="A", names=["A"], more=True, reason="r")
     cut = [_quiet()[0], note, *_quiet()[1:]]
     assert _both("event", cut, name="Wave 2", status="true")[0]["why"] == (

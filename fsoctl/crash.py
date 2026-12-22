@@ -210,11 +210,18 @@ def report(sid: str) -> dict:
         backtrace = _backtrace(core)
         if not backtrace and not changed:
             hints.append("gdb produced no backtrace; is gdb installed?")
-    if not logs.exists(sess, "fso"):
-        hints.append("release build: no fs2_open.log; a debug build (FSO_BIN_DEBUG) logs much more")
+    hints += _log_hint(sess)
     return {"id": sid, "status": sess.status, "exit_info": sess.exit_info,
             "ended_by": sess.ended_by, "signal": sig, "core": core, "backtrace": backtrace,
             **_artifacts(sess), "hints": hints}
+
+
+def _log_hint(sess: session.Session) -> list[str]:
+    """Return the hint about what the log may lack, when the session wrote no debug log."""
+    if logs.exists(sess, "fso"):
+        return []
+    return [logs.REDIRECTED_NOTE.replace("this output", "the engine log") if logs.redirected(sess)
+            else "release build: no fs2_open.log; a debug build (FSO_BIN_DEBUG) logs much more"]
 
 
 def _report_from_dump(sess: session.Session) -> dict:
@@ -242,8 +249,7 @@ def _report_from_dump(sess: session.Session) -> dict:
         backtrace = crashes.backtrace(dump)
         hints.append(crashes.SYMBOLS_NOTE if backtrace
                      else "cdb produced no backtrace from the dump")
-    if not logs.exists(sess, "fso"):
-        hints.append("release build: no fs2_open.log; a debug build (FSO_BIN_DEBUG) logs much more")
+    hints += _log_hint(sess)
     return {"id": sess.id, "status": sess.status, "exit_info": sess.exit_info,
             "ended_by": sess.ended_by, "signal": None, "core": None, "dump": dump,
             "backtrace": backtrace, **_artifacts(sess), "hints": hints}
