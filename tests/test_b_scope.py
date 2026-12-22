@@ -354,7 +354,7 @@ def test_a_scopes_whole_life_and_its_cleanup_never_make_systemd_reload(tmp_path)
                         ["systemctl", "--user", "is-system-running"],
                         ["systemctl", "--user", "kill", "--signal=SIGCONT", f"{unit}.scope"]):
             r = subprocess.run(command, capture_output=True, text=True, timeout=10, check=False)
-            assert r.stdout or r.returncode == 0, r.stderr      # it reached systemd
+            assert r.returncode == 0 or r.stdout.strip() not in ("", "offline", "unknown"), r.stderr
     finally:
         scope.stop(unit)
         proc.wait(timeout=10)

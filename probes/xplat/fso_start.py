@@ -16,7 +16,8 @@ FSO_PREFERENCES_PATH (read by the engine, osapi.cpp) points its preferences, and
 at a folder of this run's own. Sound is off because CI runners have no audio device and probe
 1 saw the engine stop at OpenAL init; audio is probe 6's question. Exit 0 whatever is found.
 
-    python fso_start.py --out DIR --engine PATH
+    python fso_start.py --out DIR --engine PATH      (on Linux: under xvfb-run -a, as CI does,
+                                                      or its window opens on your desktop)
 """
 import argparse
 import contextlib
@@ -123,7 +124,7 @@ def main() -> int:
     env = dict(os.environ, FSO_PREFERENCES_PATH=str(prefs), APPIMAGE_EXTRACT_AND_RUN="1")
     if sys.platform == "linux":
         # Started by hand, the engine must not find the desktop's own addresses: no session D-Bus,
-        # logout handshake or runtime folder. DISPLAY stays: it is the caller's xvfb-run.
+        # logout handshake or runtime folder. DISPLAY stays: xvfb-run sets it (usage above).
         run = out / "run"
         run.mkdir(mode=0o700, exist_ok=True)
         env.pop("SESSION_MANAGER", None)
