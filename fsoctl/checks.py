@@ -55,7 +55,8 @@ seen, and inconclusive with the reason:
   a goal or event after a mission_end with no "final_look" record (what was decided after
     the bridge's last once-a-second pass is logged only by that look);
   an event whose name the bridge cannot read or that shares its name with an earlier event, and
-    any event (no name given) when the run has an events_unwatched notice.
+    any event (no name given) when the run has an events_unwatched notice;
+  a kind written by a part of the bridge that failed in this run (its "bridge_fault" record).
 The same for a check whose `unless_seen` names such a kind, whatever was seen (the waiver may
 have happened unseen), and for one whose `after` does when nothing of it was seen, when no hit
 was seen, when the window has a length (`within`), or when the only waivers recorded lie at or
@@ -88,9 +89,11 @@ _MAX_PAGES = 2 * (observe.EVENT_FILES * 2 * observe.EVENT_CHUNK) // _PAGE + 2
 _KEYS = {"name", "expect", "forbid", "after", "within", "unless_seen"}
 _MATCHERS = ("expect", "forbid", "after", "unless_seen")
 # Kinds always read, whatever the checks name: a run's start and end, a clean stop's look, the
-# run's last look (_unlooked) and its notices of events it could not watch (_unwatched).
+# run's last look (_unlooked), its notices of events it could not watch (_unwatched) and of
+# faults of the bridge itself (_faulted).
 # (Losses are located by the reader itself, see _read_all, not by marker records: QA FRW67-3.)
-_RUN_KINDS = ("mission", "mission_end", "closing_look", "final_look", "events_unwatched")
+_RUN_KINDS = ("mission", "mission_end", "closing_look", "final_look", "events_unwatched",
+              "bridge_fault")
 
 # Field types: S a string, N a number, B true or false, T true only (absent when false), a tuple
 # the strings it can be, X not matchable (an object or a list).
@@ -99,6 +102,7 @@ _LOOK = {"first_look": T, "final_look": T, "closing_look": T}
 # Every record kind the bridge logs and its fields (besides i, k, f, t).
 RECORD_FIELDS = {
     "arrive": {"ship": S},
+    "bridge_fault": {"where": S, "error": S},
     "campaign": {"screen": S, "campaign": S, "mission": S, "previous": S, "next": S,
                  "ships": X, "weapons": X, "allowed_ships": X, "allowed_weapons": X,
                  "pools_note": S},
@@ -266,6 +270,26 @@ def _shared_name(name: str, notes: list) -> str | None:
     return None
 
 
+def _faulted(kind: str, run: list) -> str | None:
+    """Return why records of `kind` may be missing because the bridge itself failed in this run, or
+    None. The bridge catches an error in its own code and goes on; the record it was writing is
+    lost. Its "bridge_fault" record says `where` (H.record_fault)."""
+    for r in run:
+        where = r.get("where") if r.get("k") == "bridge_fault" else None
+        if where is None:
+            continue
+        if (where in ("run", _HOOK_OF.get(kind))           # a hook writes its own kinds
+                or (where == "collision" == kind)
+                or (where == "look" and kind in ("goal", "event"))
+                # what no hook writes comes from the frame; so does the last of the damage, which is
+                # summed over a second, and at a mission's end the end hook writes that
+                or (where == "frame" and (kind not in _HOOK_OF or kind == "damage"))
+                or (where == _HOOK_OF["mission_end"] and kind == "damage")):
+            return (f"the harness's bridge met an error where it writes {kind} records ({where}: "
+                    f"{r.get('error')}), so one may be missing: report it")
+    return None
+
+
 def _cannot_record(m: dict | None, run: list, tail: bool = True) -> str | None:
     """Return why the session could not have written, in this run, every record matcher `m` asks
     for, or None when it could (and for no matcher). run[0] is the run's "mission" record, which
@@ -286,11 +310,11 @@ def _cannot_record(m: dict | None, run: list, tail: bool = True) -> str | None:
         if hooks.get(hook) != "installed":
             return (f"the session could not have recorded a {kind} record: the {hook} hook is "
                     f"not installed ({hooks.get(hook, 'not known to its bridge')})")
-        return _untold(m, mp)
+        return _untold(m, mp) or _faulted(kind, run)
     if kind in ("goal", "event"):
         return (_unlooked(run) if tail else None) or (
-            _unwatched(m, run) if kind == "event" else None)
-    return None
+            _unwatched(m, run) if kind == "event" else None) or _faulted(kind, run)
+    return _faulted(kind, run)
 
 
 # Kinds a standalone server never writes: from the bridge's frames (state, event), or about this

@@ -305,8 +305,8 @@ def test_run_pages_through_the_log_for_the_kinds_it_needs(tmp_runtime, tmp_path,
     r = checks.run("s123", path)
     assert [a[0] for a in asked] == [0, 2, 4] and r["id"] == "s123" and r["verdict"] == "passed"
     assert all(a[1] == observe._EVENTS_MAX for a in asked)
-    assert asked[0][2] == ("closing_look", "events_unwatched", "final_look", "goal", "mission",
-                           "mission_end")
+    assert asked[0][2] == ("bridge_fault", "closing_look", "events_unwatched", "final_look",
+                           "goal", "mission", "mission_end")
 
 
 def test_run_carries_dropped_from_any_page_and_asks_alive_first(tmp_runtime, tmp_path,
@@ -473,14 +473,68 @@ def test_a_kind_whose_hook_is_not_installed_decides_nothing_by_its_absence(kind,
     assert forbid["why"].endswith(f"the {hook} hook is not installed (not known to its bridge)")
 
 
+@pytest.mark.parametrize("where, hidden", [
+    ("run", {"death", "damage", "player_lethal_hit", "message", "goal", "event", "collision",
+             "state", "mission_end"}),
+    ("On Ship Death Started", {"death"}),
+    ("On Ship Damage", {"damage", "player_lethal_hit"}),
+    ("On Mission About To End", {"mission_end", "damage"}),
+    ("look", {"goal", "event"}),
+    ("collision", {"collision"}),
+    ("frame", {"goal", "event", "damage", "collision", "state"}),
+    ("On Load Complete", set())])
+def test_a_fault_of_the_bridge_leaves_what_it_writes_undecided(where, hidden):
+    # issue #105 item 8: a caught error loses the record that was about to be written
+    kinds = {"death", "damage", "player_lethal_hit", "message", "goal", "event", "collision",
+             "state", "mission_end"}
+    fault = _rec("bridge_fault", 31, where=where, error="boom at line 7")
+    clean = _quiet()
+    names = {"goal": {"name": "Other"}, "event": {"name": "E"}}
+    for kind in kinds:
+        fields = names.get(kind, {})
+        assert _verdicts(kind, clean, **fields) == DECIDED, kind
+        records = [clean[0], fault, *clean[1:]]
+        want = UNKNOWN if kind in hidden else DECIDED
+        assert _verdicts(kind, records, **fields) == want, (where, kind)
+        if kind in hidden:
+            why = _both(kind, records, **fields)[0]["why"]
+            assert where in why and "boom at line 7" in why
+
+
+def test_a_fault_changes_nothing_that_was_seen_or_in_another_run():
+    fault = _rec("bridge_fault", 32, where="run", error="x")
+    seen = {"name": "s", "expect": {"kind": "death", "ship": "Beta 2"}}
+    assert _one(seen, records=[*RUN, fault])["verdict"] == "passed"
+    missing = {"name": "m", "forbid": {"kind": "death", "ship": "Alpha 1"}}
+    ended = [_rec("mission_end", 40), _rec("final_look", 40)]
+    assert _one(missing, records=[*RUN, fault, *ended])["verdict"] == "inconclusive"
+    assert _one(missing, records=[fault, *RUN, *ended])["verdict"] == "passed", "before this run"
+    # an `after` that was seen may not have been the first
+    late = {"name": "l", "after": {"kind": "arrive", "ship": "Alpha 1"}, "within": 10,
+            "forbid": {"kind": "death", "ship": "Alpha 1"}}
+    assert _one(late, records=[*RUN, *ended])["verdict"] == "passed"
+    assert _one(late, records=[*RUN, fault, *ended])["verdict"] == "inconclusive"
+
+
+def test_checks_always_reads_the_faults():
+    assert "bridge_fault" in checks._kinds([{"name": "n", "expect": {"kind": "death"}}])
+
+
+def test_the_places_checks_knows_are_the_ones_the_bridge_names():
+    src = BRIDGE.read_text(encoding="utf-8")
+    named = set(re.findall(r'H\.record_fault\("([^"]+)"', src))
+    assert named == {"run", "frame", "look", "collision"}
+    assert len(re.findall(r"H\.record_fault\(name, ", src)) == 1       # a hook's guard: its name
+
+
 def test_every_record_kind_is_classified():
     # A kind is written from a hook (_HOOK_OF), can never be in the run judged (_OUTSIDE_RUN),
     # or is written by the bridge's own frames and commands. Listed here by name, so a new
     # kind has to be put somewhere: unlisted, it would count as "always recordable" unseen.
-    own = {"campaign", "claims_reset", "closing_look", "collision", "event", "events_on_disk_full",
-           "events_unwatched", "events_write_failed", "expired", "final_look", "goal",
-           "hold_expired", "hold_released_by_time", "hold_released_late", "state", "trace_full",
-           "trace_write_failed"}
+    own = {"bridge_fault", "campaign", "claims_reset", "closing_look", "collision", "event",
+           "events_on_disk_full", "events_unwatched", "events_write_failed", "expired",
+           "final_look", "goal", "hold_expired", "hold_released_by_time", "hold_released_late",
+           "state", "trace_full", "trace_write_failed"}
     hooked, outside = set(checks._HOOK_OF), set(checks._OUTSIDE_RUN)
     assert not (own & hooked or own & outside or hooked & outside)
     assert own | hooked | outside == set(checks.RECORD_FIELDS)

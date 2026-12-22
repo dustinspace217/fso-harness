@@ -2367,6 +2367,59 @@ local function fire(W, name, hv)
 	stubs.world.hv = nil
 end
 
+-- Issue #105 item 8: an error caught by a guard of the code that writes the event log leaves a record,
+-- as the one that code was writing is lost.
+local function faults(H)
+	local out = {}
+	for i = H.evlog.first, H.evlog.next - 1 do
+		local r = H.evlog.buf[i]
+		if r.k == "mission" then out[#out + 1] = "mission" end
+		if r.k == "bridge_fault" then out[#out + 1] = r.where end
+	end
+	return table.concat(out, ",")
+end
+
+-- Hook variables whose first read is a plain Lua error, the kind a pcall catches in the engine too.
+local function broken()
+	return setmetatable({}, { __index = function() local none return none.x end })
+end
+
+test("a_hook_that_fails_leaves_a_fault_record_once_a_run", function(W)
+	local H = boot(W, { hooks = { "On Ship Death Started", "On Ship Arrive" } })
+	frames(H, 1)
+	for _ = 1, 3 do fire(W, "On Ship Death Started", broken()) end
+	eq(faults(H), "mission,On Ship Death Started", "once, by the hook's name")
+	eq(H.errors, 3, "each is counted")
+	local r = H.evlog.buf[H.evlog.next - 1]
+	has(r.error, "attempt to index", "with the error"); eq(r.t, W.mission_time, "and its time")
+	fire(W, "On Ship Arrive", { Ship = stubs.ship("Beta 1") })
+	eq(H.evlog.buf[H.evlog.next - 1].k, "arrive", "the other hooks go on")
+	W.mission_time = 1                                       -- the mission restarted
+	frames(H, 1)
+	fire(W, "On Ship Death Started", broken())
+	eq(faults(H), "mission,On Ship Death Started,mission,On Ship Death Started", "said again in a new run")
+end)
+
+test("a_failing_look_and_frame_leave_fault_records", function(W)
+	W.state, W.in_mission = "GS_STATE_MAIN_MENU", false
+	local H = boot(W)
+	H.record_fault("look", "in the menus")
+	W.state, W.in_mission = "GS_STATE_GAME_PLAY", true
+	frames(H, 1)
+	eq(faults(H), "look,mission", "one before the run")
+	W.goals = nil                                            -- #mn.Goals is then an error
+	W.mission_time = W.mission_time + 1
+	frames(H, 2)
+	W.mission_time = W.mission_time + 1
+	frames(H, 2)
+	eq(faults(H), "look,mission,look", "the menus' fault does not silence the run's; once")
+	H.observe_frame = function() local none return none.x end
+	frames(H, 2)
+	eq(faults(H), "look,mission,look,frame", "the frame's own work")
+	H.record_fault("run", "\1refused\1hint")
+	eq(H.evlog.buf[H.evlog.next - 1].error, "refused", "a refusal reads as its message")
+end)
+
 -- A weapon (or beam) object fired by `parent`, typed by breed as the engine hands it over.
 local function shot(parent, breed, class, extra)
 	local t = { getBreedName = function() return breed or "Weapon" end,

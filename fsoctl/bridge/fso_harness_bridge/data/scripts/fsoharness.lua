@@ -132,6 +132,20 @@ function H.note_error(err)
 	H.errors = H.errors + 1
 end
 
+-- The same for a guard around code that writes the event log. The record that code was about to
+-- write is lost, and a reader would take its absence for "it did not happen", so the log says that
+-- this place failed (`checks`, issue #105 item 8). `where`: "run" (noticing a new run), "frame" (a
+-- frame's own work), "look" (the pass over goals and events), "collision", or the engine hook's
+-- name; fsoctl knows which kinds of record each writes (checks._faulted). One record per place and
+-- run: a fault can come back every frame. H.track_run empties the list where a run begins.
+H.faults = {}
+function H.record_fault(where, err)
+	H.note_error(err)
+	if H.faults[where] then return end
+	H.faults[where] = true
+	H.log_event("bridge_fault", { where = where, error = string.sub(tostring((H.decode_error(err))), 1, 200) })
+end
+
 -- Read a whole file from the channel folder; nil if it does not exist or cannot be opened.
 local function read_all(name)
 	local f = cf.openFile(name, "r", H.DIR)
@@ -514,10 +528,10 @@ local function frame_body(in_dialog)
 		H.gameplay_frames = H.gameplay_frames + 1
 		-- Own pcalls: neither may stop the commands and timers below (QA SF-2).
 		local ok, err = pcall(H.track_run, true)
-		if not ok then H.note_error(err) end
+		if not ok then H.record_fault("run", err) end
 		H.telemetry_frame()
 		ok, err = pcall(H.observe_frame)
-		if not ok then H.note_error(err) end
+		if not ok then H.record_fault("frame", err) end
 	end
 	-- A frame outside a mission: the goal and event lists are no longer the watched run's (a
 	-- debriefing has rewritten them, or another mission's are loaded), so no final look after
@@ -567,7 +581,7 @@ function H.frame(in_dialog)
 	local okr, dt = pcall(ba.getRealFrametime)
 	if okr and type(dt) == "number" then H.real_sec = H.real_sec + dt end
 	local ok, err = pcall(frame_body, in_dialog)
-	if not ok then H.note_error(err) end
+	if not ok then H.record_fault("frame", err) end
 	ok, err = pcall(paced_write)
 	if not ok then H.note_error(err) end
 	ok, err = pcall(maybe_heartbeat)
@@ -1358,6 +1372,7 @@ function H.track_run(on_frame)
 		-- standalone has no passes) (issue #32 QA SL-5/SL-10/CR-4).
 		if H.flush_damage then H.flush_damage() end
 		H.termination = nil
+		H.faults = {}          -- not by run_epoch: the first run has the number the menus had
 		-- The run's "mission" record is written here, where the run is noticed: a hook on its
 		-- first simulated frame (a death, damage) runs before the once-a-second pass, and its
 		-- record landed before the run's own marker, filed under the old run by a reader that
@@ -1489,7 +1504,7 @@ function H.ship_collision()
 	if not ok then
 		H.collision_errors = H.collision_errors + 1
 		H.collision_last_error = tostring(err)
-		H.note_error(err)
+		H.record_fault("collision", err)
 	end
 end
 
@@ -3033,10 +3048,10 @@ function H.install_hooks()
 				-- first frame of a restart): look first, so its record lands in the right run
 				if mn.isInMission() then
 					local tok, terr = pcall(H.track_run)
-					if not tok then H.note_error(terr) end
+					if not tok then H.record_fault("run", terr) end
 				end
 				local ok, err = pcall(fn)
-				if not ok then H.note_error(err) end
+				if not ok then H.record_fault(name, err) end
 			end
 			local ok, res = pcall(engine.addHook, name, guarded)
 			H.hooks_status[name] = (ok and res) and "installed"
@@ -3399,7 +3414,7 @@ function H.observe_frame()
 	if H.poll_last_sec ~= sec or H.poll_mark.epoch ~= H.run_epoch then
 		H.poll_last_sec = sec
 		local ok, err = pcall(poll_changes)
-		if not ok then H.note_error(err) end
+		if not ok then H.record_fault("look", err) end
 		if H.dmg_window_sec ~= nil and H.dmg_window_sec ~= math.floor(t) then flush_damage() end
 	end
 	-- the disk copies are written by H.frame's paced write, not here (issue #14)
