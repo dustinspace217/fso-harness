@@ -667,6 +667,7 @@ API_N = {"version": 2, "elements": [
     {"type": "class", "name": "wing", "children": [
         {"type": "property", "name": "Position", "returnType": "vector", "children": []}]},
     _lib("UserInterface", _lib("MultiGeneral", _lib("NetPlayers", _index("number")),
+                               _lib("ByName", _index("number", "string")),
                                {"type": "property", "name": "StatusText", "children": []},
                                {"type": "function", "name": "getNetGame"}), short="ui"),
     _lib("Base", _lib("GameEvents", _index("number", "string")), short="ba"),
@@ -684,9 +685,10 @@ def test_every_level_of_the_reference_is_read():
     # Read two levels deep, 40 capitalised names of a 26.3 build were refused though they work.
     assert lua_check.api_names(API_N) == {
         "event", "Name", "wing", "Position",
-        "UserInterface", "ui", "MultiGeneral", "NetPlayers", "StatusText", "getNetGame", "Base",
+        "UserInterface", "ui", "MultiGeneral", "NetPlayers", "ByName", "StatusText",
+        "getNetGame", "Base",
         "ba", "GameEvents", "Mission", "mn", "Ships", "Weapons", "__indexer"}
-    assert lua_check.list_names(lua_types.Api(API_N), []) == {".GameEvents", ".Ships"}
+    assert lua_check.list_names(lua_types.Api(API_N), []) == {".GameEvents", ".Ships", ".ByName"}
 
 
 @pytest.mark.parametrize("code", [
@@ -698,6 +700,7 @@ def test_every_level_of_the_reference_is_read():
     "local e; e = ba.GameEvents return e.GS_EVENT_QUIT_GAME",
     "local e = ba.GameEvents or f() return e.GS_EVENT_QUIT_GAME",
     "local Ships = mn.Ships return Ships.Alpha",
+    'local e = ba.GameEvents return "x" .. e.GS_EVENT_QUIT_GAME.Name',     # `..` is no member's dot
     "return ba.GameEvents.GS_EVENT_QUIT_GAME.Name",
     "local g = mn.Ships.Alpha return g.Name"])
 def test_working_code_on_nested_libraries_and_lists_passes(nested, code):
@@ -707,6 +710,7 @@ def test_working_code_on_nested_libraries_and_lists_passes(nested, code):
 
 @pytest.mark.parametrize("code, word", [
     ("local b = ui.MultiGeneral.Bogus", ".Bogus"), ("ui.MultiGeneral:bogus()", ":bogus()"),
+    ("local x = hv.Anything local b = ui.MultiGeneral.Bogus", ".Bogus"),   # goes on after hv
     ("local w = mn.Weapons.Alpha", ".Alpha"),                    # that list takes numbers only
     ("local s = mn.Ships[1].Bogus", ".Bogus"),                   # a ship, not the list
     ("local e = ba.GameEvents[1] return e.Bogus", ".Bogus"),

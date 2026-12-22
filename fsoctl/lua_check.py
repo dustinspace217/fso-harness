@@ -141,7 +141,7 @@ _FIELD_USE = re.compile(r"(?<=[\w)\]])\s*\.(?!\.)\s*([A-Z]\w*)")
 # and an assignment to a plain name with, as group 2, the last name of `lib.Name` when that is the
 # whole of its value or an `or` follows (none for any other, and none in a list of values, which may
 # belong to another name).
-_LINK_BEFORE = re.compile(r"(\.?)\s*(\w+)\Z")
+_LINK_BEFORE = re.compile(r"((?:(?<!\.)\.)?)\s*(\w+)\Z")      # the dot of `a.b`, not of `a .. b`
 _ASSIGNED = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*=(?!=)\s*"
                        r"(?:\w+\s*\.\s*(\w+)\b(?!\s*(?:[.:\[(,=~<>]|and\b)))?")
 # hv holds whatever variables the running hook passes (hv.Ship, hv.Killer, hv.Beam...), so its
