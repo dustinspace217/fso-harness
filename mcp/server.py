@@ -640,9 +640,10 @@ def sitrep(id: str, radius: float = 5000.0, limit: int = 8, protect: str | None 
     """The player's situation in one small reply: hull, shields, energy, afterburner, ammo,
     target; hostiles within radius (nearest first, targeting_me); missiles homing on the player
     with eta; goals; the last few events (deaths, messages, hits, goals; not_recorded and
-    bridge_faults as in `events`). protect: a ship to escort; `protect` then has its hull, the weapons homing on it
-    (fired_by, eta) and the ships but yours targeting it, of any team and at any range (turrets =
-    their working guns on it), nearest to it first; your_range and direction are from the player."""
+    bridge_faults as in `events`). protect: a ship to escort; `protect` then has its hull, the
+    weapons homing on it (fired_by, eta) and the ships but yours targeting it, of any team and at
+    any range (turrets = their working guns on it), nearest to it first; your_range and direction
+    are from the player."""
     return _ctl("sitrep", f"--radius={radius}", f"--limit={limit}", *_opt("protect", protect),
                 *_pos(id), timeout=60)
 
@@ -657,9 +658,9 @@ def events(id: str, since: int = 0, limit: int = 200, kinds: list[str] | None = 
     events_unwatched (once a run each: events whose names cannot be read, and events that
     share a name), bridge_fault (the harness's own code failed); each with frame f and mission
     time t. not_recorded {kind: why}: kinds this session could not write, or not all of; one
-    missing does not mean it did not happen. bridge_faults {where: error}: in this run the
-    harness failed, so any record may be missing. Single events that cannot be watched are in
-    events_unwatched, written once as a run starts (ask with since=0)."""
+    missing does not mean it did not happen. bridge_faults {where: error}: the harness failed in
+    this session (its records say when), so any record may be missing. Single events that cannot
+    be watched are in events_unwatched, written once as a run starts (ask with since=0)."""
     k = [f"--kinds={','.join(kinds)}"] if kinds else []
     return _ctl("events", f"--since={since}", f"--limit={limit}", *k, *_pos(id), timeout=60)
 

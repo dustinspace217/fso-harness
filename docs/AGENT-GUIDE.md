@@ -118,8 +118,8 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   `post_event`, which write it first). `not_recorded` names the kinds this session could not
   write, or not all of, and why (a hook its build lacks, a multiplayer client, a standalone):
   one of those missing from the reply does not mean it did not happen. `bridge_faults` (`where`:
-  error) says that the harness's own bridge failed in this run or among the records read, so a
-  record of any kind may be missing. `sitrep` and `advance` have both too. Single events that cannot be watched (two of one name) are in the run's
+  error) says that the harness's own bridge failed in this session, so a record of any kind may be
+  missing; its `bridge_fault` records say when. `sitrep` and `advance` have both too. Single events that cannot be watched (two of one name) are in the run's
   `events_unwatched` record instead, written once at the run's start: ask for that kind with
   `since=0`.
 - **Where you stand:** `sitrep`: hull, shields, energy, afterburner, ammo, target; hostiles in

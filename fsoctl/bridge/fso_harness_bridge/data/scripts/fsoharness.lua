@@ -150,15 +150,21 @@ end
 -- person where to look; no reader works out from it what may be missing (checks._faulted). A refusal
 -- (H.raise) is the answer to a command and no fault.
 -- H.faults: place -> error text, this run's; H.track_run empties it where a run begins.
-H.faults = {}
+-- H.session_faults: the same for the whole session, never emptied (it has one entry a place), for the
+-- replies that read the log (cover). WHY not by run there: a read can start in one run and end in the
+-- next, or lie before the first, and each way of working out whose faults to name left a read that
+-- came back empty and said nothing (issue #105 QA WP-1, FR-1). Returns the error's text.
+H.faults, H.session_faults = {}, {}
 function H.record_fault(where, err)
 	H.note_error(err)
 	local text, _, kind = H.decode_error(H.last_error)
-	if kind == "refused" or H.faults[where] then return end
+	if kind == "refused" or H.faults[where] then return text end
 	H.faults[where] = cut_text(text, 200)
+	H.session_faults[where] = H.faults[where]
 	H.log_event("bridge_fault", { where = where, error = H.faults[where] })
 	-- a standalone has no paced write, and the end hook that would write may be what failed
 	if H.switches.multi_role == "standalone" then H.flush_copies() end
+	return text
 end
 
 -- Read a whole file from the channel folder; nil if it does not exist or cannot be opened.
@@ -1531,8 +1537,8 @@ function H.ship_collision()
 	if not ok then H.record_fault("run", err) end
 	ok, err = pcall(on_ship_collision)
 	if not ok then
-		H.record_fault("collision", err)
-		H.collision_errors, H.collision_last_error = H.collision_errors + 1, H.last_error
+		H.collision_errors = H.collision_errors + 1
+		H.collision_last_error = H.record_fault("collision", err)
 	end
 end
 
@@ -3449,7 +3455,9 @@ function H.observe_frame()
 	end
 	-- the disk copies are written by H.frame's paced write, not here (issue #14)
 	local ok, err = pcall(trace_frame)
-	if not ok then H.record_fault("trace", err) end      -- it logs trace_full and trace_write_failed
+	-- counted only: what is lost is a checkpoint and no event record. The two notices logged there
+	-- are written by H.log_event, which has a guard of its own.
+	if not ok then H.note_error(err) end
 end
 
 -- A look before `fsoctl stop` ends the engine (issue #32 item 11). stop's SIGTERM becomes SDL's
@@ -3520,9 +3528,7 @@ H.EVENTS_READ_MAX = 1000
 
 -- Records from index `since` on (0 or nil: the oldest kept), at most `limit`, optionally only
 -- the kinds listed. `next` is the cursor for the following call; `dropped` is true when records
--- after `since` were already pushed out of the log; `faults` (place -> error) are the bridge_fault
--- records passed on the way, whatever the kinds: a read can span runs, and a briefing's records
--- come before its run's start.
+-- after `since` were already pushed out of the log.
 function H.read_events(since, limit, kinds)
 	local L = H.evlog
 	local asked = tonumber(since) or 0
@@ -3533,10 +3539,9 @@ function H.read_events(since, limit, kinds)
 		want = {}
 		for _, k in ipairs(kinds) do want[k] = true end
 	end
-	local out, i, faults = {}, since, {}
+	local out, i = {}, since
 	while i < L.next and #out < limit do
 		local r = L.buf[i]
-		if r and r.k == "bridge_fault" then faults[r.where] = r.error end
 		if r and (not want or want[r.k]) then out[#out + 1] = r end
 		i = i + 1
 	end
@@ -3548,24 +3553,22 @@ function H.read_events(since, limit, kinds)
 		if #rows > 0 then open = rows end
 	end
 	return { events = out, next = i, first = L.first, dropped = asked > 0 and asked < L.first,
-	         open_damage = open, faults = faults }
+	         open_damage = open }
 end
 
 -- What this session's log rests on: the hooks' status and this machine's part in the run's game
 -- (nil before a run). fsoctl turns it into the reply's `not_recorded` (checks.unwritten, which
--- has the one table of kinds and hooks) and does not pass it on; faults, this run's by place and
--- those of `passed` (H.read_events), nil without one, becomes the reply's `bridge_faults`.
-local function cover(passed)
-	local faults = {}
-	for where, err in pairs(passed or {}) do faults[where] = err end
-	for where, err in pairs(H.faults) do faults[where] = err end
+-- has the one table of kinds and hooks) and does not pass it on; faults, the session's by place (nil
+-- without one), becomes the reply's `bridge_faults`.
+local function cover()
 	return { hooks = H.hooks_status, mp = H.run_mark.mp,
-	         poll_events = H.switches.poll_events == true, faults = next(faults) and faults }
+	         poll_events = H.switches.poll_events == true,
+	         faults = next(H.session_faults) and H.session_faults }
 end
 
 H.handlers.events = function(args)
 	local out = H.read_events(args.since, args.limit, args.kinds)
-	out.cover, out.faults = cover(out.faults), nil
+	out.cover = cover()
 	return out
 end
 
@@ -3592,7 +3595,7 @@ H.handlers.damage = function(args)
 	local blind = H.damage_blind(H.run_mark.mp)
 	-- bridge_faults: the bridge failed in this run, so hits may be missing from the totals (#105)
 	return { rows = out, total_rows = #rows, available = blind == nil, why = blind,
-	         bridge_faults = next(H.faults) and H.faults }
+	         bridge_faults = H.run_mark.mission ~= nil and next(H.faults) and H.faults or nil }
 end
 
 -- ---- sitrep ------------------------------------------------------------------------------------

@@ -515,7 +515,7 @@ def test_no_guard_of_the_log_counts_an_error_and_says_nothing():
     # missed some other way (a gap in the numbers, a missing look record)
     src = BRIDGE.read_text(encoding="utf-8")
     left = re.findall(r"^\t.*H\.note_error\((\w+)\)", src, re.M)
-    assert len(left) == 11, "a new guard: does it cover code that writes the event log?"
+    assert len(left) == 12, "a new guard: does it cover code that writes the event log?"
 
 
 def test_every_record_kind_is_classified():
