@@ -37,14 +37,25 @@ _LINK = re.compile(r"\s*(\.(?!\.)|:|\[(?![\[=]))")
 _GOES_ON = re.compile(r"\s*(?:(?:and|or)\b|[^\sA-Za-z_;])")      # more of an expression follows
 _ASSIGN = re.compile(r"(?<![\w.:])(local\s+)?([A-Za-z_]\w*)\s*=(?!=)")
 _NAMES = r"[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)"
-_TARGET = r"[A-Za-z_(](?:[\w.:\s\[\]]|\((?:[^()]|\([^()]{0,100}\)){0,100}\)){0,300}"
-# Where a name gets a value this module does not follow: a parameter, a function's own name, a
-# loop variable, a `local` with no value or with several names, and any list assignment.
+# One target of a list assignment, [..] emptied: a name or (..), then members, indexes and calls.
+# Two words side by side are never one target, so a list ends where its statement does, but for
+# one that ends in a string: strings are blank here, and `local m, s = mn, "x"` runs into the next
+# line's `y =` (mn then counts as set, and its check is off).
+_PAREN = r"\((?:[^()]|\([^()]{0,100}\)){0,100}\)"
+_TARGET = (rf"(?:[A-Za-z_]\w*|{_PAREN})"
+           rf"(?:\s*[.:]\s*[A-Za-z_]\w*|\s*\[\s*\]|\s*{_PAREN}){{0,50}}")
+_FOR = re.compile(rf"\bfor\s+({_NAMES}*)\s*(?:=|in\b)")
+_LOCALS = re.compile(rf"\blocal\s+({_NAMES}+)")
+# Where a name gets a value this module does not follow: a parameter, a loop variable, a `local`
+# with no value or with several names; a function's own name; any list assignment.
 _OTHER_BINDINGS = (
-    re.compile(r"\bfunction\b[^()]{0,200}\(([^()]*)\)"), re.compile(r"\bfunction\s+([A-Za-z_]\w*)"),
-    re.compile(rf"\bfor\s+({_NAMES}*)\s*(?:=|in\b)"), re.compile(rf"\blocal\s+({_NAMES}+)"),
-    re.compile(r"\blocal\s+(?!function\b)([A-Za-z_]\w*)\b(?!\s*[=,])"),
-    re.compile(rf"((?<![\w.:])[A-Za-z_]\w*\s*(?:,\s*{_TARGET}){{1,20}})=(?!=)"))
+    re.compile(r"\bfunction\b[^()]{0,200}\(([^()]*)\)"),
+    _FOR, _LOCALS,
+    re.compile(r"\blocal\s+(?!function\b)([A-Za-z_]\w*)\b(?!\s*[=,])"))
+_FUNCTION = re.compile(r"(\blocal\s+)?\bfunction\s+([A-Za-z_]\w*)\s*\(")    # not `function mn.f()`
+_LIST = re.compile(rf"((?<![\w.:])[A-Za-z_]\w*\s*(?:,\s*{_TARGET}\s*){{1,20}})=(?!=)")
+_AFTER_LOCAL = re.compile(r"\blocal\s+$")
+_BY_G = re.compile(r"(?<![\w.:])_G\s*\.\s*([A-Za-z_]\w*)\s*=(?!=)")
 _BLOCK = re.compile(r"\b(?:function|then|do|repeat|else|elseif|end|until)\b")
 # The libraries followed, by short name. The full names (Mission) and the others' short names (ui,
 # opt) are words code uses for its own globals (lua_check._CHECKED_LIBS has the same reason).
@@ -196,15 +207,35 @@ def _block_ends(bare: str, sites: list[int]) -> dict[int, int]:
 
 def bound(bare: str) -> set[str]:
     """Return every name the text gives a value to, in any way this module knows."""
-    return {m[2] for m in _ASSIGN.finditer(bare)} | _other(bare)
+    return {m[2] for m in _ASSIGN.finditer(bare)} | _other(bare) | set(_BY_G.findall(bare))
+
+
+def set_globally(bare: str) -> set[str]:
+    """Return the names the text may give a value that another text of the call sees: assigned
+    without `local`, alone or in a list, defined as a function, or set in _G. (Not told apart: a
+    name that is a local of this text, and a key in a table's braces.)"""
+    flat = _without_indexes(bare)
+    lists = [n for m in _LIST.finditer(flat) if not _AFTER_LOCAL.search(
+        flat, max(0, m.start() - 50), m.start())
+             for n in _plain(m[1])]
+    own = {m.end(1) for rx in (_LOCALS, _FOR) for m in rx.finditer(bare)}      # `local a, b =`
+    return ({m[2] for m in _ASSIGN.finditer(bare) if not m[1] and m.end(2) not in own} | set(lists)
+            | {m[2] for m in _FUNCTION.finditer(bare) if not m[1]} | set(_BY_G.findall(bare)))
+
+
+def _plain(targets: str) -> list[str]:
+    """Return the targets of a list assignment that are names of their own, not `mn.foo`."""
+    return [t.strip() for t in targets.split(",") if re.fullmatch(r"\s*[A-Za-z_]\w*\s*", t)]
 
 
 def _other(bare: str) -> set[str]:
-    """Return the names given a value this module does not follow (_OTHER_BINDINGS), and the two
-    a function binds without saying so: `self` (`function a:b()`) and Lua 5.1's `arg` (`...`)."""
+    """Return the names given a value this module does not follow, and the two a function binds
+    without saying so: `self` (`function a:b()`) and Lua 5.1's `arg` (`...`)."""
     flat = _without_indexes(bare)
-    return {"self", "arg"} | {n for rx in _OTHER_BINDINGS for m in rx.finditer(flat)
-                              for n in re.findall(r"[A-Za-z_]\w*", m[1])}
+    named = [n for rx in _OTHER_BINDINGS for m in rx.finditer(flat)
+             for n in re.findall(r"[A-Za-z_]\w*", m[1])]
+    return {"self", "arg", *named, *(m[2] for m in _FUNCTION.finditer(flat)),
+            *(n for m in _LIST.finditer(flat) for n in _plain(m[1]))}
 
 
 def _without_indexes(bare: str) -> str:
@@ -284,8 +315,8 @@ class _Names:
 def problems(api: Api, bare: str, taken: set[str] = frozenset()) -> list[str]:
     """Return one message per member read, written or called on a handle whose class lacks it.
     `bare` is the code with comments and strings blanked; `taken` the names other texts of the
-    same call give a value (a library's name among them is not followed). A name the code uses as
-    a key of its own tables is no excuse here, as it is in lua_check's check 3: `{ Name = w.Name }`
-    is common, and what is judged is a handle of the engine's."""
+    same call set as globals (set_globally): a library's name among them is not followed. A name
+    the code uses as a key of its own tables is no excuse here, as it is in lua_check's check 3:
+    `{ Name = w.Name }` is common, and what is judged is a handle of the engine's."""
     return sorted({why for cls, at in _Names(api, bare, taken).uses()
                    if (why := _follow(api, bare, at, cls)[2])})

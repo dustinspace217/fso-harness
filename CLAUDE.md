@@ -28,7 +28,8 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   doc is the evidence, not the delivery: 2026-10-12's demo hit `rotateVector` and 1-based
   `getGameDifficulty`, both already recorded in section 18 that the agent never read.
 - **The `lua` pre-check (fsoctl/lua_check.py) is the only guard against fatal API names**, and it
-  only sees text: library functions, `control_info` colon calls, and capitalised `.Field` /
+  only sees text: library names (a library takes no new one: `mn.foo = 1` is as fatal as reading
+  it, in brackets too; 2026-12-21), `control_info` colon calls, and capitalised `.Field` /
   `:method(` names that no API class or library has (names the code defines itself are exempt).
   Its API cache is keyed by binary AND mod list (mods add Lua). A real name on the wrong kind of
   handle (`Linked` read on a `weaponbank` aborted a session) is refused where the text settles
