@@ -87,7 +87,8 @@ def events(sid: str, since: int = 0, limit: int = 200, kinds: list[str] | None =
     "not_recorded" {kind: why}, when there is any, names the kinds asked for that this session
     could not write, or not all of (the reason says which): one of those missing here does not
     mean it did not happen (issue #105). "bridge_faults" {place: error}: the bridge itself failed
-    in this session (its bridge_fault records say when), so a record of any kind may be missing."""
+    in this session, so a record of any kind may be missing (its bridge_fault records say when each
+    place first failed in a run; it may have failed again since)."""
     if since < 0 or not 1 <= limit <= _EVENTS_MAX:
         raise HarnessError(EXIT_USAGE, f"since must be >= 0 and limit 1..{_EVENTS_MAX}",
                            "pass the previous reply's next as since")
@@ -105,9 +106,10 @@ def _say_not_recorded(reply: dict, kinds: list[str] | None = None,
                       standalone: bool = False) -> dict:
     """Replace the reply's "cover" (what the session's log rests on, from the bridge or the run's
     "mission" record) with "not_recorded" when it names a kind the session could not write, and
-    with "bridge_faults" ({place: error}) when the bridge failed at any time in the session so far:
-    a record of any kind may be missing then, whichever were asked for (issue #105). They come in
-    the live reply's cover, or as "faults" from the disk copy."""
+    with "bridge_faults" ({place: error}) when the bridge failed at any time in the session so far
+    (from the disk copy: up to the page's end): a record of any kind may be missing then,
+    whichever were asked for (issue #105). They come in the live reply's cover, or as "faults"
+    from the disk copy."""
     from . import checks  # noqa: PLC0415 - checks imports this module
     cover = reply.pop("cover", None)
     missing = checks.unwritten(cover, kinds, standalone)
@@ -221,7 +223,8 @@ def events_from_files(sid: str, since: int = 0, limit: int = 200,
 
 
 def damage(sid: str, target: str | None = None, limit: int = 50) -> dict:
-    """Return the damage ledger rows (largest total first), optionally for one target ship."""
+    """Return the damage ledger rows (largest total first), optionally for one target ship;
+    "bridge_faults" {place: error} when the bridge failed in this run, so hits may be missing."""
     _require_observe(sid)
     if not 1 <= limit <= _DAMAGE_MAX:
         raise HarnessError(EXIT_USAGE, f"limit must be 1..{_DAMAGE_MAX}", "e.g. --limit 20")
@@ -232,7 +235,8 @@ def damage(sid: str, target: str | None = None, limit: int = 50) -> dict:
 
 
 def sitrep(sid: str, radius: float = 5000.0, limit: int = 8, protect: str | None = None) -> dict:
-    """Return the player's situation (see the module doc), with "not_recorded" as in events()
+    """Return the player's situation (see the module doc), with "not_recorded" and
+    "bridge_faults" as in events()
     for the kinds its `recent` list shows. `protect`, a ship's name: the reply also has the threats
     to that ship under `protect` (issue #96)."""
     _require_observe(sid)

@@ -155,6 +155,11 @@ end
 -- next, or lie before the first, and each way of working out whose faults to name left a read that
 -- came back empty and said nothing (issue #105 QA WP-1, FR-1). Returns the error's text.
 H.faults, H.session_faults = {}, {}
+-- This run's faults, for the replies about one run (damage, summary): none before the first run (what
+-- failed in the menus is not of a run), unless noticing that run is what fails.
+function H.faults_of_run()
+	return (H.run_mark.mission ~= nil or H.faults.run ~= nil) and H.faults or {}
+end
 function H.record_fault(where, err)
 	H.note_error(err)
 	local text, _, kind = H.decode_error(H.last_error)
@@ -1750,7 +1755,8 @@ local function telem_event(around)
 	end
 	H.raise("no event " .. tostring(around) .. " in the log for this mission run",
 	        "in `events`, this run's records are the ones after the last `mission` record; its "
-	        .. "not_recorded names the kinds this session cannot write, and only the last "
+	        .. "not_recorded names the kinds this session cannot write, its bridge_faults what "
+	        .. "failed in the bridge, and only the last "
 	        .. H.EVENT_CAP .. " records are kept")
 end
 
@@ -3595,7 +3601,7 @@ H.handlers.damage = function(args)
 	local blind = H.damage_blind(H.run_mark.mp)
 	-- bridge_faults: the bridge failed in this run, so hits may be missing from the totals (#105)
 	return { rows = out, total_rows = #rows, available = blind == nil, why = blind,
-	         bridge_faults = H.run_mark.mission ~= nil and next(H.faults) and H.faults or nil }
+	         bridge_faults = next(H.faults_of_run()) and H.faults or nil }
 end
 
 -- ---- sitrep ------------------------------------------------------------------------------------
@@ -3806,7 +3812,7 @@ H.handlers.summary = function()
 				.. tostring(status) .. ")"
 		end
 	end
-	for where, err in pairs(H.run_mark.mission == nil and {} or H.faults) do
+	for where, err in pairs(H.faults_of_run()) do
 		lacks[#lacks + 1] = "a death or an end may not show here: the bridge met an error in this "
 			.. "run (" .. where .. ": " .. err .. ")"
 	end

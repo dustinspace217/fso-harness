@@ -659,8 +659,9 @@ def events(id: str, since: int = 0, limit: int = 200, kinds: list[str] | None = 
     share a name), bridge_fault (the harness's own code failed); each with frame f and mission
     time t. not_recorded {kind: why}: kinds this session could not write, or not all of; one
     missing does not mean it did not happen. bridge_faults {where: error}: the harness failed in
-    this session (its records say when), so any record may be missing. Single events that cannot
-    be watched are in events_unwatched, written once as a run starts (ask with since=0)."""
+    this session, so any record may be missing (its records say when each place first failed).
+    Single events that cannot be watched are in events_unwatched, written once as a run starts
+    (ask with since=0)."""
     k = [f"--kinds={','.join(kinds)}"] if kinds else []
     return _ctl("events", f"--since={since}", f"--limit={limit}", *k, *_pos(id), timeout=60)
 

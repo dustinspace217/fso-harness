@@ -773,6 +773,13 @@ def test_a_replays_late_list_says_when_it_may_be_short(monkeypatch, dropped, fir
     assert (why in got["released_late_unread"]) if why else "released_late_unread" not in got
 
 
+def test_a_replays_late_list_says_when_the_bridge_failed(monkeypatch):
+    monkeypatch.setattr(observe, "events", lambda *_a: {
+        "events": [], "dropped": False, "first": 1, "bridge_faults": {"frame": "boom"}})
+    got = record._released_late("s1")
+    assert got["released_late"] == [] and "frame" in got["released_late_unread"]
+
+
 def _mission(mp="SINGLEPLAYER", **hooks):
     """A run's "mission" record of a session with every hook but those given otherwise."""
     return {"i": 1, "k": "mission", "mp": mp,

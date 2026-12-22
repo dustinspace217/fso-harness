@@ -2429,7 +2429,13 @@ test("a_failing_frame_body_timer_and_collision_leave_fault_records", function(W)
 	rawset(W.player.Physics, "Velocity", "not a vector")
 	collide(H, { Ship = W.player, ShipB = flyer("Iota", 2), Hitpos = vec(0, 0, 5) })
 	eq(faults(H), "mission,timer,collision", "the collision hook")
-	has(H.collision_last_error, "arithmetic", "its text for `state` and `check`")
+	local real = H.player_ship
+	H.player_ship = function()
+		stubs.real_error(setmetatable({}, { __tostring = function() local none return none.x end }))
+	end
+	collide(H, { Ship = W.player, ShipB = flyer("Iota", 2), Hitpos = vec(0, 0, 5) })
+	H.player_ship = real
+	eq(H.collision_last_error, "an error that cannot be shown", "one whose own text fails"); eq(H.collision_errors, 2, "counted")
 	cf.listFiles = function() local t = nil return t.x end
 	frames(H, 1)
 	eq(faults(H), "mission,timer,collision,frame", "the frame body")
@@ -2510,6 +2516,15 @@ test("the_log_readers_say_every_fault_of_the_session", function(W)
 	end
 	eq(call(W, H, 6, "damage").result.bridge_faults, nil, "this run's totals miss nothing")
 	eq(call(W, H, 7, "summary").result.termination_note, nil, "nor does its end")
+end)
+
+test("a_first_run_that_is_never_noticed_is_said_by_damage_and_summary", function(W)
+	local H = boot(W, { hooks = { "On Ship Death Started", "On Mission About To End", "On Ship Damage" } })
+	ba.getCurrentMPStatus = function() local none return none.x end
+	frames(H, 2)
+	eq(H.run_mark.mission, nil, "no run")
+	has(call(W, H, 1, "damage").result.bridge_faults.run, "attempt to index", "damage")
+	has(call(W, H, 2, "summary").result.termination_note, "the bridge met an error", "summary")
 end)
 
 test("a_failing_trace_is_counted_and_no_fault_of_the_log", function(W)
