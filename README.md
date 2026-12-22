@@ -383,10 +383,10 @@ itself opens no port and adds no firewall rule.
   stuck is not noticed. On Linux the scope's own time limit covers all of these.
 - **A session's time limit keeps counting while the PC sleeps** (by the clock Python reads
   on Windows; not measured here), so a session can be over when the PC wakes.
-- **The bridge refresh looks at one runtime root.** "Refused while another session is
-  running" holds for sessions of the same runtime root and login. A session under another
-  root (a test run with `FSO_HARNESS_RUNTIME` set) is not seen, and its bridge can be
-  replaced under it.
+- **The bridge is not replaced under a live session,** also not by a launch with another
+  `FSO_HARNESS_RUNTIME` or from another login: each session keeps a file of it open, and
+  Windows does not move a folder with an open file in it. Such a launch is refused until the
+  session ends. A session of a harness older than this does not hold it.
 - **A runtime folder outside your profile is as open as its parent folder.** The default
   folders are under your profile, which other accounts cannot read. Windows has no
   equivalent of the `chmod 700` the harness sets on Linux. Measured: a run folder the

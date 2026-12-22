@@ -1,6 +1,10 @@
+import os
+from pathlib import Path
+
 import pytest
 
 from fsoctl import bridge_install, paths
+from fsoctl.errors import EXIT_REFUSED, HarnessError
 
 
 @pytest.fixture(autouse=True)
@@ -34,3 +38,56 @@ def test_install_replaces_stale_bridge(tmp_runtime, tmp_path):
     assert r["updated"] is True
     assert "FSOH-TAMPERED-7f3a" not in (target / "data" / "scripts" / "fsoharness.lua").read_text()
     assert not (target / "leftover.txt").exists()
+
+
+def _refuse_renames_of(monkeypatch, folder):
+    """Make os.rename refuse to move `folder`, as Windows does while a file in it is open."""
+    real = os.rename
+
+    def rename(a, b):
+        if Path(a) == folder:
+            raise PermissionError(13, "Access is denied")
+        real(a, b)
+    monkeypatch.setattr(bridge_install.os, "rename", rename)
+
+
+@pytest.mark.parametrize("busy_files_refuse", [True, False])
+def test_a_bridge_that_is_held_open_is_not_replaced(tmp_runtime, tmp_path, monkeypatch,
+                                                    busy_files_refuse):
+    bridge_install.install(tmp_path)
+    target = tmp_path / paths.BRIDGE_MOD
+    (target / "leftover.txt").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(bridge_install.platform, "BUSY_FILES_REFUSE", busy_files_refuse)
+    monkeypatch.setattr(bridge_install.session, "_BUSY_GAP_SEC", 0)
+    _refuse_renames_of(monkeypatch, target)
+    # on Linux it is a real fault, and says what it is
+    with pytest.raises(HarnessError if busy_files_refuse else PermissionError) as e:
+        bridge_install.install(tmp_path)
+    if busy_files_refuse:
+        assert e.value.code == EXIT_REFUSED
+        assert "FSO_HARNESS_RUNTIME" in e.value.hint
+    assert (target / "leftover.txt").exists()
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
+
+
+def test_a_session_holds_the_bridge_it_was_launched_with(tmp_runtime, tmp_path):
+    bridge_install.install(tmp_path)
+    with bridge_install.keep_open(tmp_path) as held:
+        assert Path(held.name) == tmp_path / paths.BRIDGE_MOD / bridge_install.STAMP
+
+
+@pytest.mark.parametrize("change", ["edited", "gone"])
+def test_a_bridge_replaced_while_the_session_starts_is_not_taken(tmp_runtime, tmp_path, change):
+    bridge_install.install(tmp_path)
+    target = tmp_path / paths.BRIDGE_MOD
+    if change == "edited":
+        (target / "leftover.txt").write_text("x", encoding="utf-8")
+    else:
+        target.rename(tmp_path / "elsewhere")
+    with pytest.raises(HarnessError) as e:
+        bridge_install.keep_open(tmp_path)
+    assert e.value.code == EXIT_REFUSED
+    assert "while this session was starting" in e.value.message
+    if change == "edited":
+        target.rename(tmp_path / "elsewhere")       # nothing is left open (Windows would refuse)
+

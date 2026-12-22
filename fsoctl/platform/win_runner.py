@@ -17,6 +17,8 @@ How it differs from the Linux runner, and why:
   or cleanup ends it (launcher._end_unattended) or someone stops the session.
 - The engine is started WITH handle inheritance, so it carries the job and desktop handles
   this process inherited: the job stays findable by name while the engine lives (probe 10).
+- It keeps a file of the installed bridge open while the session lives, so that no launch from
+  another runtime root or login can replace the bridge under it (bridge_install.keep_open).
 - No sandbox, no private home folder: the engine gets FSO_PREFERENCES_PATH and otherwise this
   process's environment (plan B call 3).
 """
@@ -26,7 +28,8 @@ import sys
 import time
 from pathlib import Path
 
-from .. import envsetup, launcher, session
+from .. import bridge_install, envsetup, launcher, session
+from ..errors import HarnessError
 from . import win_desktop, win_procs as procs
 
 RUNNER_POLL_S = 0.5          # how often the engine, the stop file and the clock are looked at
@@ -170,6 +173,18 @@ def main(sid: str) -> int:
         # start none. An engine with no window yet cannot be asked to close.
         _record_exit(sid, None, "stop")
         return ENDED_BY_HARNESS
+    try:
+        bridge = bridge_install.keep_open(Path(sess.fs2path))
+    except (HarnessError, OSError) as e:        # no engine yet: nothing is running
+        return _fail(sid, getattr(e, "message", str(e)))
+    with bridge:
+        return _run_engine(sess, run, started)
+
+
+def _run_engine(sess: session.Session, run: Path, started: float) -> int:
+    """Start the engine, wait for its end and record it; return main's result. Receives the
+    session, its run folder, and when the runner started (time.monotonic)."""
+    sid = sess.id
     env = envsetup.child_env_windows(dict(os.environ), session.prefs_dir(sess))
     try:
         with open(run / "engine.log", "ab") as log:
