@@ -119,11 +119,13 @@ seconds, so look at what happened rather than at a snapshot, and stop the clock 
   range nearest first with `targeting_me`; missiles homing on you with `eta`; goals; the last few
   events. Cheaper than `state` for a fighter's-eye view.
 - **Who threatens the ship you escort:** `sitrep --protect "Iota 1"` adds `protect`: its hull and
-  shields, the weapons homing on it with `eta` and `fired_by`, and every ship that targets it at
-  any range, whatever its `team` (a turncoat wing is Neutral), nearest to it first. `turrets`
-  counts the attacker's guns that have it as their target: a big ship's guns choose for themselves.
+  shields, the weapons homing on it with `eta` and `fired_by`, and every ship but yours that targets
+  it at any range, whatever its `team` (a turncoat wing is Neutral), nearest to it first. `turrets`
+  counts the attacker's working guns that have it as their target: a big ship's guns choose for
+  themselves, and one that is destroyed or locked does not count. `dying` is a ship breaking up.
   `your_range` and `direction` say where each is from you. Unguided shots are not in it: `damage`
-  with the ship as target says who has hit it.
+  with the ship as target says who has hit it. In multiplayer another player who has selected the
+  ship is listed too, and a client's picture can lag or miss an attacker: ask the host's session.
 - **Who hurt whom:** `damage` (optionally `target`), totals for this run of the mission.
   `available: false` means nothing feeds the ledger for this run, and `why` says which: the
   build has no On Ship Damage hook (FSO before 2026-11-07), or the session is a multiplayer

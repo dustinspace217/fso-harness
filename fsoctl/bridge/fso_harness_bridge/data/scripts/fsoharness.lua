@@ -3530,11 +3530,17 @@ local function sitrep_threats(me, radius)
 	return found
 end
 
--- Weapons homing on ship `me`, nearest first, with time to impact at their speed. `viewer`: for
--- another ship than the player's, the player's (or nil): the direction is then theirs, with their
--- range as your_range, and fired_by names the ship to go after.
-local function sitrep_incoming(me, ...)
-	local my_sig, other, viewer = me:getSignature(), select("#", ...) > 0, (...)
+-- Where `other` is for the player (nulls without a player ship): how far, and which way.
+local function seen_by(me, other)
+	if not me then return json.null, json.null end
+	return bearing_of(me, other)
+end
+
+-- Weapons homing on ship `me`, nearest first, with time to impact at their speed. When `me` is not
+-- the player's ship (escort = true), the direction is the one from the player's ship `viewer` (nil
+-- once it is dead), with its range as your_range, and fired_by names the ship to go after.
+local function sitrep_incoming(me, escort, viewer)
+	local my_sig = me:getSignature()
 	local inc = {}
 	for i = 1, #mn.Weapons do
 		local w = mn.Weapons[i]
@@ -3545,10 +3551,9 @@ local function sitrep_incoming(me, ...)
 			inc[#inc + 1] = { weapon = try(function() return w.Class.Name end, json.null),
 			                  range = range, direction = dir,
 			                  eta = speed > 0 and r2(range / speed) or json.null }
-			if other then
+			if escort then
 				local e = inc[#inc]
-				e.your_range, e.direction = json.null, json.null
-				if viewer then e.your_range, e.direction = bearing_of(viewer, w) end
+				e.your_range, e.direction = seen_by(viewer, w)
 				e.fired_by = (H.who(w)) or json.null
 			end
 		end
@@ -3557,35 +3562,30 @@ local function sitrep_incoming(me, ...)
 	return inc
 end
 
--- Where `other` is for the player (nulls without a player ship): how far, and which way.
-local function seen_by(me, other)
-	if not me then return json.null, json.null end
-	return bearing_of(me, other)
-end
-
--- How many of ship s's subsystems (turrets) have the ship with signature `sig` as their target. A
--- big ship's guns pick targets of their own (turret_enemy_objnum, aiturret.cpp), so a cruiser can
--- shell a freighter while its own Target is something else, or nothing.
+-- How many of ship s's working guns have the ship with signature `sig` as their target. A big
+-- ship's guns pick targets of their own (turret_enemy_objnum, aiturret.cpp), so a cruiser can shell
+-- a freighter while its own Target is something else, or nothing. A gun that is destroyed or locked
+-- keeps its last target for good (the engine clears it only while it runs the gun: aicode.cpp
+-- ai_process_subobjects, aiturret.cpp ai_turret_execute_behavior), so those do not count.
 local function turrets_on(s, sig)
 	local n = 0
 	for i = 1, #s do
-		local t = try(function() return s[i].Target end, nil)
-		if t and t:isValid() and t:getSignature() == sig then n = n + 1 end
+		local gun = s[i]
+		local t = gun.Target
+		if t and t:isValid() and t:getSignature() == sig and gun.HitpointsLeft > 0
+		   and not gun.TurretLocked then n = n + 1 end
 	end
 	return n
 end
 
 -- Threats to another ship (issue #96, escort missions): its state, the weapons homing on it and the
--- ships that target it, whatever their team (a turncoat wing is Neutral, not Hostile). range is
--- from that ship, your_range and direction from the player. Nearest first, `limit` of each, with
--- the totals beside them.
+-- ships that target it, whatever their team (a turncoat wing is Neutral, not Hostile), the player's
+-- own ship apart. range is from that ship, your_range and direction from the player. Nearest to it
+-- first, `limit` of each, with the totals beside them.
 local function sitrep_protect(name, me, limit)
 	H.require_ship(name)
-	local ship
-	for i = 1, #mn.Ships do
-		if string.lower(mn.Ships[i].Name) == string.lower(name) then ship = mn.Ships[i] end
-	end
-	if not ship then
+	local ship = mn.Ships[name]
+	if not named(ship, name) then
 		H.raise(name .. " is not in the mission now", "it is a wing, or has not arrived, left or died")
 	end
 	local sig = ship:getSignature()
@@ -3595,17 +3595,17 @@ local function sitrep_protect(name, me, limit)
 		shield_pct = pct(try(function() return ship.Shields.CombinedLeft end),
 		                 try(function() return ship.Shields.CombinedMax end)),
 		your_range = yours, direction = dir, incoming = {}, attackers = {} }
-	local inc, found = sitrep_incoming(ship, me), {}
+	local inc, found = sitrep_incoming(ship, true, me), {}
 	for i = 1, #mn.Ships do
 		local s = mn.Ships[i]
 		local t, guns = s.Target, turrets_on(s, sig)
 		local aimed = t ~= nil and t:isValid() and t:getSignature() == sig
-		if (aimed or guns > 0) and s:getSignature() ~= sig
-		   and not (me and s:getSignature() == me:getSignature()) then
+		if (aimed or guns > 0) and not (me and s:getSignature() == me:getSignature()) then
 			yours, dir = seen_by(me, s)
 			found[#found + 1] = { name = s.Name, class = try(function() return s.Class.Name end, json.null),
 				team = try(function() return s.Team.Name end, json.null), range = (bearing_of(ship, s)),
 				your_range = yours, direction = dir, turrets = guns,
+				dying = try(function() return s:isDying() end, json.null),
 				hull_pct = pct(try(function() return s.HitpointsLeft end), s.HitpointsMax) }
 		end
 	end

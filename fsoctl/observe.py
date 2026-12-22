@@ -677,7 +677,7 @@ def _cfg_sitrep(p: argparse.ArgumentParser) -> None:
     p.add_argument("--radius", type=float, default=5000.0, help="hostiles within this range (m)")
     p.add_argument("--limit", type=int, default=8)
     p.add_argument("--protect", metavar="SHIP", help="also the threats to this ship: weapons "
-                   "homing on it and every ship targeting it, whatever its team")
+                   "homing on it and every ship but yours targeting it, whatever its team")
 
 
 @register("sitrep", "the player's situation: hull, threats, incoming weapons, goals", _cfg_sitrep)
