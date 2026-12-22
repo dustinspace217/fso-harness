@@ -208,6 +208,21 @@ def test_the_engine_inherits_the_runners_handles_and_gets_the_session_environmen
     assert started["stdin"] == subprocess.DEVNULL and started["stderr"] == subprocess.STDOUT
 
 
+def test_a_stop_while_the_runner_takes_hold_of_the_bridge_starts_no_engine(tmp_runtime,
+                                                                           monkeypatch, bridge):
+    s = _session()
+
+    def keep_open(fs2):
+        (session.run_dir(s) / session.STOP_MARKER).touch()
+        return bridge
+    monkeypatch.setattr(win_runner.bridge_install, "keep_open", keep_open)
+    monkeypatch.setattr(win_runner.subprocess, "Popen", lambda *a, **kw: pytest.fail("started"))
+    monkeypatch.setattr(win_runner.procs, "pid_start", lambda pid: 111)
+    assert win_runner.main(s.id) == win_runner.ENDED_BY_HARNESS
+    assert session.load(s.id).status == "stopped"
+    assert bridge.closed
+
+
 def test_the_bridge_is_held_until_the_engine_has_ended(tmp_runtime, monkeypatch, bridge):
     asked, during = [], []
     monkeypatch.setattr(win_runner.bridge_install, "keep_open",

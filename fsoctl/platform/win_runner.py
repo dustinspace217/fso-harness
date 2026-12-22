@@ -192,7 +192,8 @@ def _run_engine(sess: session.Session, run: Path, started: float) -> int:
     try:
         with open(run / "engine.log", "ab") as log:
             # close_fds=False: the engine inherits this process's inheritable handles, which
-            # are its own output, the job and the desktop (module docstring).
+            # are its own output, the job, the desktop (module docstring) and the open bridge
+            # file (main).
             engine = subprocess.Popen(launcher.build_argv(sess), cwd=sess.cwd or sess.fs2path,
                                       env=env, stdin=subprocess.DEVNULL, stdout=log,
                                       stderr=subprocess.STDOUT, close_fds=False)

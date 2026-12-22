@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import os
 from pathlib import Path
 
@@ -181,3 +182,55 @@ def test_a_bridge_that_goes_while_it_is_read_is_not_current(tmp_runtime, tmp_pat
     assert bridge_install._current(target, version) is True
     monkeypatch.setattr(bridge_install, "_tree_hash", gone)
     assert bridge_install._current(target, version) is False
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError(2, "gone"), FileExistsError(17, "there"),
+                                   OSError(errno.ENOTEMPTY, "not empty")])
+@pytest.mark.parametrize("which", ["the old one away", "the new one in"])
+def test_two_refreshes_at_once_end_in_a_refusal_that_says_so(tmp_runtime, tmp_path, monkeypatch,
+                                                             error, which):
+    # two state folders, so two locks: the other launch moved the folder first
+    bridge_install.install(tmp_path)
+    target = tmp_path / paths.BRIDGE_MOD
+    (target / "leftover.txt").write_text("x", encoding="utf-8")
+    real = os.rename
+
+    def rename(a, b):
+        if Path(a if which == "the old one away" else b) == target and Path(a).name != "old":
+            raise error
+        real(a, b)
+    monkeypatch.setattr(bridge_install.os, "rename", rename)
+    with pytest.raises(HarnessError) as e:
+        bridge_install.install(tmp_path)
+    assert e.value.code == EXIT_REFUSED
+    assert "another launch replaced the bridge" in e.value.message
+    assert (target / "leftover.txt").exists()           # the old one is back, or never left
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
+
+
+def test_the_same_version_put_there_by_another_launch_is_not_a_failure(tmp_runtime, tmp_path,
+                                                                       monkeypatch):
+    bridge_install.install(tmp_path)
+    extra = tmp_path / paths.BRIDGE_MOD / "leftover.txt"
+    extra.write_text("x", encoding="utf-8")
+
+    def replaced_by_another(*a):
+        extra.unlink()          # now it is the shipped one, installed and held by the other
+        raise HarnessError(EXIT_REFUSED, "a file in it is in use", "")
+    monkeypatch.setattr(bridge_install, "_replace", replaced_by_another)
+    assert bridge_install.install(tmp_path)["updated"] is False
+
+
+def test_a_temporary_folder_that_stays_does_not_hide_the_result(tmp_runtime, tmp_path, monkeypatch,
+                                                                capsys):
+    def busy(path):
+        raise PermissionError(13, "Access is denied", str(path))
+    monkeypatch.setattr(bridge_install.shutil, "rmtree", busy)
+    assert bridge_install.install(tmp_path)["updated"] is True
+    assert "could not remove the temporary folder" in capsys.readouterr().err
+
+
+def test_a_version_file_that_is_not_text_is_replaced(tmp_runtime, tmp_path):
+    bridge_install.install(tmp_path)
+    (tmp_path / paths.BRIDGE_MOD / bridge_install.VERSION_FILE).write_bytes(bytes([0xFF, 0xFE, 0]))
+    assert bridge_install.install(tmp_path)["updated"] is True

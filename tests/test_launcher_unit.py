@@ -1068,3 +1068,13 @@ def test_both_ways_to_start_hand_the_install_that_stack(tmp_runtime, monkeypatch
         with pytest.raises(HarnessError):
             way(LaunchRequest(binary=BINARY))
     assert [type(g) for g in given] == [contextlib.ExitStack] * 2
+
+
+def test_what_a_launch_holds_reaches_the_install(monkeypatch, tmp_runtime):
+    _captured_start(monkeypatch, tmp_runtime)
+    given = []
+    monkeypatch.setattr(launcher.bridge_install, "install",
+                        lambda fs2, held=None: given.append(held) or {"updated": False})
+    with contextlib.ExitStack() as held:
+        launcher._start(LaunchRequest(binary=BINARY), held)
+    assert given == [held]

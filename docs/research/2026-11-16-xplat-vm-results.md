@@ -533,3 +533,20 @@ independent witnesses" for every FRED2 row; the saved file covers only the last 
   "open through accessibility, then choose in the list" for qtFRED. The driver needs an
   enabled check, a message-box tool, a pause between steps, and a way to confirm a change in
   the data rather than in the control, from the start.
+
+## 2026-12-21: two launches on one game folder, and the verbs not tried before (issue #94)
+
+Windows 11 in the virtual machine, FSO 26.2 (release build), Python 3.12.
+
+- **A folder with an open file in it is not renamed.** With `fso_harness_bridge` held open by a live
+  session of another runtime root, a launch that ships another bridge is refused (exit 7). Before
+  the change the same launch replaced the folder under the live session. It is refused too after
+  the session's runner was killed with the engine alive (the engine inherits the open file), and
+  goes ahead once that session ends.
+- **Two such launches at the same moment,** three times: one starts, the other is refused, and the
+  folder holds the bridge of the one that started.
+- **Verbs run for the first time,** against the real engine: `vp list` and `extract`,
+  `scratch_mod create`, `list` and `remove`, `mission_inspect`; in a mission `telemetry on` and
+  `read`, `post_event` (paused the game), `journal`; `answer_popup` on the game's first-run tip,
+  after which the main menu came up; `replay` of that session. `compare` and `renderer_compare`
+  stop with "ImageMagick is not installed", which is true there.
