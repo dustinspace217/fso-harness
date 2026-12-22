@@ -686,7 +686,7 @@ def test_every_level_of_the_reference_is_read():
         "event", "Name", "wing", "Position",
         "UserInterface", "ui", "MultiGeneral", "NetPlayers", "StatusText", "getNetGame", "Base",
         "ba", "GameEvents", "Mission", "mn", "Ships", "Weapons", "__indexer"}
-    assert lua_check.list_names(lua_types.Api(API_N), []) == {"GameEvents", "Ships"}
+    assert lua_check.list_names(lua_types.Api(API_N), []) == {".GameEvents", ".Ships"}
 
 
 @pytest.mark.parametrize("code", [
@@ -696,7 +696,8 @@ def test_every_level_of_the_reference_is_read():
     "local s = mn.Ships.Alpha", "local s = mn . Ships . Alpha",
     "local e = ba.GameEvents return e.GS_EVENT_QUIT_GAME",
     "local e; e = ba.GameEvents return e.GS_EVENT_QUIT_GAME",
-    "local e = ba.GameEvents or {} return e.GS_EVENT_QUIT_GAME",
+    "local e = ba.GameEvents or f() return e.GS_EVENT_QUIT_GAME",
+    "local Ships = mn.Ships return Ships.Alpha",
     "return ba.GameEvents.GS_EVENT_QUIT_GAME.Name",
     "local g = mn.Ships.Alpha return g.Name"])
 def test_working_code_on_nested_libraries_and_lists_passes(nested, code):
@@ -722,6 +723,13 @@ def test_working_code_on_nested_libraries_and_lists_passes(nested, code):
     ("local e = ba.GameEvents function e() end return e.Bogus", ".Bogus"),
     ("local e = ba.GameEvents and ba.GameEvents[1] return e.Bogus", ".Bogus"),
     ("local e = ba.GameEvents == 1 return e.Bogus", ".Bogus"),
+    ("e = ba.GameEvents _G.e = f() return e.Bogus", ".Bogus"),
+    # a variable that only has a list's name, and a field that only has the variable's
+    ("local Ships = mn.Ships[1] return Ships.Bogus", ".Bogus"),
+    ("for _, Ships in ipairs(t) do g(Ships.Bogus) end", ".Bogus"),
+    ("function h(Ships) return Ships.Bogus end", ".Bogus"),
+    ("Ships = f() return Ships.Bogus", ".Bogus"),
+    ("local e = ba.GameEvents return cfg.e.Bogus", ".Bogus"),
     # a member of another class on what the list gives, by a dot as in brackets
     ("return ba.GameEvents.Fine.Position", ".Position"),
     ('return ba.GameEvents["Fine"].Position', ".Position"),

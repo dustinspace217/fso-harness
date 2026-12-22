@@ -14,9 +14,9 @@ A library's name is a global too; one that this call's texts give another value 
 one that an earlier call did is not known here. Code in a branch that never runs is read as if
 it did, as in lua_check's other checks.
 WHY so little: a refusal stops the agent's code, so working code must never be refused. Measured
-2026-12-21 against a build of that week: no refusal in the 827 different script files found loose
-under the FreeSpace folder (3,640 member reads followed to a class; 2,116 without the locals), and
-37 in the 3,647 snippets agents had sent, each for a member that build's class does not have.
+2026-12-22 against a 26.3 build: no refusal in the 826 different script files found loose under the
+FreeSpace folder (4,779 member reads followed to a class; 2,650 without the locals), and 38 in the
+3,647 snippets agents had sent, each for a member that build's class does not have.
 
 Never refused, because the text cannot settle it:
   - a member that a class derived from the handle's class has: `.Target` is an "object" to the
@@ -224,6 +224,11 @@ def set_globally(bare: str) -> set[str]:
             | {m[2] for m in _FUNCTION.finditer(bare) if not m[1]} | set(_BY_G.findall(bare)))
 
 
+def set_in_g(bare: str) -> set[str]:
+    """Return the names given a value as `_G.name = value`."""
+    return set(_BY_G.findall(bare))
+
+
 def _plain(targets: str) -> list[str]:
     """Return the targets of a list assignment that are names of their own, not `mn.foo`."""
     return [t.strip() for t in targets.split(",") if re.fullmatch(r"\s*[A-Za-z_]\w*\s*", t)]
@@ -236,7 +241,7 @@ def _other(bare: str) -> set[str]:
 
 
 def not_followed(bare: str) -> set[str]:
-    """Return the names given a value in any way but `name = value` (_OTHER_BINDINGS)."""
+    """Return the names given a value in any way but `name = value` and `_G.name = value`."""
     flat = _without_indexes(bare)
     named = [n for rx in _OTHER_BINDINGS for m in rx.finditer(flat)
              for n in re.findall(r"[A-Za-z_]\w*", m[1])]
