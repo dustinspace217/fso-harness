@@ -26,8 +26,9 @@ shift
 python=$1 out=$2 probe=${3:-a11y_probe.py}      # third argument: another probe in this folder
 runtime=$(mktemp -d)
 export XDG_RUNTIME_DIR=$runtime QT_QPA_PLATFORM=xcb
-# The desktop's accessibility bus address would make the toolkit and the reader join it.
-unset WAYLAND_DISPLAY AT_SPI_BUS_ADDRESS
+# The desktop's accessibility bus address would make the toolkit and the reader join it, and its
+# session manager's would make the Qt app part of the desktop's logout.
+unset WAYLAND_DISPLAY AT_SPI_BUS_ADDRESS SESSION_MANAGER
 /usr/libexec/at-spi-bus-launcher --launch-immediately &
 bus=$!
 sleep 1

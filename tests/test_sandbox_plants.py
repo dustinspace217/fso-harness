@@ -13,7 +13,6 @@ child process under a 2 GiB address-space limit with a deadline, so a hang or a 
 Pass: the canaries are byte-for-byte unchanged, the secret appears in no output, every call
 returns within its bound, and the replay copies nothing. Needs bwrap and Xvfb.
 """
-import contextlib
 import json
 import os
 import resource
@@ -28,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from fsoctl import session
+from tests import conftest
 
 _REPO = Path(__file__).resolve().parent.parent
 # The sandbox's command line is prlimit -> keyctl -> bwrap (sandbox.py), so all three must be
@@ -172,13 +172,11 @@ def test_planted_links_and_fifos_reach_nothing_on_the_host(tmp_runtime, tmp_path
         assert (session.prefs_dir(s) / "planted").exists(), \
             (session.run_dir(s) / "engine.log").read_text()[-2000:]
         running = _host_calls(tmp_path, s.id, "running")
-        proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=40) == 143
+        os.kill(proc.pid, signal.SIGTERM)
+        assert conftest.exit_code(proc, 40) == 143
         stopped = _host_calls(tmp_path, s.id, "stopped")
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait(timeout=10)
+        conftest.end_group(proc)
     calls = {**running, **stopped}
     (tmp_runtime.parent / f"plants-{mode}.json").write_text(json.dumps(calls, indent=1))
     assert (root / "secret.txt").read_text() == json.dumps({"ok": True, "result": token})

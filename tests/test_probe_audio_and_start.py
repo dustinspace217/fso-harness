@@ -125,6 +125,7 @@ log = pathlib.Path(os.environ["FSO_PREFERENCES_PATH"]) / "data" / "fs2_open.log"
 if {write_log}:
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("... OpenGL init is complete!\\n")
+pathlib.Path("env.txt").write_text("\\n".join(f"{{k}}={{v}}" for k, v in os.environ.items()))
 time.sleep({sleep})
 sys.exit(3)
 """
@@ -158,6 +159,17 @@ def test_an_engine_that_exits_reports_its_exit_code_and_gl_init(tmp_path, monkey
 def test_an_engine_still_running_at_the_deadline_has_no_exit_code(tmp_path, monkeypatch):
     r = run_fake_engine(tmp_path, monkeypatch, sleep=30)
     assert r["exit_code"] is None and r["seconds"] >= 2
+
+
+@pytest.mark.linux
+def test_the_engine_gets_none_of_the_desktops_addresses_but_its_display(tmp_path, monkeypatch):
+    for name in ("SESSION_MANAGER", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
+                 "DBUS_SESSION_BUS_ADDRESS", "DISPLAY"):
+        monkeypatch.setenv(name, "the-desktops")
+    run_fake_engine(tmp_path, monkeypatch)
+    got = (tmp_path / "out" / "game" / "env.txt").read_text().splitlines()
+    assert [ln for ln in got if ln.endswith("=the-desktops")] == ["DISPLAY=the-desktops"]
+    assert f"XDG_RUNTIME_DIR={tmp_path / 'out' / 'run'}" in got
 
 
 def test_a_log_from_an_earlier_run_does_not_count(tmp_path, monkeypatch):

@@ -16,7 +16,7 @@ import pytest
 from fsoctl import channel, cli, launcher, openal_names, runner, scope, session, sound
 from fsoctl.errors import EXIT_LAUNCH, EXIT_USAGE, HarnessError
 from fsoctl.launcher import LaunchRequest
-from tests import test_release
+from tests import seal, test_release
 
 # The real functions, captured at import, before conftest's autouse fixture replaces them.
 _REAL_PACTL = sound._pactl
@@ -591,7 +591,7 @@ def test_the_default_run_excludes_every_real_resource_marker():
     ini = configparser.ConfigParser()
     ini.read(Path(__file__).resolve().parent.parent / "pytest.ini")
     addopts = ini["pytest"]["addopts"]
-    for marker in ("engine", "vulkan", "qtfred", "sound"):
+    for marker in (*seal.LIVE_TIERS, "winlive"):
         assert f"not {marker}" in addopts, marker
 
 
