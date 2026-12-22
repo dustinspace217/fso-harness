@@ -85,7 +85,7 @@ failed. Always stop sessions you started.
 Lua can crash the engine (a bad name or argument aborts it; pcall does NOT catch that):
 the lua tool refuses unknown library functions (ba.x...) and colon calls on the no-self
 control_info functions (use a dot: ci.useButtonControl(-1, "X")) when api_docs is cached
-(reply field lua_check). It cannot see handle types:
+(reply field lua_check). It sees few handle types:
 compare handles with getSignature(), read ship-only fields only after getBreedName() == "Ship"
 (a Target or HomingObject can be a missile), and check handle methods in api_docs scripting.lua.
 Flying from Lua: guide fly (time compression 100 while a controller flies)."""

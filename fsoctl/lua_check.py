@@ -5,8 +5,9 @@ type) throws os::dialogs::LuaErrorException, a C++ exception that `pcall` cannot
 -noninteractive it ends the whole engine (probe-results section 19, observed three times in the
 2026-10-12 demo). Two of those three were visible in the code text before it was ever sent:
 `ba.getControlMode` (no such function) and `ci:useButtonControl(...)` (a colon call on a function
-whose binding takes no self). This module catches those two shapes. It cannot see handle TYPES,
-so `.Name` read on a weapon handle still gets through; the MCP instructions keep that rule.
+whose binding takes no self). The third, `.Name` read on a weapon handle, is a matter of what
+the handle is: this module sees that only where the text settles it (check 4), so the MCP
+instructions keep the rule to ask getBreedName() first.
 
 What it checks, against this build's own scripting.json (the api_docs cache):
   1. `<lib>.<name>` for the libraries in _CHECKED_LIBS (short or full name, e.g. ba / Base) where
@@ -21,9 +22,12 @@ What it checks, against this build's own scripting.json (the api_docs cache):
      this build's API, is not defined by the code (assignment, table-constructor key, `function
      x:name`), and is not a Lua string method. A misspelt field aborted the engine
      (`Stats.MissionPrimaryFriendlyHits`, 2026-10-15) and an invented method raised a Lua error
-     (`ship:isWarpingOut`). Limit: a real name on the wrong handle type still passes (`Linked`
-     is on weaponbanktype, not weaponbank, and reading it on a bank aborted the engine); that
-     would need the handle's type, which the text does not give.
+     (`ship:isWarpingOut`).
+  4. A real member on the wrong kind of handle, where the text settles the kind (lua_types.py):
+     `Linked` is on weaponbanktype, not weaponbank, and reading it on a bank aborted the engine
+     (2026-10-15). Limit: a handle the text does not settle passes (a global, a parameter, a loop
+     variable, a call's result, a local with values of two kinds), and so does `.Name` on a
+     missile reached through `Target`, which the API calls an object, as a ship is.
 All run on the code with comments and string literals blanked, so text inside them never
 matches. Files the code loads with loadfile / dofile and a literal absolute path ("..." or '...'
 or a [[long string]], with or without parentheses) are checked too, one level deep. Every other
@@ -45,6 +49,8 @@ import re
 import stat
 from collections.abc import Callable
 from pathlib import Path
+
+from . import lua_types
 
 # Libraries the check applies to. WHY an allowlist and not "every library": a library table can be
 # extended by user code, and short names such as opt, ts, gl, ui, parse or async are also common
@@ -273,6 +279,12 @@ def member_problems(bare: str, names: set[str], keys: set[str],
             found.add(f":{name}(): no class or library in this build's API has a method "
                       f"'{name}' (check the handle's class in api_docs scripting.lua)")
     return sorted(found)
+
+
+def _not_said(kinds: list[str], nowhere: list[str]) -> list[str]:
+    """Return check 4's findings without those on a member check 3 reported as existing nowhere."""
+    said = {re.match(r"[.:]\w+", p)[0] for p in nowhere}
+    return [p for p in kinds if re.match(r"[.:]\w+", p)[0] not in said]
 
 
 def declared(texts: list[str]) -> set[tuple[str, str]]:
@@ -520,8 +532,13 @@ def check(code: str, scripting_json: Path) -> tuple[list[str], list[str]]:
     decl = declared([b for _, b, _ in texts])
     keys = declared_keys([b for _, b, _ in texts])
     roots = table_roots([b for _, b, _ in texts])
-    found = [prefix + p for text, b, prefix in texts
-             for p in problems_in(text, b, libs, decl) + member_problems(b, names, keys, roots)]
+    types, bound = lua_types.Api(api), [lua_types.bound(b) for _, b, _ in texts]
+    found = []
+    for i, (text, b, prefix) in enumerate(texts):
+        nowhere = member_problems(b, names, keys, roots)
+        taken = set().union(*bound[:i], *bound[i + 1:])
+        kinds = _not_said(lua_types.problems(types, b, taken), nowhere)
+        found += [prefix + p for p in problems_in(text, b, libs, decl) + nowhere + kinds]
     if len(found) > _REPORT_MAX:
         found = [*found[:_REPORT_MAX], f"... and {len(found) - _REPORT_MAX} more"]
     return found, unchecked
