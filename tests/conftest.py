@@ -11,6 +11,10 @@ pair (fsoctl.scope / win_scope: start, run, command, is_active, active_units, st
 where present; linux_procs / win_procs: in_group, ask_stop) fail the test if reached (issue #87); a
 test that means to call them, or tests a twin module's own function against fakes, carries the
 mark "real_scope". Real tiers keep them.
+the seal (tests/seal.py, first thing here): this process and its children have no address for the
+user's systemd, D-Bus, login manager, windows or sound, except during a test that carries a mark in
+seal.LIVE_TIERS. It holds outside tests too (fixtures, collection, child processes), where the
+monkeypatched guards below do not.
 own_slice (autouse): a scope a unit test really starts goes into a slice of this test process,
 never the one the user's sessions share (issue #98).
 no_real_runtime (autouse): the harness's own folders are under tmp_path except in the real tiers.
@@ -40,18 +44,46 @@ are wholly so, each with its reason; they are not collected anywhere else. Singl
 mixed files carry the marker `linux`. Tests that create symbolic links carry `symlinks` and
 are skipped where the account may not create them (Windows without Developer Mode).
 """
+import contextlib
 import functools
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
+import warnings
 from pathlib import Path
 
 import pytest
 
+from tests import seal
+
+seal.close()    # before fsoctl is imported: see seal.py
+
+# ruff: noqa: E402 - the order above is the point
 from fsoctl import display, launcher, platform, scope, sound, xinput
 from fsoctl.errors import EXIT_LAUNCH
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    """Lift the seal around one test that needs the real desktop, its set-up and clean-up
+    included, and put it back after: whatever else was selected with it stays sealed. (A fixture
+    shared by several tests may be cleaned up during another test's turn; only forget_test_slice
+    is, and it lifts the seal itself.)"""
+    if not seal.is_live(item):
+        return (yield)
+    seal.unseal(os.environ)
+    # Not in a `finally`: only Ctrl+C or pytest.exit raises here. No test runs after that, but the
+    # interrupted one's fixtures are cleaned up later, and they still have to reach what they made.
+    result = yield
+    if sys.platform == "linux":
+        seal.seal(os.environ)
+    return result
+
 
 # Test file -> what it tests that only Linux has (so far). Not collected on other systems:
 # several cannot even be imported there (fcntl, resource, os.O_DIRECTORY).
@@ -199,7 +231,7 @@ def no_update_check(monkeypatch):
 _REAL_SCOPE_CALLS = ("start", "run", "command", "is_active", "active_units", "state", "stop",
                      "_kill")
 _REAL_PROCS_CALLS = ("in_group", "ask_stop")
-_REAL_TIERS = ("engine", "qtfred", "vulkan", "sound", "winlive", "real_scope")
+_REAL_TIERS = (*seal.LIVE_TIERS, "winlive", "real_scope")
 
 
 def _tripwired_modules() -> tuple:
@@ -307,17 +339,36 @@ def roomy_machine(monkeypatch, request):
 
 
 TEST_SLICE = f"app-fsohtest{os.getpid()}.slice"
+_SLICE_USED = pytest.StashKey[bool]()    # set once a test may have started scopes in TEST_SLICE
+
+
+def forget_slice(name: str, runtime: str) -> None:
+    """Stop the test slice `name` and delete the limit set-property left for it under `runtime`.
+    Any other name is refused: `stop` on the desktop's own slice would end the desktop.
+    NEVER `systemctl revert` here, nor any verb that makes systemd reload: see seal.py. The
+    stopped slice is gone from systemd's memory, so deleting its files needs no reload."""
+    if not re.fullmatch(r"app-fsohtest\d+\.slice", name):
+        raise ValueError(f"not a test's own slice: {name}")
+    try:
+        r = subprocess.run(["systemctl", "--user", "stop", name], capture_output=True, text=True,
+                           timeout=10, check=False)
+        problem = r.stderr.strip() if r.returncode not in (0, 5) else ""    # 5: not loaded
+    except (OSError, subprocess.TimeoutExpired) as e:
+        problem = repr(e)
+    shutil.rmtree(Path(runtime) / "systemd" / "user.control" / f"{name}.d", ignore_errors=True)
+    if problem:         # last: with warnings as errors this raises
+        warnings.warn(f"could not stop {name}, which may still hold test programs: {problem}",
+                      stacklevel=2)
 
 
 @pytest.fixture(scope="session", autouse=True)
-def forget_test_slice():
-    """After the whole run, stop the slice the tests used and drop the limit set on it. Not after
+def forget_test_slice(request):
+    """After a run whose tests could really start scopes in the test slice, forget it. Not after
     each test: a test's own stand-in for subprocess.run is still in place then."""
     yield
-    if shutil.which("systemctl"):
-        for verb in ("stop", "revert"):
-            subprocess.run(["systemctl", "--user", verb, TEST_SLICE], capture_output=True,
-                           timeout=10, check=False)
+    if request.config.stash.get(_SLICE_USED, False):
+        with seal.lifted():
+            forget_slice(TEST_SLICE, seal.real_runtime_dir())
 
 
 @pytest.fixture(autouse=True)
@@ -329,6 +380,32 @@ def own_slice(monkeypatch, request, tmp_path):
                                                             "sound")):
         monkeypatch.setattr(scope, "SLICE", TEST_SLICE)
         monkeypatch.setattr(scope, "_lock_dir", lambda: tmp_path)
+        if request.node.get_closest_marker("live_systemd"):
+            request.config.stash[_SLICE_USED] = True
+
+
+def exit_code(proc: subprocess.Popen, timeout: float) -> int:
+    """Wait for `proc` to end and return its exit code as Popen gives it, WITHOUT reaping it: until
+    end_group reaps it, its number cannot go to another process. (Signal it with os.kill, not
+    proc.send_signal, which reaps a process that has ended.)"""
+    if proc.returncode is not None:
+        return proc.returncode
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        info = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if info:
+            return info.si_status if info.si_code == os.CLD_EXITED else -info.si_status
+        time.sleep(0.05)
+    raise subprocess.TimeoutExpired(proc.args, timeout)
+
+
+def end_group(proc: subprocess.Popen) -> None:
+    """Kill what is left of the process group `proc` leads (start_new_session), then reap it. Only
+    while proc is not reaped: after that the number may be another program's group."""
+    if proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait(timeout=10)
 
 
 @pytest.fixture(autouse=True)

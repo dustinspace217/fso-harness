@@ -40,6 +40,15 @@ jobs:
       # pointing at a real guide heading, and of the tool-to-fsoctl mapping (issue #22).
       - run: bash mcp/setup.sh
       - run: python -m pytest -q
+      # The tests that start real systemd scopes. The run above cannot reach systemd at all
+      # (tests/seal.py), and on a developer's machine they are opt-in; this machine has no
+      # desktop to lose. Lingering starts a user manager for an account nobody is logged in to.
+      - name: Tests on the real systemd
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for _ in $(seq 20); do systemctl --user show -p Version && break; sleep 0.5; done
+          python -m pytest -q -m "live_systemd and not memcap"
       - name: Show the logs the harness wrote during failed tests
         if: failure()
         run: |
