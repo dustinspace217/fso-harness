@@ -18,7 +18,8 @@ How it differs from the Linux runner, and why:
 - The engine is started WITH handle inheritance, so it carries the job and desktop handles
   this process inherited: the job stays findable by name while the engine lives (probe 10).
 - It keeps a file of the installed bridge open while the session lives, so that no launch from
-  another runtime root or login can replace the bridge under it (bridge_install.keep_open).
+  another runtime root or login can replace the bridge under it (bridge_install.keep_open). The
+  engine inherits the open file, so it holds the bridge also when this process dies first.
 - No sandbox, no private home folder: the engine gets FSO_PREFERENCES_PATH and otherwise this
   process's environment (plan B call 3).
 """
@@ -176,8 +177,10 @@ def main(sid: str) -> int:
     try:
         bridge = bridge_install.keep_open(Path(sess.fs2path))
     except (HarnessError, OSError) as e:        # no engine yet: nothing is running
-        return _fail(sid, getattr(e, "message", str(e)))
+        return _fail(sid, e.message if isinstance(e, HarnessError)
+                     else f"the installed bridge could not be read: {e}")
     with bridge:
+        os.set_inheritable(bridge.fileno(), True)       # the engine starts with close_fds=False
         return _run_engine(sess, run, started)
 
 

@@ -70,10 +70,64 @@ def test_a_bridge_that_is_held_open_is_not_replaced(tmp_runtime, tmp_path, monke
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
 
 
-def test_a_session_holds_the_bridge_it_was_launched_with(tmp_runtime, tmp_path):
+def _busy_at_first(monkeypatch, times, action):
+    """Return `action` made to fail `times` times as a file in use does on Windows."""
+    monkeypatch.setattr(bridge_install.platform, "BUSY_FILES_REFUSE", True)
+    monkeypatch.setattr(bridge_install.session, "_BUSY_GAP_SEC", 0)
+    left = [times]
+
+    def tried(*a, **kw):
+        if left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "Access is denied")
+        return action(*a, **kw)
+    return tried
+
+
+def test_a_file_in_use_for_a_moment_does_not_fail_the_refresh(tmp_runtime, tmp_path, monkeypatch):
+    # a session that has just ended, or a virus scanner on files just written: each of the
+    # refresh's two renames meets one
     bridge_install.install(tmp_path)
+    (tmp_path / paths.BRIDGE_MOD / "leftover.txt").write_text("x", encoding="utf-8")
+    real, seen = os.rename, set()
+
+    def rename(a, b):
+        if a not in seen:
+            seen.add(a)
+            raise PermissionError(13, "Access is denied")
+        real(a, b)
+    _busy_at_first(monkeypatch, 0, None)
+    monkeypatch.setattr(bridge_install.os, "rename", rename)
+    assert bridge_install.install(tmp_path)["updated"] is True
+    assert len(seen) == 2
+
+
+def test_the_hold_waits_for_a_file_in_use_and_looks_only_after_it_is_open(tmp_runtime, tmp_path,
+                                                                          monkeypatch):
+    bridge_install.install(tmp_path)
+    order, current = [], bridge_install._current
+
+    def opened(*a, **kw):
+        order.append("open")
+        return open(*a, **kw)
+
+    def looked(*a):
+        order.append("look")
+        return current(*a)
+    monkeypatch.setattr(bridge_install, "open", _busy_at_first(monkeypatch, 2, opened),
+                        raising=False)
+    monkeypatch.setattr(bridge_install, "_current", _busy_at_first(monkeypatch, 2, looked))
     with bridge_install.keep_open(tmp_path) as held:
-        assert Path(held.name) == tmp_path / paths.BRIDGE_MOD / bridge_install.STAMP
+        assert Path(held.name) == (tmp_path / paths.BRIDGE_MOD / bridge_install.VERSION_FILE)
+    assert order == ["open", "look"]        # the other way round leaves a moment to replace it
+
+
+def test_a_bridge_without_its_stamp_can_still_be_held(tmp_runtime, tmp_path):
+    # install() takes such a folder as current (a copy made by a tool that skips dot files)
+    bridge_install.install(tmp_path)
+    (tmp_path / paths.BRIDGE_MOD / bridge_install.STAMP).unlink()
+    assert bridge_install.install(tmp_path)["updated"] is False
+    bridge_install.keep_open(tmp_path).close()
 
 
 @pytest.mark.parametrize("change", ["edited", "gone"])
@@ -87,7 +141,7 @@ def test_a_bridge_replaced_while_the_session_starts_is_not_taken(tmp_runtime, tm
     with pytest.raises(HarnessError) as e:
         bridge_install.keep_open(tmp_path)
     assert e.value.code == EXIT_REFUSED
-    assert "while this session was starting" in e.value.message
+    assert "while this session was starting; launch again" in e.value.message
     if change == "edited":
         target.rename(tmp_path / "elsewhere")       # nothing is left open (Windows would refuse)
 

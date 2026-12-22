@@ -93,10 +93,9 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
 - **Bridge refresh is shared state:** flock + temp folder + rename, refused while another session
   lives, never deletes an unstamped folder. No versioned folder names (fixed `-mod`/channel paths).
   On Windows `active_units` sees only the sessions of one runtime root and login (jobs cannot be
-  listed by name), so each runner also keeps the bridge's stamp file open while it lives
-  (`bridge_install.keep_open`, issue #94): Windows refuses to rename a folder with an open file in
-  it. Never open that file there with delete sharing, and never replace the folder's files one by
-  one.
+  listed by name), so each session also keeps the bridge's version file open while it lives, its
+  runner and, by inheritance, its engine (`bridge_install.keep_open`, issue #94): Windows refuses
+  to rename a folder with an open file in it. Never replace the folder's files one by one.
 - **Commands are claimed by rename** (bridge) and withdrawn by rename (Python), so a timeout can say
   for certain whether the command ran.
 - **Exit codes 8 (bridge Lua error) and 9 (work failed)**; a finding is not a failure (exit 0).

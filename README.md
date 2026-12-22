@@ -385,8 +385,11 @@ itself opens no port and adds no firewall rule.
   on Windows; not measured here), so a session can be over when the PC wakes.
 - **The bridge is not replaced under a live session,** also not by a launch with another
   `FSO_HARNESS_RUNTIME` or from another login: each session keeps a file of it open, and
-  Windows does not move a folder with an open file in it. Such a launch is refused until the
-  session ends. A session of a harness older than this does not hold it.
+  Windows does not move a folder with an open file in it. A launch that needs another version of
+  the bridge is refused until the session ends; one that needs the same version runs beside it.
+  In a session's first moments, before it holds the bridge, it is that session that fails and
+  says to launch again. Not covered: sessions of a harness older than this, and a game folder on
+  a network share used from more than one PC.
 - **A runtime folder outside your profile is as open as its parent folder.** The default
   folders are under your profile, which other accounts cannot read. Windows has no
   equivalent of the `chmod 700` the harness sets on Linux. Measured: a run folder the
