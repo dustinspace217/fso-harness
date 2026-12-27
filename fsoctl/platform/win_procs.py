@@ -33,6 +33,23 @@ def is_terminal(fd: int) -> bool:
     return bool(win_api.kernel32().GetConsoleMode(msvcrt.get_osfhandle(fd), ctypes.byref(mode)))
 
 
+def resume(pid: int) -> None:
+    """Let a process run that was started suspended. Raises OSError when it cannot.
+
+    WHY ntdll's NtResumeProcess: subprocess closes the first thread's handle, which the documented
+    ResumeThread needs; the other way there is to search all threads of the system for it."""
+    k = win_api.kernel32()
+    handle = _open(pid, 0x0800)     # PROCESS_SUSPEND_RESUME
+    if handle is None:
+        raise OSError(f"process {pid} cannot be opened")
+    try:
+        status = ctypes.WinDLL("ntdll").NtResumeProcess(win_api.HANDLE(handle))
+    finally:
+        k.CloseHandle(handle)
+    if status:
+        raise OSError(f"process {pid} could not be resumed (NTSTATUS {status & 0xFFFFFFFF:#x})")
+
+
 def pid_alive(pid: int) -> bool:
     """True while process pid has not ended.
 

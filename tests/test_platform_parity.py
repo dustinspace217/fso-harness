@@ -21,6 +21,9 @@ WINDOWS_ONLY = {
                                      "`systemd-run --scope` is itself that form: build.py "
                                      "runs it with subprocess.run and scope.py has nothing "
                                      "to add.",
+    "fsoctl.platform.win_procs.resume": "lets an engine run that was started suspended for "
+                                        "RenderDoc. On Linux RenderDoc comes in through the "
+                                        "engine's environment, so nothing is suspended.",
 }
 # The mirror: functions only the Linux module has, each with its reason. Kept as a table of
 # names, not as "whatever Windows happens to reach": the rule stays mechanical.

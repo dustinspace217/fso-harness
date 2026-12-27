@@ -58,6 +58,8 @@ shell sees the shell's.
    - Textures come without file names (FSO's Vulkan renderer gives them none). Batched effects show
      where the batch was drawn, not what made the particle.
    - Needs RenderDoc and the `explain-pixel` tool (github.com/dustinspace217/explain-pixel) on PATH.
+   - On Windows: open RenderDoc once first (it asks about statistics). FSO's Windows builds load
+     `dbghelp.dll` at the start, and then RenderDoc records no code lines; everything else is there.
    - Never start `qrenderdoc` yourself: it runs `adb root` on every Android device it can reach.
 
 ## Write and check a mission or a table in a scratch mod

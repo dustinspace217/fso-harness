@@ -28,6 +28,10 @@ _ANY = re.compile(r"(libgallium[-0-9.]*\.so|libGLX_[a-z]+\.so|libnvidia-gl[a-z]+
 _WIN_MESA_GL = re.compile(r"(libgallium_wgl\.dll)", re.IGNORECASE)
 _WIN_VENDOR_GL = re.compile(r"(nvoglv64\.dll|atio6axx\.dll|ig[0-9a-z]*icd64\.dll)", re.IGNORECASE)
 _WIN_VK = re.compile(r"(vulkan-1\.dll)", re.IGNORECASE)
+# RenderDoc loads the system's OpenGL to watch it, also in a Vulkan run (VM, 2026-12-27), so with
+# it OpenGL's library is no evidence. `launch --renderdoc` takes Vulkan only, an engine that cannot
+# start Vulkan stops with an error (seen there too), and capture_frame checks what was recorded.
+_WIN_RENDERDOC = re.compile(r"\brenderdoc\.dll", re.IGNORECASE)
 
 
 def classify(maps_text: str) -> dict:
@@ -44,7 +48,9 @@ def classify(maps_text: str) -> dict:
                   | {name.lower() for pattern in windows for name in pattern.findall(maps_text)})
     has_gl = bool(_GL.search(maps_text) or _WIN_MESA_GL.search(maps_text))
     has_vk = bool(_VK.search(maps_text) or _WIN_VK.search(maps_text))
-    if has_gl:
+    if has_vk and _WIN_RENDERDOC.search(maps_text):
+        kind = "vulkan"
+    elif has_gl:
         kind = "opengl"
     elif has_vk:
         kind = "vulkan"

@@ -480,7 +480,7 @@ reports them.
 | **Record** | `journal`, `replay` (same seed; each gameplay action held until its recorded mission time), `diverge` (the first second two runs' states differ); a single-player game `launch` takes or picks a `--seed` where the build allows (see "No exact replay") and reports its `repeatability` |
 | **Make** | `build` (cmake --build in a scope, parsed compiler errors), `scratch_mod create\|list\|remove`, `vp list\|extract` |
 | **qtFRED** | `fred_open` (opens a copy of the mission), `fred_save`, `fred_camera`, `fred_select`, `fred_selection`, `fred_check` (pre-save error check, read by OCR) |
-| **Analyse** | `validate`, `crash_report`, `api_docs` (this build's sexp + Lua reference), `model_info` (-pofspew), `frame_stats` (engine profiler), `compare` (two builds), `renderer_compare` (OpenGL vs Vulkan), `capture_frame` + `explain_pixel` (which draw, shader and FSO line made a pixel; needs RenderDoc and the separate explain-pixel tool, Vulkan on Linux) |
+| **Analyse** | `validate`, `crash_report`, `api_docs` (this build's sexp + Lua reference), `model_info` (-pofspew), `frame_stats` (engine profiler), `compare` (two builds), `renderer_compare` (OpenGL vs Vulkan), `capture_frame` + `explain_pixel` (which draw, shader and FSO line made a pixel; needs RenderDoc and the separate explain-pixel tool, Vulkan only) |
 | **Read** | `mission_inspect` (a mission file's ships, wings, goals and events, without a launch), `guide` (a section of docs/AGENT-GUIDE.md, or the list of sections) |
 
 Every `launch` first runs `cleanup` on its own: run folders of sessions that ended cleanly over a

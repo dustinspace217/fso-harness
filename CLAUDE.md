@@ -176,6 +176,13 @@ Authoritative documents: spec `docs/superpowers/specs/2026-10-12-fso-harness-des
   (PipeWire reuses a freed index at once). cleanup touches only its own root's sinks. Tests:
   conftest stubs the sound server for EVERY test; only a `sound`-marked test may reach it.
 
+- **RenderDoc on Windows (2026-12-27, `pixels.py`, `win_runner._attach`).** The engine is started
+  suspended, `renderdoccmd inject` goes in, then it runs. No key reaches a hidden desktop, so
+  explain-pixel takes the capture. With RenderDoc inside, OpenGL's library is loaded in a Vulkan run
+  too (`renderer._WIN_RENDERDOC`). Run in the VM with Mesa's software Vulkan and a layer that calls it
+  a graphics card, because FSO refuses software drivers (renderdoc-explain-pixel-artifacts/
+  windows-2026-12-27/layer). OpenGL with RenderDoc crashed inside Mesa there: nothing learned.
+
 - **Windows sessions (Plan B, 2026-11-16/17; measurements in
   docs/research/2026-11-16-xplat-vm-results.md and probe-results section 23).** One module
   per facility, picked once by `fsoctl/platform/__init__.py`; Linux modules stay where they

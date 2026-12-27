@@ -29,10 +29,11 @@ import sys
 import time
 from pathlib import Path
 
-from .. import bridge_install, envsetup, launcher, session
+from .. import bridge_install, envsetup, launcher, pixels, session
 from ..errors import HarnessError
 from . import win_desktop, win_procs as procs
 
+CREATE_SUSPENDED = 0x4       # subprocess has no name for it
 RUNNER_POLL_S = 0.5          # how often the engine, the stop file and the clock are looked at
 ENGINE_CLOSE_WAIT_S = 20.0   # how long the engine gets to close after being asked
 ENGINE_KILL_WAIT_S = 20.0    # how long to wait for it to be gone after being ended
@@ -184,11 +185,27 @@ def main(sid: str) -> int:
         return _run_engine(sess, run, started)
 
 
+def _attach(sid: str, engine) -> str | None:
+    """Put RenderDoc into the engine, which was started suspended, and let it run. Returns None,
+    or why it could not; the engine is then ended, since suspended it would stay for ever."""
+    try:
+        pixels.inject(sid, engine.pid)
+        procs.resume(engine.pid)
+    except (HarnessError, OSError) as e:
+        engine.kill()
+        engine.wait(timeout=ENGINE_KILL_WAIT_S)
+        return f"{e.message} ({e.hint})" if isinstance(e, HarnessError) else f"engine: {e}"
+    return None
+
+
 def _run_engine(sess: session.Session, run: Path, started: float) -> int:
     """Start the engine, wait for its end and record it; return main's result. Receives the
     session, its run folder, and when the runner started (time.monotonic)."""
     sid = sess.id
     env = envsetup.child_env_windows(dict(os.environ), session.prefs_dir(sess))
+    attach = bool(sess.switches.get("renderdoc"))
+    if attach:
+        env.update(pixels.windows_env())
     try:
         with open(run / "engine.log", "ab") as log:
             # close_fds=False: the engine inherits this process's inheritable handles, which
@@ -196,14 +213,22 @@ def _run_engine(sess: session.Session, run: Path, started: float) -> int:
             # file (main).
             engine = subprocess.Popen(launcher.build_argv(sess), cwd=sess.cwd or sess.fs2path,
                                       env=env, stdin=subprocess.DEVNULL, stdout=log,
-                                      stderr=subprocess.STDOUT, close_fds=False)
+                                      stderr=subprocess.STDOUT, close_fds=False,
+                                      creationflags=CREATE_SUSPENDED if attach else 0)
     except OSError as e:           # the engine could not be started: nothing is running
         return _fail(sid, f"engine: {e}")
 
+    def mark_started(s: session.Session) -> None:
+        s.engine_pid, s.engine_start = engine.pid, procs.pid_start(engine.pid)
+
     def mark_running(s: session.Session) -> None:
-        s.engine_pid, s.status = engine.pid, "running"
-        s.engine_start = procs.pid_start(engine.pid)
+        s.status = "running"
     try:
+        session.update(sid, mark_started)
+        if attach:
+            refused = _attach(sid, engine)
+            if refused:
+                return _fail(sid, refused)
         session.update(sid, mark_running)
         cause, code = wait_for_end(engine, run / session.STOP_MARKER, sess.runtime_sec,
                                    started)

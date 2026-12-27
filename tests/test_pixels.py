@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -20,10 +21,7 @@ from fsoctl.errors import (
     HarnessError,
 )
 
-pytestmark = pytest.mark.skipif(
-    platform.NAME == "windows",
-    reason="refused there (test_pixels_refused.py), and the stand-in programs are scripts",
-)
+linux_only = pytest.mark.skipif(platform.NAME == "windows", reason="how it attaches on Linux")
 
 SID = "s1234567a"
 
@@ -38,9 +36,14 @@ def program(tmp_path, monkeypatch):
     monkeypatch.delenv(pixels.TOOL_VAR, raising=False)
 
     def install(name, body):
-        path = folder / name
-        path.write_text(f"#!/usr/bin/env python3\nimport json, os, subprocess, sys, time\n{body}\n")
-        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        path = folder / (f"{name}.cmd" if platform.NAME == "windows" else name)
+        code = folder / f"{name}.py"
+        code.write_text(f"import json, os, subprocess, sys, time\n{body}\n")
+        if platform.NAME == "windows":
+            path.write_text(f'@echo off\n"{sys.executable}" "{code}" %*\nexit /b %errorlevel%\n')
+        else:
+            path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{code}" "$@"\n')
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
         return path
 
     return install
@@ -57,6 +60,7 @@ def running(monkeypatch, program):
         seen.on_key()
 
     monkeypatch.setattr(xinput, "keys", press)
+    monkeypatch.setattr(platform, "NAME", "linux")      # the key; Windows has its own tests
     monkeypatch.setattr(time, "sleep", lambda _s: None)
     return seen
 
@@ -89,7 +93,7 @@ def test_launch_option_is_refused_where_it_cannot_work(  # noqa: PLR0913, PLR091
 
 
 def test_launch_option_names_a_missing_renderdoc(program, monkeypatch):
-    monkeypatch.setattr(pixels.shutil, "which", lambda _n: None)
+    monkeypatch.setattr(pixels.shutil, "which", lambda *_a, **_k: None)
     assert code(pixels.check_request, "game", "vulkan", None, None) == EXIT_NOT_FOUND
 
 
@@ -103,6 +107,7 @@ subprocess.run(sys.argv[-3:], env=env)
 """
 
 
+@linux_only
 def test_asks_the_installed_renderdoc_how_to_attach(program):
     program("renderdoccmd", HOOK)
     env = pixels.run_env(NS(id=SID, switches={"renderdoc": True}))
@@ -117,6 +122,7 @@ def test_a_session_without_the_option_gets_nothing():
     assert pixels.run_env(NS(id=SID, switches={})) == {}
 
 
+@linux_only
 @pytest.mark.parametrize("said", ["sorry", "HOOK{broken", "HOOK{}"])
 def test_a_renderdoc_that_says_nothing_useful_fails_the_launch(program, said):
     program("renderdoccmd", f"print({said!r})")
@@ -183,6 +189,7 @@ def test_only_our_oldest_captures_are_removed(running):
     assert (folder / "starfield_bug.rdc").exists()
 
 
+@linux_only      # a symbolic link needs special rights on Windows
 def test_a_capture_that_vanishes_during_the_clean_up_is_no_error(running, monkeypatch):
     folder = pixels.captures_dir()
     (folder / "s00000001_frame1.rdc").symlink_to(folder / "gone")
@@ -292,3 +299,79 @@ def test_an_older_picture_does_not_pass_for_this_captures(program, capture):
     old.write_bytes(b"old")
     pixels.explain_pixel(capture, [3, 4])
     assert not old.exists()
+
+
+@pytest.fixture
+def on_windows(monkeypatch, program):
+    """A session with RenderDoc attached, on Windows; its engine is process 77."""
+    monkeypatch.setattr(platform, "NAME", "windows" if os.name == "nt" else "linux")
+    sess = NS(id=SID, switches={"renderdoc": True}, engine_pid=77)
+    monkeypatch.setattr(launcher, "require_running", lambda _sid: sess)
+    monkeypatch.setattr(xinput, "keys", lambda *_a, **_k: pytest.fail("no key reaches it there"))
+
+    def install(body):      # before NAME changes: the stand-in must fit the real system
+        program("explain-pixel", body)
+        monkeypatch.setattr(platform, "NAME", "windows")
+    return NS(install=install, file=pixels.captures_dir() / f"{SID}_frame5.rdc")
+
+
+def test_on_windows_explain_pixel_takes_the_capture(on_windows):
+    on_windows.install(f"""
+path = {str(on_windows.file)!r}
+open(path, "w").write(" ".join(sys.argv[1:]))
+print(json.dumps({{"ok": True, "capture": path, "api": "Vulkan"}}))
+""")
+    size = len("--json --timeout=9 --capture-from=77")
+    assert pixels.capture_frame(SID, timeout=9) == {
+        "capture": str(on_windows.file), "bytes": size, "removed": []}
+    assert on_windows.file.read_text() == "--json --timeout=9 --capture-from=77"
+
+
+def test_on_windows_a_capture_of_opengl_is_refused(on_windows):
+    on_windows.install(f"""
+open({str(on_windows.file)!r}, "w").close()
+print(json.dumps({{"ok": True, "capture": {str(on_windows.file)!r}, "api": "OpenGL"}}))
+""")
+    assert code(pixels.capture_frame, SID) == EXIT_ENGINE
+
+
+def test_on_windows_no_name_that_cmd_would_act_on(on_windows, tmp_path):
+    on_windows.install("print('started')")
+    (tmp_path / "R&D.rdc").write_bytes(b"x")
+    assert code(pixels.explain_pixel, str(tmp_path / "R&D.rdc"), [1, 2]) == EXIT_USAGE
+
+
+def test_on_windows_its_refusal_is_ours(on_windows):
+    on_windows.install("print(json.dumps({'ok': False, 'error': 'open RenderDoc once'}))")
+    with pytest.raises(HarnessError, match="open RenderDoc once"):
+        pixels.capture_frame(SID)
+
+
+@pytest.mark.parametrize(("returned", "works"), [
+    (38920, True), (38927, True), (4, False), (0, False), (38928, False), (0xC0000005, False)])
+def test_inject_reads_the_answer_of_renderdoccmd(monkeypatch, program, returned, works):
+    asked = []
+
+    def run(command, **_kw):
+        asked.append(command)
+        return NS(returncode=returned, stdout="Injecting into PID 5", stderr="")
+    monkeypatch.setattr(pixels.subprocess, "run", run)
+    if works:
+        pixels.inject(SID, 5)
+    else:
+        assert code(pixels.inject, SID, 5) == EXIT_FAILED
+    assert {"inject", "--PID=5", str(pixels.captures_dir() / SID)} <= set(asked[0])
+
+
+def test_inject_that_cannot_start_is_said(monkeypatch, program):
+    monkeypatch.setattr(pixels.shutil, "which", lambda *_a, **_k: None)
+    monkeypatch.setenv("PATH", "")
+    assert code(pixels.inject, SID, 5) == EXIT_FAILED
+
+
+def test_vulkan_is_told_where_the_layer_is(monkeypatch, program):
+    where = program("renderdoccmd", "").parent
+    monkeypatch.setenv("VK_ADD_IMPLICIT_LAYER_PATH", "mine")
+    assert pixels.windows_env()["VK_ADD_IMPLICIT_LAYER_PATH"] == f"mine{os.pathsep}{where}"
+    monkeypatch.delenv("VK_ADD_IMPLICIT_LAYER_PATH")
+    assert pixels.windows_env()["VK_ADD_IMPLICIT_LAYER_PATH"] == str(where)

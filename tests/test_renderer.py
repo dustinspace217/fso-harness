@@ -1,3 +1,5 @@
+import pytest
+
 from fsoctl.renderer import classify
 
 GL_MAPS = """7f00-7f01 r-xp 0 08:01 1 /usr/lib64/libgallium-26.2.3.so
@@ -63,3 +65,13 @@ def test_classify_nvidia_opengl():
 def test_classify_nvidia_vulkan_still_wins_over_its_glx():
     # A Vulkan run on NVIDIA maps libGLX_nvidia too, so Vulkan is decided first.
     assert classify(VK_MAPS + NV_GL_MAPS)["renderer"] == "vulkan"
+
+
+@pytest.mark.parametrize(("modules", "kind"), [
+    (["vulkan-1.dll", "renderdoc.dll", "libgallium_wgl.dll"], "vulkan"),
+    (["vulkan-1.dll", "libgallium_wgl.dll"], "opengl"),
+    (["renderdoc.dll", "libgallium_wgl.dll"], "opengl"),
+])
+def test_renderdoc_loads_opengl_in_a_vulkan_run(modules, kind):
+    """Seen in the VM, 2026-12-27: the launch failed with "asked for Vulkan, came up as opengl"."""
+    assert classify("\n".join(modules))["renderer"] == kind

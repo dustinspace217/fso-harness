@@ -4,9 +4,15 @@ RenderDoc records one frame of a session (every draw, picture and shader, with t
 stack for each draw). The separate explain-pixel tool (github.com/dustinspace217/explain-pixel) then
 says which draw gave a pixel its colour, with which shader and textures and from which line of FSO.
 
-Both programs are optional: without them only these three things are refused, by name. Linux and
-Vulkan only so far. RenderDoc's window program is never started from here: it runs "adb root" on
-every Android device it finds, and explain-pixel is what keeps it in a box (2026-12-27).
+Both programs are optional: without them only these three things are refused, by name. Vulkan only.
+RenderDoc's window program is never started from here: it runs "adb root" on every Android device
+it finds, and explain-pixel is what keeps it from that (2026-12-27).
+
+Two ways in, one per system. On Linux the engine gets RenderDoc's variables and Vulkan loads its
+layer; the capture key goes through the session's own X server. On Windows those variables carry no
+options, so the engine is started suspended, `renderdoccmd inject` goes in, and only then does it
+run (win_runner); no key reaches a hidden desktop, so explain-pixel asks over RenderDoc's own
+connection to the engine.
 """
 
 import argparse
@@ -22,6 +28,7 @@ from pathlib import Path
 from . import launcher, platform, session, xinput
 from .cli import register
 from .errors import (
+    EXIT_ENGINE,
     EXIT_FAILED,
     EXIT_NOT_FOUND,
     EXIT_REFUSED,
@@ -31,13 +38,17 @@ from .errors import (
 )
 
 TOOL_VAR = "EXPLAIN_PIXEL"
-_WINDOWS = "the README of github.com/dustinspace217/explain-pixel (What has been tried)"
 # RenderDoc reads its own key from the X server once a frame, so a tap can fall between two frames.
 CAPTURE_KEY, CAPTURE_HOLD_MS = "F12", 600
 KEEP_CAPTURES = 10  # a capture is about 50 to 300 MB; the oldest of ours go when a new one is made
 _CAPTURE = re.compile(r"s[0-9a-f]{8}_\w+\.rdc")   # <session>_<what RenderDoc adds>
 _PICTURE = re.compile(r".+\.explained\.png")
 _HOOK_TIMEOUT = 30
+# `renderdoccmd inject` returns the port of its new connection to the program, one of these, or a
+# small error code (both seen with 1.46, 2026-12-27). A crash gives a much larger number.
+_CONNECTIONS = range(38920, 38928)
+_OPTIONS = ("--opt-capture-callstacks", "--opt-capture-callstacks-only-actions",
+            "--opt-ref-all-resources")
 _PRINT_HOOK = (
     "import json, os; print('HOOK' + json.dumps({k: v for k, v in os.environ.items() "
     "if 'RENDERDOC' in k and v and 'LOG' not in k}))"
@@ -57,14 +68,13 @@ def captures_dir() -> Path:
 
 def check_request(kind: str, renderer: str, role: str | None, network: str | None) -> None:
     """Refuse a `launch --renderdoc` that cannot work, before anything is created."""
-    platform.needs_linux("--renderdoc", _WINDOWS)
     if kind != "game" or role == "standalone" or renderer != "vulkan" or network == "sandbox":
         raise HarnessError(
             EXIT_USAGE,
             "--renderdoc is for game sessions on Vulkan, outside the sandbox",
             "add --vulkan; OpenGL capture is not wired up yet",
         )
-    if not shutil.which("renderdoccmd"):
+    if not renderdoccmd():
         raise HarnessError(
             EXIT_NOT_FOUND, "renderdoccmd is not installed", "install RenderDoc (dnf: renderdoc)"
         )
@@ -83,9 +93,7 @@ def hook_env(sid: str) -> dict[str, str]:
         "--wait-for-exit",
         "--capture-file",
         str(captures_dir() / sid),
-        "--opt-capture-callstacks",
-        "--opt-capture-callstacks-only-actions",
-        "--opt-ref-all-resources",
+        *_OPTIONS,
         sys.executable,
         "-c",
         _PRINT_HOOK,
@@ -144,6 +152,20 @@ def capture_frame(sid: str, timeout: float = 60) -> dict:
             f"session {sid} was not launched with --renderdoc",
             "RenderDoc attaches only at launch: launch again with --vulkan --renderdoc",
         )
+    if platform.NAME == "windows":
+        answer = _ask_tool([f"--capture-from={sess.engine_pid}"], timeout)
+        path = Path(answer["capture"])
+        if answer["api"] != "Vulkan":       # the library list cannot tell (renderer.py)
+            raise HarnessError(EXIT_ENGINE, f"the engine draws with {answer['api']}, not Vulkan",
+                               "read the engine's log (`log`) for why Vulkan did not start")
+    else:
+        path = _capture_by_key(sid, timeout)
+    size = path.stat().st_size
+    return {"capture": str(path), "bytes": size, "removed": _drop_oldest(path, _CAPTURE)}
+
+
+def _capture_by_key(sid: str, timeout: float) -> Path:
+    """Press RenderDoc's key and wait for the new file."""
     before = _ours(sid)
     xinput.keys(sid, [CAPTURE_KEY], hold_ms=CAPTURE_HOLD_MS)
     deadline, size = time.monotonic() + timeout, -1
@@ -153,7 +175,7 @@ def capture_frame(sid: str, timeout: float = 60) -> dict:
             path = max(new, key=lambda p: p.stat().st_mtime)
             now = path.stat().st_size
             if now and now == size:  # RenderDoc writes it in one go; two equal looks: done
-                return {"capture": str(path), "bytes": now, "removed": _drop_oldest(path, _CAPTURE)}
+                return path
             size = now
         launcher.require_running(sid)  # an engine that died writes no capture: say that instead
         time.sleep(0.5)
@@ -178,13 +200,44 @@ def _tool() -> str:
     return found
 
 
+def _ask_tool(args: list[str], timeout: float) -> dict:
+    """Run explain-pixel with `args` and return its answer; its own refusals become ours."""
+    command = [_tool(), "--json", f"--timeout={timeout:g}", *args]
+    unsafe = [a for a in command if set(a) & set('&|<>^%"')]
+    if platform.NAME == "windows" and unsafe:
+        # The tool is a batch file there, and cmd.exe would act on these.
+        raise HarnessError(EXIT_USAGE, f"this name cannot be passed on: {unsafe[0]}",
+                           "use a path without & | < > ^ % and quotation marks")
+    try:
+        done = subprocess.run(
+            command, capture_output=True, text=True, timeout=timeout + 30, check=False
+        )
+        answer = json.loads(done.stdout)
+    except subprocess.TimeoutExpired:
+        raise HarnessError(
+            EXIT_TIMEOUT, "explain-pixel did not answer", "try again with a longer --timeout"
+        ) from None
+    except (OSError, ValueError) as e:
+        raise HarnessError(
+            EXIT_FAILED,
+            f"explain-pixel gave no usable answer: {e}",
+            "run it by hand to see why",
+        ) from None
+    if not answer.get("ok"):
+        raise HarnessError(
+            EXIT_FAILED,
+            f"explain-pixel: {answer.get('error')}",
+            "run it by hand to see more; a capture replays only where its graphics card is",
+        )
+    return answer
+
+
 def explain_pixel(capture: str, at: list[int], full: bool = False, timeout: float = 180) -> dict:
     """Explain pixels of a capture. Returns {"capture", "picture", "pixels": [{"pixel", "text"}]}.
 
     at: x1 y1 x2 y2 ... from the top left; empty: only the picture (a PNG in our folder), to
     choose pixels from. full: each pixel also carries the whole trace as data.
     """
-    platform.needs_linux("the explain_pixel verb", _WINDOWS)
     path = Path(capture).expanduser()
     if len(at) % 2:
         raise HarnessError(
@@ -197,35 +250,9 @@ def explain_pixel(capture: str, at: list[int], full: bool = False, timeout: floa
     # In our folder also for a capture from elsewhere: no picture of the caller's is replaced.
     picture = captures_dir() / f"{path.stem}.explained.png"
     picture.unlink(missing_ok=True)   # an older one must not pass for this capture's
-    command = [
-        _tool(),
-        str(path.resolve()),
-        "--json",
-        "--picture",
-        str(picture.resolve()),
-        f"--timeout={timeout:g}",
-        "--",
-        *map(str, at),
-    ]
-    try:
-        done = subprocess.run(
-            command, capture_output=True, text=True, timeout=timeout + 30, check=False
-        )
-        answer = json.loads(done.stdout)
-    except subprocess.TimeoutExpired:
-        raise HarnessError(
-            EXIT_TIMEOUT, "explain-pixel did not answer", "try fewer pixels"
-        ) from None
-    except (OSError, ValueError) as e:
-        raise HarnessError(
-            EXIT_FAILED, f"explain-pixel gave no usable answer: {e}", "run it by hand to see why"
-        ) from None
-    if not answer.get("ok"):
-        raise HarnessError(
-            EXIT_FAILED,
-            f"explain-pixel: {answer.get('error')}",
-            "is it a capture this machine can replay?",
-        )
+    answer = _ask_tool(
+        ["--picture", str(picture.resolve()), str(path.resolve()), "--", *map(str, at)], timeout
+    )
     _drop_oldest(picture, _PICTURE)
     keep = None if full else ("pixel", "text", "error")
     pixels = [p if keep is None else {k: p[k] for k in keep if k in p} for p in answer["pixels"]]
@@ -235,6 +262,39 @@ def explain_pixel(capture: str, at: list[int], full: bool = False, timeout: floa
         "pixels": pixels,
         "notes": answer.get("notes", []),
     }
+
+
+def renderdoccmd() -> str | None:
+    """RenderDoc's command-line program: on PATH, or where its Windows installer puts it."""
+    installed = Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "RenderDoc"
+    return shutil.which("renderdoccmd") or shutil.which("renderdoccmd", path=str(installed))
+
+
+def windows_env() -> dict[str, str]:
+    """What makes Vulkan load RenderDoc's layer in an engine it is injected into. The layer's
+    folder is named too: RenderDoc's installer registers it, the zip download does not."""
+    folders = [os.environ.get("VK_ADD_IMPLICIT_LAYER_PATH"), str(Path(renderdoccmd() or "").parent)]
+    return {
+        "ENABLE_VULKAN_RENDERDOC_CAPTURE": "1",
+        "VK_ADD_IMPLICIT_LAYER_PATH": os.pathsep.join(f for f in folders if f),
+    }
+
+
+def inject(sid: str, pid: int) -> None:
+    """Windows: put RenderDoc into process `pid`, which must not have run yet."""
+    command = [renderdoccmd() or "renderdoccmd", "inject", f"--PID={pid}",
+               "--capture-file", str(captures_dir() / sid), *_OPTIONS]
+    try:
+        done = subprocess.run(
+            command, capture_output=True, text=True, timeout=_HOOK_TIMEOUT, check=False
+        )
+        code, said = done.returncode, (done.stdout + done.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        code, said = 0, str(e)
+    if code not in _CONNECTIONS:
+        raise HarnessError(
+            EXIT_FAILED, "RenderDoc could not attach to the engine", f"it said: {said[-300:]}"
+        )
 
 
 def run_env(sess: session.Session) -> dict[str, str]:

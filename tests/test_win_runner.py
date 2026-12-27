@@ -544,3 +544,39 @@ def test_an_engine_with_no_window_to_ask_is_ended_at_once(monkeypatch, capsys):
     assert win_runner._end_engine(engine) == 1
     assert engine.killed and engine.waits == [win_runner.ENGINE_KILL_WAIT_S]
     assert "no window was asked to close" in capsys.readouterr().err
+
+
+def test_renderdoc_goes_in_before_the_engine_runs(tmp_runtime, monkeypatch):
+    s = _session(switches={"renderdoc": True})
+    done = []
+    monkeypatch.setattr(win_runner.pixels, "windows_env", lambda: {"LAYER": "1"})
+    monkeypatch.setattr(win_runner.pixels, "inject", lambda *who: done.append(who))
+    monkeypatch.setattr(win_runner.procs, "resume", done.append)
+    got, started = run_main(monkeypatch, s, None, 0)
+    assert (got, done) == (0, [(s.id, 4242), 4242])
+    assert started["creationflags"] == win_runner.CREATE_SUSPENDED
+    assert started["env"]["LAYER"] == "1"
+
+
+def test_without_renderdoc_nothing_is_suspended(tmp_runtime, monkeypatch):
+    monkeypatch.setattr(win_runner.pixels, "inject", lambda *_a: pytest.fail("not asked for"))
+    _, started = run_main(monkeypatch, _session(), None, 0)
+    assert started["creationflags"] == 0
+
+
+def refuse(_sid, _pid):
+    """RenderDoc's inject, failing."""
+    raise HarnessError(9, "could not attach", "it said: no")
+
+
+def test_an_engine_renderdoc_cannot_enter_does_not_stay_behind(tmp_runtime, monkeypatch):
+    """It is suspended: nobody else would ever end it."""
+    s = _session(switches={"renderdoc": True})
+    monkeypatch.setattr(win_runner.pixels, "windows_env", dict)
+    monkeypatch.setattr(win_runner.pixels, "inject", refuse)
+    killed = []
+    kill = FakeEngine.kill
+    monkeypatch.setattr(FakeEngine, "kill", lambda self: (killed.append(self.pid), kill(self)))
+    got, _ = run_main(monkeypatch, s, None, 0)
+    assert (got, killed) == (1, [4242])
+    assert "could not attach (it said: no)" in str(session.load(s.id))
