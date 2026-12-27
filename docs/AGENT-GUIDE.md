@@ -49,6 +49,17 @@ shell sees the shell's.
    `event_name_shared`, `status_unknown` and `unread` entries in `state_diffs` are parts neither
    run could read, not renderer differences (SM1-01 always has two).
 
+3. To find what drew something wrong (or why something does not show), ask about the pixel:
+   `launch` with `vulkan` and `renderdoc`, bring the scene up, pause, `capture_frame`, then
+   `explain_pixel` without coordinates; read its `picture`, and call it again with `at: [x, y]`.
+   It names the draw by FSO's own labels, the shader, the textures and the FSO line, and lists the
+   draws that reached the pixel without effect or were turned away (depth test, discard).
+   - Code lines need a debug build that has not been rebuilt since the capture.
+   - Textures come without file names (FSO's Vulkan renderer gives them none). Batched effects show
+     where the batch was drawn, not what made the particle.
+   - Needs RenderDoc and the `explain-pixel` tool (github.com/dustinspace217/explain-pixel) on PATH.
+   - Never start `qrenderdoc` yourself: it runs `adb root` on every Android device it can reach.
+
 ## Write and check a mission or a table in a scratch mod
 
 1. `scratch_mod` `create` gives a folder with `data/missions`, `data/tables`, ... Write files there.

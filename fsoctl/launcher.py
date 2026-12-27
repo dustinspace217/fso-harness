@@ -107,6 +107,7 @@ class LaunchRequest:
     network: str | None = None           # one of NETWORKS; None = not given (resolve_network)
     sound: bool = False                  # play audio into the session's own sink (sound.py)
     visible: bool = False                # Windows: run on the user's desktop, not a hidden one
+    renderdoc: bool = False              # attach RenderDoc's Vulkan layer (pixels.py)
     # The engine's -seed. None picks a random one for this run (recorded, so replay and compare
     # can reuse it); 0 passes no -seed (the engine seeds from the clock). Ignored by multiplayer
     # sessions and qtFRED: the engine seeds a netgame from the netgame itself.
@@ -1232,6 +1233,9 @@ def _validate(req: LaunchRequest) -> None:
     if req.sound and (req.kind != "game" or req.role == "standalone"):
         raise HarnessError(EXIT_USAGE, "--sound is for game sessions with a window",
                            "drop --sound (qtFRED and a standalone server play no audio)")
+    if req.renderdoc:
+        from . import pixels  # noqa: PLC0415 -- it imports this module
+        pixels.check_request(req.kind, req.renderer, req.role, req.network)
     if not isinstance(req.runtime_sec, int) or req.runtime_sec < 1:
         # Every session runs under a hard runtime cap; 0 was never "unlimited" (QA XFK-2).
         raise HarnessError(EXIT_USAGE, f"runtime {req.runtime_sec!r} is not a positive number of "
@@ -1512,7 +1516,7 @@ def runs_launched_file(sess: session.Session) -> bool | None:
 # Kept in the session record for fsoctl only: the bridge never reads them, and bridge_info would
 # echo a nanosecond time it cannot hold exactly (QA CR-9/TA-10).
 _HOST_ONLY_SWITCHES = ("engine_file", "features", "engine_hash", "engine", "lib_dir",
-                       "hooks_mismatch", "hooks_unread")
+                       "hooks_mismatch", "hooks_unread", "renderdoc")
 
 
 def _bridge_switches(switches: dict) -> dict:
@@ -1572,7 +1576,8 @@ def _prepare(req: LaunchRequest, memory_max: str | None = None,
                                display_server=server, display_note=note,
                                switches={**{k: getattr(req, k) for k in _SWITCH_NAMES},
                                          **_repeat_switches(req),
-                                         "engine": engine, "lib_dir": lib_dir},
+                                         "engine": engine, "lib_dir": lib_dir,
+                                         **({"renderdoc": True} if req.renderdoc else {})},
                                allow_eval=req.allow_eval, extra_args=req.extra_args,
                                cwd=req.cwd, runtime_sec=req.runtime_sec, memory_max=memory_max,
                                match=req.match, role=req.role,
@@ -2895,6 +2900,9 @@ def _configure_launch(p: argparse.ArgumentParser) -> None:
     p.add_argument("--visible", action="store_true",
                    help="Windows: run on your desktop instead of a hidden one (the window "
                         "appears and can take focus)")
+    p.add_argument("--renderdoc", action="store_true",
+                   help="attach RenderDoc (with --vulkan), for capture_frame and explain_pixel; "
+                        "the game runs slower")
     p.add_argument("--seed", type=int, default=None,
                    help="the engine's -seed (1..2147483647); 0 = none; default: a random one "
                         "where the build takes -seed, recorded so replay and compare reuse it")
@@ -2923,7 +2931,7 @@ def _cli_launch(args: argparse.Namespace) -> dict:
         connect=args.connect, game_name=args.game_name, closed=args.closed,
         wait_for_players=args.wait_for_players,
         network=args.network, sound=args.sound, visible=args.visible, display=args.display,
-        seed=args.seed, campaign=args.campaign)
+        seed=args.seed, campaign=args.campaign, renderdoc=args.renderdoc)
     # The update notice is asked for HERE, before a session exists, and only for `fsoctl launch`:
     # the check can wait on the network, and a cancel during that wait must have nothing to leak
     # (inside launch() it would come after the engine is up, outside launch's own cleanup); and

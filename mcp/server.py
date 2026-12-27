@@ -265,7 +265,7 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
            wait_for_players: int | None = None,
            network: str | None = None, sound: bool = False, visible: bool = False,
            display: str | None = None, seed: int | None = None,
-           campaign: str | None = None) -> str:
+           campaign: str | None = None, renderdoc: bool = False) -> str:
     """Start a game (or qtFRED) session on a private virtual display; returns its id once ready.
     On Windows the session runs on a hidden desktop of its own; visible=true (Windows only)
     puts the game window on the user's desktop instead.
@@ -306,6 +306,7 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
     only when you give one. The result's repeatability says how far a rerun will match. For
     qtFRED, open missions with fred_open (it works on a copy); launch refuses a qtFRED mission
     outside the harness's copy folder.
+    renderdoc=true (with vulkan) attaches RenderDoc for capture_frame and explain_pixel; slower.
     """
     args = ["launch", *_opt("mods", mods or None), *_opt("mission", mission),
             *_opt("vulkan", vulkan), f"--res={res}", *_opt("skip-movies", skip_movies),
@@ -319,7 +320,8 @@ def launch(mods: str = "", mission: str | None = None, vulkan: bool = False,
             *_opt("connect", connect), *_opt("game-name", game_name), *_opt("closed", closed),
             *_opt("wait-for-players", wait_for_players),
             *_opt("network", network), *_opt("sound", sound), *_opt("visible", visible),
-            *_opt("display", display), *_opt("seed", seed), *_opt("campaign", campaign)]
+            *_opt("display", display), *_opt("seed", seed), *_opt("campaign", campaign),
+            *_opt("renderdoc", renderdoc)]
     if extra_args:
         args += ["--", *extra_args]
     return _ctl(*args, timeout=ready_timeout + LAUNCH_EXTRA_SEC)
@@ -829,6 +831,24 @@ def model_info(mods: str = "", filter: str | None = None, binary: str | None = N
     Runs the build outside the sandbox."""
     return _ctl("model_info", *_opt("mods", mods or None), *_opt("filter", filter),
                 *_opt("binary", binary), timeout=1020)
+
+
+@mcp.tool()
+def capture_frame(id: str) -> str:
+    """Record one frame of a session launched with vulkan and renderdoc: every draw, texture,
+    shader and call stack. Returns the .rdc path for explain_pixel. Pause first to choose the
+    moment. The last 10 captures are kept."""
+    return _ctl("capture_frame", *_pos(id), timeout=120)
+
+
+@mcp.tool()
+def explain_pixel(capture: str, at: list[int] | None = None, full: bool = False) -> str:
+    """Why do these pixels look like this? For each: the draw that gave it its colour (FSO's own
+    labels), shader, textures, FSO function and line, what lies under it, and which draws were
+    turned away and why. at: [x1, y1, x2, y2, ...] from the top left. Without `at` it only saves
+    the frame as a PNG (`picture`): read that to choose pixels. full adds the trace as data."""
+    return _ctl("explain_pixel", *_opt("full", full), *_pos(capture, *map(str, at or [])),
+                timeout=240)
 
 
 @mcp.tool()

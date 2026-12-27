@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 from . import display as display_choice
-from . import envsetup, launcher, match, sandbox, session, sound
+from . import envsetup, launcher, match, pixels, sandbox, session, sound
 from .errors import EXIT_LAUNCH, HarnessError
 
 _XVFB_READY_TIMEOUT = 10.0
@@ -537,12 +537,14 @@ def main(sid: str) -> int:
         else:
             Path(env["XDG_CACHE_HOME"]).mkdir(parents=True, exist_ok=True)
         try:
+            env.update(pixels.run_env(sess))
             return _run_engine(sid, env, started)
         except OSError as e:
             return _fail(sid, f"engine: {e}")
         except HarnessError as e:
-            # engine_argv's prefix lookup: the match was removed between launch and this start
-            # (QA Phase B, CR hazard 1); a failed record beats a traceback stuck at "starting".
+            # RenderDoc did not say how to attach, or engine_argv's prefix lookup: the match was
+            # removed between launch and this start (QA Phase B, CR hazard 1); a failed record
+            # beats a traceback stuck at "starting".
             return _fail(sid, f"engine: {e.message}")
     except _Terminated:
         # Ended before (or while) the engine was being started: record why, without exit code.

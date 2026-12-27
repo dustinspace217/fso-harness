@@ -255,6 +255,8 @@ def launch_request_for(sess: session.Session, binary: str | None = None,
         # Sound as recorded: a --sound session replayed silent changed without saying so (#88);
         # the caller turns it off by asking (replay --no-sound), never silently (C88-1)
         sound=sess.sound if sound is None else sound,
+        # RenderDoc as recorded; on OpenGL (a replay may change the renderer) it is not possible.
+        renderdoc=bool(sw.get("renderdoc")) and (renderer or sess.renderer) == "vulkan",
         # The runner's deadline, never below the 1800 s default (a long recording replayed under
         # it was ended mid-replay, C88-7; a short one carried exactly cut a slower replay short,
         # G88-1; replay() scales it for speed), and the Windows desktop choice, as recorded

@@ -18,7 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from fsoctl import launcher, runner, session
+from fsoctl import launcher, pixels, runner, session
+from fsoctl.errors import HarnessError
 from tests import conftest
 
 _REPO = Path(__file__).resolve().parent.parent
@@ -505,3 +506,26 @@ def test_runner_makes_itself_the_first_oom_victim():
                          capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "1000"
 
+
+@pytest.mark.parametrize("works", [True, False])
+def test_a_renderdoc_session_gets_its_variables_or_a_reason(tmp_runtime, sigmask, monkeypatch,
+                                                            works):
+    """Raised outside the runner's own handling, the reason was lost: status stayed "starting"."""
+    s = _mk(switches={"renderdoc": True})
+    got = {}
+
+    def hook(_sid):
+        if not works:
+            raise HarnessError(9, "renderdoccmd did not run", "")
+        return {"RENDERDOC_CAPOPTS": "ab"}
+    monkeypatch.setattr(pixels, "hook_env", hook)
+    monkeypatch.setattr(runner, "_start_xvfb", lambda w, h: (":99", None))
+    monkeypatch.setattr(runner, "_run_engine", lambda sid, env, started: got.update(env) or 0)
+    code = runner.main(s.id)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)     # main() installed its handler
+    if works:
+        assert (code, got["RENDERDOC_CAPOPTS"]) == (0, "ab")
+    else:
+        assert code != 0
+        assert "renderdoccmd did not run" in str(session.load(s.id))
+        assert session.load(s.id).status != "starting"
